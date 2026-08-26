@@ -18,6 +18,7 @@ pub use crate::process::{run_command_with_timeout, CommandOutput};
 
 pub mod native;
 pub mod presets;
+mod rustdoc;
 pub mod scip_adapter;
 
 /// Version of the Symbol Gate extractor contract that external commands target.
@@ -43,6 +44,12 @@ pub struct SymbolCandidate {
     /// Inspection-only source location; never part of canonical identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<SourceLocation>,
+    /// Whether this declaration is test code.
+    ///
+    /// A filtering signal, not canonical content: it decides whether the symbol
+    /// enters the surface at all, and never reaches a node or a digest.
+    #[serde(default)]
+    pub is_test: bool,
 }
 
 /// What an extractor returned for one run.
@@ -401,6 +408,7 @@ mod tests {
 
     pub(super) fn sample_policy(config: &ExtractorConfig) -> Policy {
         Policy {
+            include_test_code: false,
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-test".into(),
             normalization_version: crate::canonical::NORMALIZATION_VERSION,

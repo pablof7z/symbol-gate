@@ -881,7 +881,6 @@ fn not_ready_error(readiness: &SigningReadiness) -> Error {
 mod tests {
     use super::*;
 
-    use std::process::{Command, Stdio};
 
     use crate::canonical::NORMALIZATION_VERSION;
     use crate::extractor::native::NativeExtractorDocument;
@@ -890,7 +889,6 @@ mod tests {
         default_exclude_globs, default_source_globs, ExtractorConfig, ExtractorProtocol,
         GeneratedCodePolicy, SymbolKindPolicy, UnindexedFilePolicy, POLICY_FORMAT_VERSION,
     };
-    use crate::signing::{signer_for, SignerConfig};
     use crate::symbol::{CanonicalNode, Origin, Shape, ShapeForm, SymbolKind, Visibility};
 
     /// The extractor identity the fixture policy pins.
@@ -949,6 +947,7 @@ mod tests {
 
         fn policy(&self) -> Policy {
             Policy {
+                include_test_code: false,
                 format_version: POLICY_FORMAT_VERSION,
                 repository_id: "sg-workspace-test".into(),
                 normalization_version: NORMALIZATION_VERSION,
@@ -1091,6 +1090,7 @@ mod tests {
         form: ShapeForm,
     ) -> SymbolCandidate {
         SymbolCandidate {
+            is_test: false,
             node: CanonicalNode {
                 language: "rust".into(),
                 key: SymbolKey::new(key),
@@ -1101,6 +1101,9 @@ mod tests {
                 position_within_parent: None,
                 visibility: Visibility::Public,
                 summary: Some(format!("The {name} declaration.")),
+                extended_documentation: None,
+                examples: Vec::new(),
+                doc_links: Vec::new(),
                 shape: Shape { form, ..Shape::default() },
                 resolved_type_references: Vec::new(),
                 labels: Vec::new(),

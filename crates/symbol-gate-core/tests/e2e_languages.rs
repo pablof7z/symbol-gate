@@ -34,7 +34,7 @@ use symbol_gate_core::nostr::{Event, PublicKey, UnsignedEvent};
 use symbol_gate_core::signing::{Signer, TrustedKeys};
 use symbol_gate_core::store::{RepoPaths, UserPaths};
 use symbol_gate_core::surface::Surface;
-use symbol_gate_core::symbol::{CanonicalNode, SymbolKey, SymbolKind, Visibility};
+use symbol_gate_core::symbol::{CanonicalNode, DocLinkTarget, SymbolKey, SymbolKind, Visibility};
 use symbol_gate_core::verify::VerifyOptions;
 use symbol_gate_core::workspace::{SignOptions, Workspace};
 
@@ -1068,6 +1068,79 @@ fn rust_8_7_summary_and_label_changes() {
 #[test]
 fn typescript_8_7_summary_and_label_changes() {
     section_8_7(&TYPESCRIPT);
+}
+
+// ---------------------------------------------------------------------------
+// Rustdoc extraction: extended docs, examples, and intra-doc links each
+// reopen approval for exactly the field they changed, and only for the
+// symbol they document. Rust-only: this is the enrichment `add-rustdoc-support`
+// adds on top of the one-line summary every SCIP-backed language already has.
+// ---------------------------------------------------------------------------
+
+const READ_REQUEST: &str = "rust::pkg:nmp-query/mod:query/struct:ReadRequest";
+
+#[test]
+fn rust_adding_extended_documentation_reopens_only_that_field() {
+    let Some(repo) = setup(&RUST) else { return };
+    repo.adopt();
+
+    repo.apply("change-extended-doc");
+    let session = repo.session();
+    assert_eq!(all_item_keys(&session), vec![READ_REQUEST.to_string()]);
+    let item = item_for(&session, READ_REQUEST);
+    assert_eq!(item.operation, DiffOp::Changed);
+    assert_eq!(item.changed_fields, vec!["extended_documentation".to_string()]);
+}
+
+#[test]
+fn rust_adding_an_examples_section_reopens_only_that_field() {
+    let Some(repo) = setup(&RUST) else { return };
+    repo.adopt();
+
+    repo.apply("change-examples");
+    let session = repo.session();
+    assert_eq!(all_item_keys(&session), vec![READ_REQUEST.to_string()]);
+    let item = item_for(&session, READ_REQUEST);
+    assert_eq!(item.operation, DiffOp::Changed);
+    assert_eq!(item.changed_fields, vec!["examples".to_string()]);
+
+    let surface = repo.scan().surface;
+    let node = node(&surface, READ_REQUEST);
+    assert_eq!(node.examples.len(), 2);
+    assert_eq!(node.examples[0].info_string, "");
+    assert_eq!(node.examples[0].code, "let limit = 10;\nassert!(limit > 0);");
+    assert_eq!(node.examples[1].info_string, "no_run");
+    assert!(node.examples[1].code.contains("ReadRequest::new(group"));
+    assert!(node.extended_documentation.is_none());
+}
+
+#[test]
+fn rust_adding_a_doc_link_resolves_it_against_the_surface() {
+    let Some(repo) = setup(&RUST) else { return };
+    repo.adopt();
+
+    repo.apply("change-doc-link");
+    let session = repo.session();
+    assert_eq!(all_item_keys(&session), vec![READ_REQUEST.to_string()]);
+    let item = item_for(&session, READ_REQUEST);
+    assert_eq!(item.operation, DiffOp::Changed);
+    let mut changed = item.changed_fields.clone();
+    changed.sort();
+    assert_eq!(changed, vec!["doc_links".to_string(), "extended_documentation".to_string()]);
+
+    let surface = repo.scan().surface;
+    let node = node(&surface, READ_REQUEST);
+    assert_eq!(node.doc_links.len(), 2);
+    let cursor = node.doc_links.iter().find(|l| l.text == "Cursor").expect("Cursor link");
+    assert_eq!(
+        cursor.target,
+        DocLinkTarget::Resolved {
+            symbol_key: SymbolKey::new("rust::pkg:nmp-query/mod:query/struct:Cursor")
+        }
+    );
+    let missing =
+        node.doc_links.iter().find(|l| l.text == "Nonexistent").expect("Nonexistent link");
+    assert_eq!(missing.target, DocLinkTarget::Unresolved);
 }
 
 // ---------------------------------------------------------------------------

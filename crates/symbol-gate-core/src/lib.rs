@@ -27,6 +27,7 @@
 pub mod approval;
 pub mod canonical;
 pub mod diff;
+pub mod docparams;
 pub mod error;
 pub mod extractor;
 pub mod feedback;

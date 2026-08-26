@@ -232,8 +232,15 @@ pub fn build_surface(
             {
                 continue;
             }
+            if !policy.include_test_code && candidate.is_test {
+                continue;
+            }
             survivors.insert(candidate.node.key.clone(), candidate.clone());
         }
+    }
+
+    if !policy.include_test_code {
+        drop_test_descendants(&mut survivors, &ordered);
     }
 
     let present: BTreeSet<SymbolKey> = survivors.keys().cloned().collect();
@@ -241,7 +248,7 @@ pub fn build_surface(
     let mut nodes = Vec::with_capacity(survivors.len());
     let mut locations = BTreeMap::new();
     for (key, candidate) in survivors {
-        let SymbolCandidate { mut node, location } = candidate;
+        let SymbolCandidate { mut node, location, is_test: _ } = candidate;
 
         // A node whose key does not render from its own kind and name would be
         // re-keyed by any adapter that normalizes first, turning one unchanged
@@ -283,6 +290,49 @@ fn nearest_surviving(parent: &SymbolKey, present: &BTreeSet<SymbolKey>) -> Optio
     std::iter::once(parent.clone())
         .chain(parent.ancestors())
         .find(|candidate| present.contains(candidate))
+}
+
+/// Drop everything declared inside a test container.
+///
+/// A `#[cfg(test)] mod tests;` is marked at its own declaration, but the module
+/// body usually lives in another file whose contents carry no marker of their
+/// own. Excluding the module without its descendants would leave a crate's test
+/// functions in the surface as parentless roots — more confusing than leaving
+/// them in. Ancestry is walked through `parent_key` rather than by key-string
+/// prefix, because a filtered-out intermediate parent is reattached elsewhere.
+fn drop_test_descendants(
+    survivors: &mut BTreeMap<SymbolKey, SymbolCandidate>,
+    outcomes: &[&ExtractorOutcome],
+) {
+    let mut test_keys: BTreeSet<SymbolKey> = BTreeSet::new();
+    let mut parents: BTreeMap<SymbolKey, SymbolKey> = BTreeMap::new();
+    for outcome in outcomes {
+        for candidate in &outcome.candidates {
+            if candidate.is_test {
+                test_keys.insert(candidate.node.key.clone());
+            }
+            if let Some(parent) = &candidate.node.parent_key {
+                parents.insert(candidate.node.key.clone(), parent.clone());
+            }
+        }
+    }
+    if test_keys.is_empty() {
+        return;
+    }
+    survivors.retain(|key, _| {
+        let mut current = key.clone();
+        // Bounded by the ancestor chain, which shortens on every step.
+        for _ in 0..64 {
+            if test_keys.contains(&current) {
+                return false;
+            }
+            match parents.get(&current) {
+                Some(parent) => current = parent.clone(),
+                None => break,
+            }
+        }
+        true
+    });
 }
 
 /// Verify that extractor-reported coverage accounts for every in-scope file.
@@ -348,6 +398,7 @@ mod tests {
 
     fn policy() -> Policy {
         Policy {
+            include_test_code: false,
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-test".into(),
             normalization_version: NORMALIZATION_VERSION,
@@ -386,6 +437,9 @@ mod tests {
             position_within_parent: None,
             visibility: Visibility::Public,
             summary: Some("A thing.".into()),
+            extended_documentation: None,
+            examples: Vec::new(),
+            doc_links: Vec::new(),
             shape: Shape::default(),
             resolved_type_references: Vec::new(),
             labels: Vec::new(),
@@ -394,11 +448,12 @@ mod tests {
     }
 
     fn candidate(key: &str, kind: SymbolKind) -> SymbolCandidate {
-        SymbolCandidate { node: node(key, kind), location: None }
+        SymbolCandidate { node: node(key, kind), location: None , is_test: false}
     }
 
     fn located(key: &str, kind: SymbolKind, path: &str, line: u32) -> SymbolCandidate {
         SymbolCandidate {
+            is_test: false,
             node: node(key, kind),
             location: Some(SourceLocation {
                 path: path.into(),

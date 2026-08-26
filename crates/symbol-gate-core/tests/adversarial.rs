@@ -202,6 +202,7 @@ impl Repo {
             }],
             symbol_kinds: SymbolKindPolicy::default(),
             generated_code: GeneratedCodePolicy::Exclude,
+            include_test_code: false,
             labels: Vec::new(),
         }
     }
@@ -393,6 +394,7 @@ fn candidate(
     summary: &str,
 ) -> SymbolCandidate {
     SymbolCandidate {
+        is_test: false,
         node: CanonicalNode {
             language: "rust".into(),
             key: SymbolKey::new(key),
@@ -403,6 +405,9 @@ fn candidate(
             position_within_parent: None,
             visibility: Visibility::Public,
             summary: Some(summary.into()),
+            extended_documentation: None,
+            examples: Vec::new(),
+            doc_links: Vec::new(),
             shape: Shape { form, ..Shape::default() },
             resolved_type_references: Vec::new(),
             labels: Vec::new(),

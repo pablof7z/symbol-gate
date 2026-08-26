@@ -525,6 +525,7 @@ mod tests {
 
     fn policy(root_dir: &str) -> Policy {
         Policy {
+            include_test_code: false,
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-verify-test".into(),
             normalization_version: NORMALIZATION_VERSION,
@@ -836,6 +837,7 @@ mod tests {
                 tool_version: CONTAINMENT_PINNED.into(),
                 processed_files: vec!["src/lib.rs".into()],
                 candidates: vec![SymbolCandidate {
+                    is_test: false,
                     node: CanonicalNode {
                         language: "rust".into(),
                         parent_key: None,
@@ -846,6 +848,9 @@ mod tests {
                         position_within_parent: None,
                         visibility: Visibility::Public,
                         summary: Some("The Widget declaration.".into()),
+                        extended_documentation: None,
+                        examples: Vec::new(),
+                        doc_links: Vec::new(),
                         shape: Shape { form: ShapeForm::TypeDecl, ..Shape::default() },
                         resolved_type_references: Vec::new(),
                         labels: Vec::new(),

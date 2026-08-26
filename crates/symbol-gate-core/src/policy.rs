@@ -163,6 +163,15 @@ pub struct Policy {
     /// Treatment of repository-owned generated declarations.
     #[serde(default)]
     pub generated_code: GeneratedCodePolicy,
+    /// Whether test code is reviewable vocabulary.
+    ///
+    /// Off by default. A test name is not part of a codebase's declared
+    /// architecture: `retries_only_definite_pre_handoff_failure_until_exact_ceiling`
+    /// describes an assertion, not a concept the design accepts, and reviewing
+    /// it buries the declarations that do matter. Turning this on is an explicit
+    /// policy decision and, being signed, is itself reviewable.
+    #[serde(default)]
+    pub include_test_code: bool,
     /// Signed labels, sorted by symbol key.
     #[serde(default)]
     pub labels: Vec<LabelBinding>,
@@ -387,6 +396,7 @@ mod tests {
 
     fn sample() -> Policy {
         Policy {
+            include_test_code: false,
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-test".into(),
             normalization_version: NORMALIZATION_VERSION,
@@ -506,6 +516,9 @@ mod tests {
             position_within_parent: None,
             visibility: Visibility::Public,
             summary: None,
+            extended_documentation: None,
+            examples: Vec::new(),
+            doc_links: Vec::new(),
             shape: Shape::default(),
             resolved_type_references: Vec::new(),
             labels: Vec::new(),

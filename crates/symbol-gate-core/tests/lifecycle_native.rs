@@ -79,6 +79,7 @@ impl Fixture {
         make_executable(&script);
 
         let mut policy = Policy {
+            include_test_code: false,
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-lifecycle-test".into(),
             normalization_version: NORMALIZATION_VERSION,
@@ -193,7 +194,7 @@ fn shell_quote(path: &std::path::Path) -> String {
 // ---------------------------------------------------------------------------
 
 fn candidate(node: CanonicalNode) -> SymbolCandidate {
-    SymbolCandidate { node, location: None }
+    SymbolCandidate { node, location: None , is_test: false}
 }
 
 /// Build a candidate node from its canonical key.

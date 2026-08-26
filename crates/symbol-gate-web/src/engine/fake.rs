@@ -100,6 +100,9 @@ pub fn node(key: &SymbolKey, kind: SymbolKind) -> CanonicalNode {
         shape: Shape { form: shape_form(kind), ..Shape::default() },
         resolved_type_references: Vec::new(),
         labels: Vec::new(),
+        extended_documentation: None,
+        examples: Vec::new(),
+        doc_links: Vec::new(),
         origin: Origin::SourceAuthored,
     }
 }

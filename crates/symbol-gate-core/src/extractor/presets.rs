@@ -314,6 +314,7 @@ mod tests {
 
     fn policy_with(extractor: ExtractorConfig) -> Policy {
         Policy {
+            include_test_code: false,
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-presets-test".into(),
             normalization_version: NORMALIZATION_VERSION,

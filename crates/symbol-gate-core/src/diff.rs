@@ -202,6 +202,15 @@ pub fn changed_fields(before: &CanonicalNode, after: &CanonicalNode) -> Vec<Stri
     if before.summary != after.summary {
         names.push("summary".into());
     }
+    if before.extended_documentation != after.extended_documentation {
+        names.push("extended_documentation".into());
+    }
+    if before.examples != after.examples {
+        names.push("examples".into());
+    }
+    if before.doc_links != after.doc_links {
+        names.push("doc_links".into());
+    }
     if before.shape != after.shape {
         names.push("shape".into());
         names.extend(changed_shape_fields(&before.shape, &after.shape));
@@ -265,6 +274,9 @@ mod tests {
             position_within_parent: None,
             visibility: Visibility::Public,
             summary: Some("A thing.".into()),
+            extended_documentation: None,
+            examples: Vec::new(),
+            doc_links: Vec::new(),
             shape: Shape::default(),
             resolved_type_references: Vec::new(),
             labels: Vec::new(),
@@ -510,6 +522,36 @@ mod tests {
         let mut after = before.clone();
         after.summary = Some("Something else.".into());
         assert_eq!(changed_fields(&before, &after), vec!["summary".to_string()]);
+    }
+
+    #[test]
+    fn changed_fields_names_an_extended_documentation_change() {
+        let before = node("rust::struct:A", "A", SymbolKind::Struct);
+        let mut after = before.clone();
+        after.extended_documentation = Some("More detail.".into());
+        assert_eq!(changed_fields(&before, &after), vec!["extended_documentation".to_string()]);
+    }
+
+    #[test]
+    fn changed_fields_names_an_examples_change() {
+        let before = node("rust::struct:A", "A", SymbolKind::Struct);
+        let mut after = before.clone();
+        after.examples = vec![crate::symbol::DocExample {
+            info_string: "rust".into(),
+            code: "let x = 1;".into(),
+        }];
+        assert_eq!(changed_fields(&before, &after), vec!["examples".to_string()]);
+    }
+
+    #[test]
+    fn changed_fields_names_a_doc_links_change() {
+        let before = node("rust::struct:A", "A", SymbolKind::Struct);
+        let mut after = before.clone();
+        after.doc_links = vec![crate::symbol::DocLink {
+            text: "Other".into(),
+            target: crate::symbol::DocLinkTarget::Unresolved,
+        }];
+        assert_eq!(changed_fields(&before, &after), vec!["doc_links".to_string()]);
     }
 
     #[test]

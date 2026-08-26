@@ -74,6 +74,7 @@ use scip::types::symbol_information::Kind as ScipKind;
 use scip::types::{Index, SymbolInformation, SymbolRole};
 
 use crate::error::{Error, ErrorCode, ErrorDetail, Result};
+use crate::extractor::rustdoc;
 use crate::extractor::{ExtractorOutcome, SymbolCandidate};
 use crate::policy::ExtractorConfig;
 use crate::symbol::{
@@ -422,7 +423,7 @@ pub fn convert_index_at(
     };
 
     // Pass 1: every non-local definition owned by this repository.
-    let mut collector = Collector::new(config, language);
+    let mut collector = Collector::new(config, language, &source);
     let mut packages: BTreeSet<String> = BTreeSet::new();
     for (symbol, site) in &definitions {
         let raw = parse_symbol(symbol)?;
@@ -469,6 +470,19 @@ pub fn convert_index_at(
             node.position_within_parent =
                 descriptor_parameter_position(&parsed, &kinds, &infos, space)
                     .or_else(|| sibling_ordinal(&raw, &definitions, space));
+        }
+        // Capture the parameter section while the raw documentation is still
+        // available; the node's summary keeps only the first paragraph.
+        //
+        // Deliberately not restricted to kinds that look callable: rust-analyzer
+        // reports a `const fn` as a constant, and a language may call a callable
+        // anything. Only parameters ever receive an entry, so a declaration with
+        // no parameter children simply distributes nothing.
+        if let Some(info) = info {
+            let split = crate::docparams::split(&info.documentation.join("\n"));
+            if !split.parameters.is_empty() {
+                collector.parameter_docs.insert(key.clone(), split.parameters);
+            }
         }
         collector.push(symbol.clone(), node, site)?;
     }
@@ -583,6 +597,9 @@ pub fn convert_index_at(
             position_within_parent: None,
             visibility: Visibility::Unspecified,
             summary: manifests.get(name).filter(|d| !d.trim().is_empty()).cloned(),
+            extended_documentation: None,
+            examples: Vec::new(),
+            doc_links: Vec::new(),
             shape: Shape { form: ShapeForm::Container, ..Shape::default() },
             resolved_type_references: Vec::new(),
             labels: Vec::new(),
@@ -594,9 +611,11 @@ pub fn convert_index_at(
 
     // Pass 4: type references, attributed from the index's own occurrences.
     attach_type_references(&documents, &spans, &resolver, &mut collector, language);
+    distribute_parameter_documentation(&mut collector);
 
     let mut candidates = collector.finish()?;
     sort_candidates(&mut candidates);
+    resolve_doc_links(&mut candidates);
     diagnostics.sort();
     diagnostics.dedup();
 
@@ -611,6 +630,35 @@ pub fn convert_index_at(
         supports_generated_origin: false,
         diagnostics,
     })
+}
+
+/// Resolve every candidate's intra-doc links against the other candidates in
+/// this same scan.
+///
+/// Best-effort by name only, matching [`rustdoc::link_lookup_key`]'s last
+/// path segment: a link resolves only when exactly one candidate has that
+/// name, so an ambiguous or missing match stays [`DocLinkTarget::Unresolved`]
+/// rather than guessing. rust-analyzer's SCIP output does not encode
+/// intra-doc links as occurrences, so this cannot be done any earlier — it
+/// needs the complete candidate set built by every earlier pass.
+fn resolve_doc_links(candidates: &mut [SymbolCandidate]) {
+    let mut by_name: BTreeMap<&str, Vec<&SymbolKey>> = BTreeMap::new();
+    for candidate in candidates.iter() {
+        by_name.entry(candidate.node.name.as_str()).or_default().push(&candidate.node.key);
+    }
+    let index: BTreeMap<String, Vec<SymbolKey>> = by_name
+        .into_iter()
+        .map(|(name, keys)| (name.to_string(), keys.into_iter().cloned().collect()))
+        .collect();
+
+    for candidate in candidates.iter_mut() {
+        for link in &mut candidate.node.doc_links {
+            let key = rustdoc::link_lookup_key(&link.text);
+            if let Some([only]) = index.get(key).map(Vec::as_slice) {
+                link.target = crate::symbol::DocLinkTarget::Resolved { symbol_key: only.clone() };
+            }
+        }
+    }
 }
 
 /// A constructor's summary, unless the indexer handed it its class's prose.
@@ -721,6 +769,100 @@ pub fn summary_from_documentation(chunks: &[String]) -> Option<String> {
         }
     }
     None
+}
+
+/// Join non-fence SCIP documentation chunks into one raw Markdown source, in
+/// chunk order, for Rust's richer doc parsing.
+///
+/// Deliberately not normalized here: the joined text still contains any
+/// `# Examples` fenced code verbatim, and normalization would rewrite it
+/// before [`rustdoc::parse`] ever sees it.
+fn join_documentation_chunks(chunks: &[String]) -> Option<String> {
+    let joined: Vec<&str> =
+        chunks.iter().filter(|chunk| !is_code_fence(chunk)).map(String::as_str).collect();
+    if joined.is_empty() {
+        return None;
+    }
+    let text = joined.join("\n\n");
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// The raw Markdown doc source for a Rust symbol's richer doc extraction:
+/// whatever the indexer attached, falling back to the same source re-reads
+/// [`summary_from_documentation`]'s one-line summary already falls back to.
+///
+/// Kept as one function so extended documentation, examples, and intra-doc
+/// links are always derived from exactly the text the one-line summary above
+/// them was derived from, never a different re-read of the same symbol.
+fn rust_doc_source(
+    kind: SymbolKind,
+    documentation: &[String],
+    site: &DefinitionSite,
+    resolver: &Resolver<'_>,
+) -> Option<String> {
+    if let Some(source) = join_documentation_chunks(documentation) {
+        return Some(source);
+    }
+    if matches!(kind, SymbolKind::Module | SymbolKind::Namespace) && site.line == 0 {
+        if let Some(source) = resolver.source.file_doc_block(&site.path) {
+            return Some(source);
+        }
+    }
+    if !kind.is_parameter() {
+        if let Some(source) = resolver.source.doc_comment_above_block(site) {
+            return Some(source);
+        }
+    }
+    None
+}
+
+/// Whether an attribute line gates or marks a declaration as test code.
+fn attribute_marks_test(line: &str) -> bool {
+    let inner = line
+        .trim_start_matches("#![")
+        .trim_start_matches("#[")
+        .trim_end_matches(']')
+        .trim();
+    // `#[cfg(test)]`, and `test` appearing as a whole predicate inside a
+    // composite such as `#[cfg(all(test, feature = "x"))]`.
+    if let Some(rest) = inner.strip_prefix("cfg(") {
+        return rest
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| word == "test");
+    }
+    // `#[test]`, `#[tokio::test]`, `#[rstest]`, and similar harness attributes.
+    let name = inner.split('(').next().unwrap_or(inner).trim();
+    name == "test" || name.rsplit("::").next() == Some("test") || name.ends_with("_test")
+}
+
+/// Whether a repository-relative path is a conventional test or benchmark location.
+///
+/// Covers the cases a source attribute cannot: a Cargo integration test or
+/// benchmark, and the TypeScript file-naming conventions.
+fn path_is_test(path: &str) -> bool {
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments
+        .iter()
+        .any(|segment| matches!(*segment, "tests" | "benches" | "__tests__" | "__mocks__"))
+    {
+        return true;
+    }
+    let Some(file) = segments.last() else {
+        return false;
+    };
+    if [".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx", ".spec.js"]
+        .iter()
+        .any(|suffix| file.ends_with(suffix))
+    {
+        return true;
+    }
+    // A Rust `#[cfg(test)] mod tests;` whose body is a sibling file: the
+    // attribute sits on the declaration in the parent, but the indexer reports
+    // the module at the top of `tests.rs`, where nothing marks it.
+    let stem = file.rsplit_once('.').map_or(*file, |(stem, _)| stem);
+    matches!(stem, "tests" | "test")
+        || stem.ends_with("_test")
+        || stem.ends_with("_tests")
 }
 
 /// Candidates sorted into deterministic order for surface construction.
@@ -1038,6 +1180,43 @@ impl SourceAccess {
         Some(line[..cut].to_string())
     }
 
+    /// Whether a declaration is test code, read from the source itself.
+    ///
+    /// Detects the real language construct rather than guessing from a name: a
+    /// module named `tests` that ships in the binary is production vocabulary,
+    /// and a test module named something else is still a test. Recognized:
+    /// `#[cfg(test)]` and `#[cfg(all(test, …))]` gating a declaration, and
+    /// `#[test]` / `#[tokio::test]` / any `…::test` attribute on a function.
+    /// Attributes stack, so the scan walks up over other attributes and doc
+    /// comments and stops at the first line that is neither.
+    fn is_test_declaration(&self, site: &DefinitionSite) -> bool {
+        let Some(lines) = self.lines(&site.path) else {
+            return false;
+        };
+        let mut index = site.line as usize;
+        while let Some(previous) = index.checked_sub(1) {
+            let line = match lines.get(previous) {
+                Some(line) => line.trim(),
+                None => return false,
+            };
+            if line.starts_with("#[") || line.starts_with("#![") {
+                if attribute_marks_test(line) {
+                    return true;
+                }
+                index = previous;
+                continue;
+            }
+            // Doc comments and blank lines sit between attributes and the
+            // declaration; anything else ends the attribute block.
+            if line.is_empty() || line.starts_with("///") || line.starts_with("//!") {
+                index = previous;
+                continue;
+            }
+            return false;
+        }
+        false
+    }
+
     /// The first prose paragraph of a file's leading documentation comment.
     ///
     /// Recognizes the two forms a module-level doc takes in the languages the
@@ -1045,6 +1224,22 @@ impl SourceAccess {
     /// and a run of `//!` inner-doc lines (Rust). Anything else — a licence
     /// header in `//` comments, code — yields nothing rather than a guess.
     fn file_summary(&self, relative: &str) -> Option<String> {
+        let lines = self.file_doc_lines(relative)?;
+        let first_paragraph: Vec<&str> =
+            lines.iter().map(String::as_str).take_while(|l| !l.is_empty()).collect();
+        let summary = crate::canonical::normalize_one_line(&first_paragraph.join(" "));
+        (!summary.is_empty()).then_some(summary)
+    }
+
+    /// The raw lines of a file's leading documentation comment, in source
+    /// order, with interior blank lines preserved as paragraph separators and
+    /// leading/trailing blank entries trimmed away.
+    ///
+    /// Shared by [`Self::file_summary`] (which keeps only the first paragraph
+    /// and collapses it to one line) and [`Self::file_doc_block`] (which
+    /// joins every line as a Markdown block for Rust's richer doc extraction),
+    /// so both read the exact same comment.
+    fn file_doc_lines(&self, relative: &str) -> Option<Vec<String>> {
         let lines = self.lines(relative)?;
         let mut prose: Vec<String> = Vec::new();
         let mut iter = lines.iter().skip_while(|line| line.trim().is_empty());
@@ -1067,27 +1262,36 @@ impl SourceAccess {
             for line in body {
                 let line = line.split("*/").next().unwrap_or("").trim();
                 let line = line.strip_prefix('*').unwrap_or(line).trim();
-                if line.is_empty() && !prose.is_empty() {
-                    break;
-                }
-                if !line.is_empty() {
-                    prose.push(line.to_string());
-                }
+                prose.push(line.to_string());
             }
         } else if let Some(rest) = first.strip_prefix("//!") {
             prose.push(rest.trim().to_string());
             for line in iter {
                 match line.trim().strip_prefix("//!") {
-                    Some(rest) if !rest.trim().is_empty() => prose.push(rest.trim().to_string()),
-                    _ => break,
+                    Some(rest) => prose.push(rest.trim().to_string()),
+                    None => break,
                 }
             }
         } else {
             return None;
         }
 
-        let summary = crate::canonical::normalize_one_line(&prose.join(" "));
-        (!summary.is_empty()).then_some(summary)
+        while prose.first().is_some_and(|l| l.is_empty()) {
+            prose.remove(0);
+        }
+        while prose.last().is_some_and(|l| l.is_empty()) {
+            prose.pop();
+        }
+        (!prose.is_empty()).then_some(prose)
+    }
+
+    /// A file's leading documentation comment as a Markdown block, preserving
+    /// paragraph breaks, for Rust's richer doc extraction (extended
+    /// documentation, examples, intra-doc links).
+    fn file_doc_block(&self, relative: &str) -> Option<String> {
+        let lines = self.file_doc_lines(relative)?;
+        let text = lines.join("\n");
+        (!text.trim().is_empty()).then_some(text)
     }
 
     /// The documentation comment written directly above a declaration.
@@ -1098,9 +1302,26 @@ impl SourceAccess {
     /// markers count (`///`, `//!`, `/** … */`); a plain `//` remark and a
     /// licence header are not documentation and are never promoted to a summary.
     fn doc_comment_above(&self, site: &DefinitionSite) -> Option<String> {
+        let lines = self.doc_comment_above_lines(site)?;
+        let first_paragraph: Vec<&str> =
+            lines.iter().map(String::as_str).take_while(|l| !l.is_empty()).collect();
+        let summary = crate::canonical::normalize_one_line(&first_paragraph.join(" "));
+        (!summary.is_empty()).then_some(summary)
+    }
+
+    /// The raw lines of the doc comment written directly above a declaration,
+    /// in source order, with interior blank lines preserved as paragraph
+    /// separators and leading/trailing blank entries trimmed away.
+    ///
+    /// Shared by [`Self::doc_comment_above`] (which keeps only the first
+    /// paragraph and collapses it to one line) and
+    /// [`Self::doc_comment_above_block`] (which joins every line as a
+    /// Markdown block for Rust's richer doc extraction), so both read the
+    /// exact same comment.
+    fn doc_comment_above_lines(&self, site: &DefinitionSite) -> Option<Vec<String>> {
         let lines = self.lines(&site.path)?;
         let mut at = site.line as usize;
-        let mut collected: Vec<String> = Vec::new();
+        let mut collected: Vec<String>;
 
         // A block comment closing on the line above opens the search.
         let mut index = at.checked_sub(1)?;
@@ -1120,16 +1341,12 @@ impl SourceAccess {
             if !block.first().is_some_and(|line| line.starts_with("/**")) {
                 return None;
             }
+            collected = Vec::new();
             for line in block {
                 let line = line.trim_start_matches("/**").trim();
                 let line = line.split("*/").next().unwrap_or("").trim();
                 let line = line.strip_prefix('*').unwrap_or(line).trim();
-                if line.is_empty() && !collected.is_empty() {
-                    break;
-                }
-                if !line.is_empty() {
-                    collected.push(line.to_string());
-                }
+                collected.push(line.to_string());
             }
         } else {
             // Otherwise a run of line doc comments immediately above.
@@ -1149,18 +1366,24 @@ impl SourceAccess {
                 }
             }
             run.reverse();
-            for line in run {
-                if line.is_empty() && !collected.is_empty() {
-                    break;
-                }
-                if !line.is_empty() {
-                    collected.push(line);
-                }
-            }
+            collected = run;
         }
 
-        let summary = crate::canonical::normalize_one_line(&collected.join(" "));
-        (!summary.is_empty()).then_some(summary)
+        while collected.first().is_some_and(|l| l.is_empty()) {
+            collected.remove(0);
+        }
+        while collected.last().is_some_and(|l| l.is_empty()) {
+            collected.pop();
+        }
+        (!collected.is_empty()).then_some(collected)
+    }
+
+    /// The doc comment written directly above a declaration, as a Markdown
+    /// block preserving paragraph breaks, for Rust's richer doc extraction.
+    fn doc_comment_above_block(&self, site: &DefinitionSite) -> Option<String> {
+        let collected = self.doc_comment_above_lines(site)?;
+        let text = collected.join("\n");
+        (!text.trim().is_empty()).then_some(text)
     }
 
     /// Package name to manifest description, for every package the index defines.
@@ -1726,6 +1949,21 @@ fn build_node(
         summary = resolver.source.doc_comment_above(site);
     }
 
+    // Extended documentation, examples, and intra-doc links are a Rust-only
+    // enrichment of the same doc text: other SCIP-backed presets keep today's
+    // one-line summary and nothing more.
+    let (extended_documentation, examples, doc_links) = if language == "rust" {
+        match rust_doc_source(kind, documentation, site, resolver) {
+            Some(source) => {
+                let parsed_doc = rustdoc::parse(&source);
+                (parsed_doc.extended_documentation, parsed_doc.examples, parsed_doc.doc_links)
+            }
+            None => (None, Vec::new(), Vec::new()),
+        }
+    } else {
+        (None, Vec::new(), Vec::new())
+    };
+
     // Relationship- and occurrence-derived references need the complete node
     // set to resolve their targets, so they are attached in a later pass.
     let references = info
@@ -1742,6 +1980,9 @@ fn build_node(
         position_within_parent: position,
         visibility,
         summary,
+        extended_documentation,
+        examples,
+        doc_links,
         shape: signature.shape(kind),
         resolved_type_references: references,
         labels: Vec::new(),
@@ -1845,16 +2086,26 @@ fn ordinal_space_of_kind(kind: SymbolKind) -> Option<OrdinalSpace> {
 struct Collector<'a> {
     config: &'a ExtractorConfig,
     language: &'a str,
+    /// Source access, for deciding whether a declaration is test code.
+    source: &'a SourceAccess,
+    /// Parameter descriptions a callable's doc comment carried, by callable key.
+    ///
+    /// Captured while the raw documentation is still in hand: by the time a node
+    /// exists, its summary is only the first paragraph and the parameter section
+    /// has already been discarded.
+    parameter_docs: BTreeMap<SymbolKey, BTreeMap<String, String>>,
     by_key: BTreeMap<SymbolKey, (String, SymbolCandidate)>,
     key_by_owner: BTreeMap<Owner, SymbolKey>,
     kind_by_symbol: BTreeMap<String, SymbolKind>,
 }
 
 impl<'a> Collector<'a> {
-    fn new(config: &'a ExtractorConfig, language: &'a str) -> Self {
+    fn new(config: &'a ExtractorConfig, language: &'a str, source: &'a SourceAccess) -> Self {
         Self {
             config,
             language,
+            source,
+            parameter_docs: BTreeMap::new(),
             by_key: BTreeMap::new(),
             key_by_owner: BTreeMap::new(),
             kind_by_symbol: BTreeMap::new(),
@@ -1918,7 +2169,13 @@ impl<'a> Collector<'a> {
     ) -> Result<()> {
         let key = node.key.clone();
         let label = owner.label();
-        let candidate = SymbolCandidate { node, location: site.map(DefinitionSite::location) };
+        // Test code is decided here, from the source and the path, so the
+        // policy filter downstream never has to guess from a name.
+        let is_test = site.is_some_and(|site| {
+            path_is_test(&site.path) || self.source.is_test_declaration(site)
+        });
+        let candidate =
+            SymbolCandidate { node, location: site.map(DefinitionSite::location), is_test };
         match self.by_key.get(&key) {
             Some((existing, _)) if existing != &label => {
                 // Two declarations sharing a key would silently merge into one
@@ -2132,6 +2389,46 @@ impl TighterThan for Option<Span> {
 /// source spelling of the occurrence, because neither preset populates
 /// `Document.text` and the source token is therefore not available at this
 /// point.
+/// Attach each parameter description to the parameter it names.
+///
+/// A callable's doc comment is the only place either language lets an author
+/// describe a parameter, so without this pass every parameter in a repository
+/// is undescribed while the text describing it sits on the parent.
+///
+/// Not inheritance: a parameter never receives its callable's summary, only the
+/// entry naming that parameter. An entry naming something the callable does not
+/// declare is dropped rather than matched approximately, because describing the
+/// wrong symbol is worse than describing none.
+fn distribute_parameter_documentation(collector: &mut Collector<'_>) {
+    if collector.parameter_docs.is_empty() {
+        return;
+    }
+    let assignments: Vec<(SymbolKey, String)> = collector
+        .by_key
+        .iter()
+        .filter_map(|(key, (_, candidate))| {
+            if !candidate.node.kind.is_parameter() {
+                return None;
+            }
+            // `parent_key` is not populated until the surface is built, so the
+            // declaring callable is identified from the key's own ancestry.
+            let parent = candidate
+                .node
+                .parent_key
+                .clone()
+                .or_else(|| key.parent())?;
+            let text = collector.parameter_docs.get(&parent)?.get(&candidate.node.name)?;
+            Some((key.clone(), text.clone()))
+        })
+        .collect();
+
+    for (key, text) in assignments {
+        if let Some((_, parameter)) = collector.by_key.get_mut(&key) {
+            parameter.node.summary = Some(text);
+        }
+    }
+}
+
 fn attach_type_references(
     documents: &[&scip::types::Document],
     spans: &BTreeMap<String, Vec<DefinitionSpan>>,

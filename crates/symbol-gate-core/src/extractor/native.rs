@@ -141,6 +141,9 @@ mod tests {
             position_within_parent: None,
             visibility: Visibility::Public,
             summary: Some("A widget.".into()),
+            extended_documentation: None,
+            examples: Vec::new(),
+            doc_links: Vec::new(),
             shape: Shape { form: ShapeForm::TypeDecl, ..Shape::default() },
             resolved_type_references: Vec::new(),
             labels: Vec::new(),
@@ -161,7 +164,7 @@ mod tests {
     }
 
     fn candidate(key: &str, language: &str, parent: Option<&str>) -> SymbolCandidate {
-        SymbolCandidate { node: node(key, language, parent), location: None }
+        SymbolCandidate { node: node(key, language, parent), location: None , is_test: false}
     }
 
     fn parse_document(

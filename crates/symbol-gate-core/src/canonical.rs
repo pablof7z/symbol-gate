@@ -111,6 +111,117 @@ pub fn normalize_one_line(input: &str) -> String {
     collapsed
 }
 
+/// Normalize a multi-line Markdown block deterministically, preserving
+/// paragraph and block structure while treating a paragraph's own internal
+/// line breaks as insignificant.
+///
+/// Used for extended documentation, where a doc comment's Markdown must be
+/// signed as written, but reflowing whitespace — including rewrapping a
+/// prose paragraph at a different line width, which is what `rustfmt` and
+/// hand-editing both do to `///` comments — must not change the surface.
+///
+/// Splits the input into blank-line-separated blocks. A block that looks
+/// like a fenced code block, an ATX heading, a blockquote, or a list item is
+/// left with its own line breaks intact, since those *are* significant; any
+/// other block is treated as one prose paragraph and its internal line
+/// breaks are collapsed to single spaces (CommonMark already treats a
+/// paragraph's soft line breaks as insignificant, so this does not change
+/// what the Markdown means). Blocks are then rejoined with exactly one blank
+/// line between them, and leading/trailing blank blocks are trimmed.
+///
+/// This does not rewrap prose to a new width, reformat lists, or otherwise
+/// rewrite Markdown syntax — only whitespace that was already insignificant
+/// to a Markdown reader is normalized away.
+pub fn normalize_doc_block(input: &str) -> String {
+    let normalized = escape_deceptive(&normalize_text(input));
+    let lines: Vec<&str> = normalized.split('\n').collect();
+
+    let mut blocks: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim().is_empty() {
+            i += 1;
+            continue;
+        }
+        if let Some((fence_len, fence_char)) = doc_block_opening_fence(lines[i]) {
+            let mut fence_lines = vec![lines[i]];
+            i += 1;
+            while i < lines.len() {
+                fence_lines.push(lines[i]);
+                let closed = doc_block_is_closing_fence(lines[i], fence_len, fence_char);
+                i += 1;
+                if closed {
+                    break;
+                }
+            }
+            blocks.push(fence_lines.join("\n"));
+            continue;
+        }
+        let mut paragraph: Vec<&str> = Vec::new();
+        while i < lines.len() && !lines[i].trim().is_empty() && doc_block_opening_fence(lines[i]).is_none()
+        {
+            paragraph.push(lines[i]);
+            i += 1;
+        }
+        blocks.push(join_doc_paragraph(&paragraph));
+    }
+    blocks.join("\n\n")
+}
+
+/// Whether a paragraph's lines are structural (heading, blockquote, list
+/// item) rather than plain prose, and so must keep their own line breaks.
+fn is_structural_doc_line(line: &str) -> bool {
+    let t = line.trim_start();
+    if t.starts_with('#') || t.starts_with('>') {
+        return true;
+    }
+    if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") {
+        return true;
+    }
+    let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if !digits.is_empty() {
+        let rest = &t[digits.len()..];
+        if rest.starts_with(". ") || rest.starts_with(") ") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Join one blank-line-delimited block's lines: verbatim (one per line) if
+/// any line is structural, otherwise soft-wrap collapsed into one paragraph.
+fn join_doc_paragraph(lines: &[&str]) -> String {
+    if lines.iter().any(|l| is_structural_doc_line(l)) {
+        lines.iter().map(|l| l.trim_end()).collect::<Vec<_>>().join("\n")
+    } else {
+        lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// An opening Markdown fence's (length, fence character), or `None`.
+fn doc_block_opening_fence(line: &str) -> Option<(usize, char)> {
+    let trimmed = line.trim_start();
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let ch = trimmed.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let len = trimmed.chars().take_while(|c| *c == ch).count();
+    (len >= 3).then_some((len, ch))
+}
+
+/// Whether a line closes a fence opened with `(open_len, open_ch)`.
+fn doc_block_is_closing_fence(line: &str, open_len: usize, open_ch: char) -> bool {
+    let trimmed = line.trim_start();
+    if line.len() - trimmed.len() > 3 {
+        return false;
+    }
+    let len = trimmed.chars().take_while(|c| *c == open_ch).count();
+    len >= open_len && trimmed[len..].trim().is_empty()
+}
+
 /// Serialize a value to canonical JSON bytes.
 pub fn to_canonical_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     let raw = serde_json::to_value(value)?;
@@ -308,5 +419,81 @@ mod tests {
         let a = serde_json::json!({ "x": 1, "y": [1, 2] });
         let b = serde_json::json!({ "y": [1, 2], "x": 1 });
         assert_eq!(digest_of(&a).unwrap(), digest_of(&b).unwrap());
+    }
+
+    #[test]
+    fn doc_block_preserves_paragraphs_and_markdown() {
+        assert_eq!(
+            normalize_doc_block("First paragraph.\n\nSecond paragraph with `code`."),
+            "First paragraph.\n\nSecond paragraph with `code`."
+        );
+    }
+
+    #[test]
+    fn doc_block_collapses_blank_line_runs() {
+        assert_eq!(
+            normalize_doc_block("A.\n\n\n\nB."),
+            "A.\n\nB."
+        );
+    }
+
+    #[test]
+    fn doc_block_trims_leading_and_trailing_blank_lines() {
+        // Leading indentation on a line is Markdown-significant (list items,
+        // nested content) and is left alone; only trailing whitespace and
+        // wholly-blank surrounding lines are trimmed.
+        assert_eq!(normalize_doc_block("\n\nA.  \n\n"), "A.");
+    }
+
+    #[test]
+    fn doc_block_normalizes_line_endings_and_trailing_whitespace() {
+        // No blank line separates them, so they are one soft-wrapped
+        // paragraph and their internal line break collapses to a space —
+        // the same treatment a rewrapped paragraph gets.
+        assert_eq!(
+            normalize_doc_block("A.  \r\nB.\t\r\n"),
+            "A. B."
+        );
+    }
+
+    #[test]
+    fn doc_block_collapses_a_rewrapped_paragraph() {
+        assert_eq!(
+            normalize_doc_block("Held by value everywhere so that a relay set\nis a plain `Vec<RelayUrl>`."),
+            normalize_doc_block("Held by value everywhere so that a relay set is a plain `Vec<RelayUrl>`.")
+        );
+    }
+
+    #[test]
+    fn doc_block_keeps_list_items_on_their_own_lines() {
+        assert_eq!(
+            normalize_doc_block("- one\n- two\n- three"),
+            "- one\n- two\n- three"
+        );
+    }
+
+    #[test]
+    fn doc_block_keeps_a_fenced_block_verbatim() {
+        let input = "Prose.\n\n```\nlet x  =  1;\n```\n\nMore prose.";
+        assert_eq!(normalize_doc_block(input), "Prose.\n\n```\nlet x  =  1;\n```\n\nMore prose.");
+    }
+
+    #[test]
+    fn whitespace_only_reflow_produces_identical_doc_blocks() {
+        let a = normalize_doc_block("A.\n  \nB.\n");
+        let b = normalize_doc_block("A.\r\n\r\nB.\r\n");
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn doc_block_escapes_deceptive_characters() {
+        let normalized = normalize_doc_block("admin\u{200b}Check.");
+        assert!(normalized.contains("200B"), "{normalized}");
+    }
+
+    #[test]
+    fn doc_block_is_idempotent() {
+        let once = normalize_doc_block("A.\n\n\nB.  \n");
+        assert_eq!(normalize_doc_block(&once), once);
     }
 }

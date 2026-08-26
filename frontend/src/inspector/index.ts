@@ -20,7 +20,8 @@ export { InspectorTabs } from "./InspectorTabs";
 export type { InspectorTab, InspectorTabsProps } from "./InspectorTabs";
 
 export {
-  DEFAULT_INSPECTOR_SIZE,
+  MIN_INSPECTOR_SIZE,
+  MIN_TREE_SIZE,
   NARROW_VIEWPORT_QUERY,
   SplitLayout,
 } from "./SplitLayout";

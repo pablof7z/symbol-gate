@@ -52,7 +52,14 @@ Any failing request returns
   "error": { "code": "session_stale", "message": "…", "details": [] } }
 ```
 
-`details` is a list of `{ "kind": "symbol" | "item" | "file" | "note", "value": "…" }`.
+`details` is a list of
+`{ "kind": "symbol" | "item" | "file" | "note" | "extractor", "value": "…" }`,
+one kind per `symbol_gate_core::ErrorDetail` variant. `extractor` names the
+extractor that failed; dropping it would leave a reviewer with a coverage or
+extraction failure and no way to tell which indexer produced it.
+
+A `file` value is repository-relative. An absolute path never reaches the
+browser — see the redaction rule below.
 
 ### Error codes
 

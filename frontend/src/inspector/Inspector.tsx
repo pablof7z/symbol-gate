@@ -3,6 +3,7 @@ import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
+import { usePreference } from "@/state/preferences";
 
 import { CanonicalFacts, FactList, FactRow, FactValue } from "./CanonicalFacts";
 import type {
@@ -89,9 +90,12 @@ export interface InspectorSlots {
 export interface InspectorProps {
   subject: InspectorSubject;
   slots?: InspectorSlots;
-  /** Controlled tab. Hoist it so the Sheet/split swap keeps the reviewer's tab. */
+  /**
+   * Controlled tab. Omit it and the panel keeps the tab in F-CLIENT's
+   * presentation-only `inspectorTab` preference, which is also what makes the
+   * reviewer's tab survive the split ⇄ Sheet swap.
+   */
   tab?: InspectorTab;
-  defaultTab?: InspectorTab;
   onTabChange?: (tab: InspectorTab) => void;
   /**
    * Resolves a type name that appears inside a canonical value to a symbol key.
@@ -187,6 +191,11 @@ const ROLE_LABELS: Readonly<Record<TypeRefRole, string>> = {
   extends: "extends",
 };
 
+/** The stored tab is a free-form string; anything unrecognised falls back. */
+function asTab(value: string): InspectorTab {
+  return value === "notes" ? "notes" : "review";
+}
+
 const ROLE_ORDER: readonly TypeRefRole[] = [
   "declared_type",
   "return_type",
@@ -209,7 +218,6 @@ export function Inspector({
   subject,
   slots,
   tab,
-  defaultTab = "review",
   onTabChange,
   resolveType,
   onNavigateToSymbol,
@@ -218,6 +226,15 @@ export function Inspector({
   className,
 }: InspectorProps) {
   const resolved = resolveSubject(subject);
+  const [storedTab, setStoredTab] = usePreference("inspectorTab");
+  const activeTab: InspectorTab = tab ?? asTab(storedTab);
+  const handleTabChange = React.useCallback(
+    (next: InspectorTab) => {
+      if (tab === undefined) setStoredTab(next);
+      onTabChange?.(next);
+    },
+    [tab, setStoredTab, onTabChange],
+  );
 
   const localResolver = React.useMemo(
     () => buildTypeResolver(resolved?.typeReferences ?? []),
@@ -336,8 +353,8 @@ export function Inspector({
           reviewContent
         ) : (
           <InspectorTabs
-            {...(tab !== undefined ? { value: tab } : { defaultValue: defaultTab })}
-            {...(onTabChange !== undefined ? { onValueChange: onTabChange } : {})}
+            value={activeTab}
+            onValueChange={handleTabChange}
             review={reviewContent}
             notes={
               <div data-testid="inspector-notes">

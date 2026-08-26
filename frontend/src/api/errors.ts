@@ -125,6 +125,7 @@ export class IncompatibleVersionError extends ApiError {
  * on purpose: `/api/v1/events` carries the session token there.
  */
 export class TransportError extends ApiError {
+  declare readonly code: "transport_failure";
   /** The originating `fetch` rejection, for the console only. Never rendered. */
   override readonly cause: unknown;
 
@@ -140,6 +141,8 @@ export class TransportError extends ApiError {
 
 /** A 2xx response whose body was not the JSON the endpoint promises. */
 export class MalformedResponseError extends ApiError {
+  declare readonly code: "malformed_response";
+
   constructor(method: string, path: string, detail: string) {
     super(
       "malformed_response",
@@ -157,6 +160,11 @@ export class MalformedResponseError extends ApiError {
  * URL the CLI printed.
  */
 export class MissingSessionTokenError extends ApiError {
+  // Not decoration: without a narrower member than `ApiError`'s, this subclass
+  // is structurally identical to its base, and a failed `instanceof` guard then
+  // narrows the base type to `never` for everything downstream.
+  declare readonly code: "missing_session_token";
+
   constructor() {
     super(
       "missing_session_token",

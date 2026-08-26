@@ -168,7 +168,13 @@ export function mutationTarget(item: ReviewItemView, sessionRevision: number): I
 // Ordering
 // ---------------------------------------------------------------------------
 
-/** A resolved position in the projection. */
+/**
+ * A resolved position in the projection.
+ *
+ * Structurally identical to `SessionIndex.PendingItem` in `@/state/session` on
+ * purpose: F-CLIENT's store and this module must answer "where next?" with the
+ * same shape, or the two will drift into two different tree orders.
+ */
 export interface TreeCursor {
   /** Index into `nodes`, which is the canonical tree order. */
   index: number;
@@ -176,8 +182,6 @@ export interface TreeCursor {
   node: TreeNode;
   /** The item that row decides. */
   item: ReviewItemView;
-  /** True when the search passed the end of the tree and resumed at the top. */
-  wrapped: boolean;
 }
 
 type CursorPredicate = (node: TreeNode, item: ReviewItemView) => boolean;
@@ -187,7 +191,6 @@ function cursorAt(
   itemsById: ReadonlyMap<string, ReviewItemView>,
   index: number,
   predicate: CursorPredicate,
-  wrapped: boolean,
 ): TreeCursor | null {
   const node = nodes[index];
   if (node === undefined || !isReviewItemNode(node) || node.item_id == null) return null;
@@ -195,37 +198,23 @@ function cursorAt(
   // A reviewable row whose item is absent is a malformed session. Skipping it
   // is the fail-closed reading: never offer a decision we cannot address.
   if (item === undefined) return null;
-  return predicate(node, item) ? { index, node, item, wrapped } : null;
+  return predicate(node, item) ? { index, node, item } : null;
 }
 
 /**
- * Sweep the projection in one direction, optionally wrapping.
+ * Sweep the projection in one direction from `from`, stopping at the ends.
  *
- * `from` is the index the sweep starts *at* (already offset by the caller).
+ * Nothing here wraps. See {@link nextPendingItemAfter} for why.
  */
 function sweep(
   nodes: readonly TreeNode[],
   itemsById: ReadonlyMap<string, ReviewItemView>,
   from: number,
   step: 1 | -1,
-  wrap: boolean,
   predicate: CursorPredicate,
 ): TreeCursor | null {
-  const count = nodes.length;
-  if (count === 0) return null;
-
-  if (!wrap) {
-    for (let index = from; index >= 0 && index < count; index += step) {
-      const found = cursorAt(nodes, itemsById, index, predicate, false);
-      if (found !== null) return found;
-    }
-    return null;
-  }
-
-  for (let taken = 0; taken < count; taken += 1) {
-    const raw = from + step * taken;
-    const index = ((raw % count) + count) % count;
-    const found = cursorAt(nodes, itemsById, index, predicate, raw !== index);
+  for (let index = from; index >= 0 && index < nodes.length; index += step) {
+    const found = cursorAt(nodes, itemsById, index, predicate);
     if (found !== null) return found;
   }
   return null;
@@ -235,65 +224,71 @@ const IS_PENDING: CursorPredicate = (_node, item) => item.decision === "pending"
 const IS_REVIEW_ITEM: CursorPredicate = () => true;
 
 /**
- * The next pending review item in tree order after `afterIndex`.
+ * The next pending review item in tree order, strictly after `afterIndex`.
  *
  * This is where selection goes after an approval or a feedback submission.
  *
- * **It wraps.** Tree order is a full sweep of the projection, and a reviewer who
- * decides the last pending row while pending rows remain above it would
- * otherwise be stranded at the bottom of the tree with work still outstanding.
- * The sweep visits `afterIndex` itself last, so it is self-consistent: if the
- * row just decided is somehow still pending, it is the answer of last resort
- * rather than being skipped forever.
+ * **It stops at the end; it does not wrap.** After the final decision there is
+ * no next item — the reviewer's next move is `Sign`, not another lap — and
+ * wrapping in a large tree reads as losing one's place. Pass `-1` for "the
+ * first pending item".
  *
- * Returns `null` when no pending item exists anywhere — including the ordinary
- * case of approving the only pending item left, where selection should simply
- * stay put. Pass `-1` for `afterIndex` to sweep from the top with nothing
- * selected.
+ * Skips approved rows, feedback-requested rows, and unchanged context rows. It
+ * does **not** skip a pending row that is blocked on a missing summary: that row
+ * still needs the reviewer's attention and still blocks signing, so hiding it
+ * would be exactly the "hidden work" the product forbids.
+ *
+ * Returns `null` when nothing pending remains after `afterIndex`, in which case
+ * selection should stay where it is.
+ *
+ * These semantics match `SessionIndex.nextPendingItemAfter` in
+ * `@/state/session` deliberately. There is one tree order, not two.
  */
 export function nextPendingItemAfter(
   nodes: readonly TreeNode[],
   itemsById: ReadonlyMap<string, ReviewItemView>,
   afterIndex: number,
 ): TreeCursor | null {
-  return sweep(nodes, itemsById, afterIndex + 1, 1, true, IS_PENDING);
+  return sweep(nodes, itemsById, afterIndex + 1, 1, IS_PENDING);
 }
 
-/** The previous pending review item in tree order before `beforeIndex`. Wraps. */
+/**
+ * The previous pending review item, strictly before `beforeIndex`.
+ *
+ * Stops at the beginning. Pass `nodes.length` for "the last pending item".
+ */
 export function previousPendingItemBefore(
   nodes: readonly TreeNode[],
   itemsById: ReadonlyMap<string, ReviewItemView>,
   beforeIndex: number,
 ): TreeCursor | null {
-  return sweep(nodes, itemsById, beforeIndex - 1, -1, true, IS_PENDING);
+  return sweep(nodes, itemsById, beforeIndex - 1, -1, IS_PENDING);
 }
 
 /**
  * The next review item in tree order — the `J` shortcut.
  *
- * Unlike approve-advance this does **not** wrap: `J` is navigation, and
- * navigation that silently teleports to the top of the tree loses the
- * reviewer's place. At the last review item, `J` does nothing.
- *
  * Rows with `reviewable === false` are unchanged context and are skipped
  * entirely, which is the whole point of `J`/`K` existing alongside the arrow
- * keys.
+ * keys. Unlike {@link nextPendingItemAfter} this visits items that already have
+ * a decision: `J` is navigation, and a reviewer must be able to walk back over
+ * work they already approved.
  */
 export function nextReviewItemAfter(
   nodes: readonly TreeNode[],
   itemsById: ReadonlyMap<string, ReviewItemView>,
   afterIndex: number,
 ): TreeCursor | null {
-  return sweep(nodes, itemsById, afterIndex + 1, 1, false, IS_REVIEW_ITEM);
+  return sweep(nodes, itemsById, afterIndex + 1, 1, IS_REVIEW_ITEM);
 }
 
-/** The previous review item in tree order — the `K` shortcut. Does not wrap. */
+/** The previous review item in tree order — the `K` shortcut. Stops at the top. */
 export function previousReviewItemBefore(
   nodes: readonly TreeNode[],
   itemsById: ReadonlyMap<string, ReviewItemView>,
   beforeIndex: number,
 ): TreeCursor | null {
-  return sweep(nodes, itemsById, beforeIndex - 1, -1, false, IS_REVIEW_ITEM);
+  return sweep(nodes, itemsById, beforeIndex - 1, -1, IS_REVIEW_ITEM);
 }
 
 /** Index of the row that decides `itemId`, or `-1`. */

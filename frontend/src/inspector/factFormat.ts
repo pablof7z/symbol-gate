@@ -25,6 +25,8 @@ export const CANONICAL_FIELD_LABELS: Readonly<Record<string, string>> = {
   parent_key: "parent",
   labels: "labels",
   generated: "generated",
+  position_within_parent: "position",
+  resolved_type_references: "resolved types",
   "shape.form": "shape",
   "shape.declared_type": "parameter type",
   "shape.return_type": "return type",

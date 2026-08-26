@@ -809,16 +809,25 @@ impl Gen {
 
         // A handful of references the extractor could not resolve, so the
         // "stays plain text" path has data at scale too.
-        let mut i = 0;
-        while i < self.nodes.len() {
-            if self.nodes[i].kind == "field" && i % 997 == 0 {
-                self.nodes[i].refs.push(TypeRef {
+        let mut seen_fields = 0usize;
+        for node in &mut self.nodes {
+            if node.kind != "field" {
+                continue;
+            }
+            seen_fields += 1;
+            if seen_fields % 200 == 0 {
+                node.refs.push(TypeRef {
                     role: "declared_type",
                     text: "TimestampMillis".into(),
                     target: Target::Unresolved,
                 });
+            } else if seen_fields % 311 == 0 {
+                node.refs.push(TypeRef {
+                    role: "declared_type",
+                    text: "serde_json::Value".into(),
+                    target: Target::External("crates.io/serde_json@1.0::serde_json::Value"),
+                });
             }
-            i += 1;
         }
     }
 }
@@ -853,9 +862,14 @@ fn opt_str(out: &mut String, value: &Option<String>) {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| {
-        "crates/symbol-gate-web/fixtures/large-surface.json".to_string()
-    });
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--check") {
+        std::process::exit(check::main(&args[2..]));
+    }
+    let path = args
+        .into_iter()
+        .nth(1)
+        .unwrap_or_else(|| "crates/symbol-gate-web/fixtures/large-surface.json".to_string());
 
     let mut gen = Gen::new();
     gen.build();

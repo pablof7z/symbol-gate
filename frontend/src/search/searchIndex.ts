@@ -72,7 +72,10 @@ const SEGMENT_UNESCAPES: Readonly<Record<string, string>> = {
  * as `%252F` — decodes to `%2F` and not to `/`.
  */
 export function unescapeKeySegment(raw: string): string {
-  return raw.replace(/%2F|%23|%3A|%25/g, (match) => SEGMENT_UNESCAPES[match] ?? match);
+  return raw.replace(
+    /%2F|%23|%3A|%25/g,
+    (match) => SEGMENT_UNESCAPES[match] ?? match,
+  );
 }
 
 /** One decoded segment of a canonical key. */
@@ -111,7 +114,8 @@ export function parseSymbolKey(
     return {
       kind: KIND_BY_TAG[tag] ?? null,
       name: unescapeKeySegment(name),
-      disambiguator: disambiguator === null ? null : unescapeKeySegment(disambiguator),
+      disambiguator:
+        disambiguator === null ? null : unescapeKeySegment(disambiguator),
     };
   });
   return { language, segments };
@@ -143,7 +147,14 @@ export function ancestorKeysFromSymbolKey(key: string): string[] {
 // ---------------------------------------------------------------------------
 
 /** Every field a query can match, in the order the tier table ranks them. */
-export const MATCH_FIELDS = ["name", "path", "kind", "summary", "label", "shape"] as const;
+export const MATCH_FIELDS = [
+  "name",
+  "path",
+  "kind",
+  "summary",
+  "label",
+  "shape",
+] as const;
 
 /** Which searchable field produced a result's score. */
 export type MatchField = (typeof MATCH_FIELDS)[number];
@@ -201,6 +212,8 @@ export interface SearchDocument {
   readonly summary: string | null;
   /** Signed labels attached to this exact symbol. */
   readonly labels: readonly string[];
+  /** Normalized declaration shape text, for display; empty when there is none. */
+  readonly shapeText: string;
   /**
    * Whether the symbol is a row in the current projection.
    *
@@ -244,7 +257,10 @@ export interface SearchResult {
 }
 
 /** The empty index, used before a session has loaded. */
-export const EMPTY_SEARCH_INDEX: SearchIndex = { documents: [], byKey: new Map() };
+export const EMPTY_SEARCH_INDEX: SearchIndex = {
+  documents: [],
+  byKey: new Map(),
+};
 
 /** The normalized declaration-shape text a query can match. */
 function shapeText(node: Pick<TreeNode, "shape">): string {
@@ -267,7 +283,9 @@ function shapeText(node: Pick<TreeNode, "shape">): string {
  */
 export function isNavigableTypeReference(
   reference: TypeReference,
-): reference is TypeReference & { target: { kind: "resolved"; symbol_key: string } } {
+): reference is TypeReference & {
+  target: { kind: "resolved"; symbol_key: string };
+} {
   return reference.target.kind === "resolved";
 }
 
@@ -294,13 +312,17 @@ export function buildSearchIndex(nodes: readonly TreeNode[]): SearchIndex {
     if (node === undefined) continue;
 
     const parentKey = node.parent_key;
-    const parentChain = parentKey === null ? [] : (chains.get(parentKey) ?? keyChain(parentKey));
+    const parentChain =
+      parentKey === null ? [] : (chains.get(parentKey) ?? keyChain(parentKey));
     // Prefer the parent row's declared name over the one encoded in its key:
     // the core normalizes a name for display but keys it as the adapter gave
     // it, so the two can legitimately differ.
     const parentName =
-      parentKey === null ? null : (namesByKey.get(parentKey) ?? nameFromKey(parentKey));
-    const chain = parentName === null ? parentChain : [...parentChain, parentName];
+      parentKey === null
+        ? null
+        : (namesByKey.get(parentKey) ?? nameFromKey(parentKey));
+    const chain =
+      parentName === null ? parentChain : [...parentChain, parentName];
     chains.set(node.key, chain);
 
     const document = makeDocument({
@@ -389,6 +411,7 @@ function makeDocument(input: {
     ancestorNames: input.ancestorNames,
     summary: input.summary,
     labels: input.labels,
+    shapeText: input.shape,
     projected: input.projected,
     reviewable: input.reviewable,
     nameLower: input.name.toLowerCase(),
@@ -420,14 +443,22 @@ export function scoreTerm(
   document: SearchDocument,
   term: string,
 ): { score: number; field: MatchField } | null {
-  if (document.nameLower === term) return { score: SCORES.nameExact, field: "name" };
-  if (document.nameLower.startsWith(term)) return { score: SCORES.namePrefix, field: "name" };
-  if (document.nameLower.includes(term)) return { score: SCORES.nameSubstring, field: "name" };
-  if (document.pathLower.includes(term)) return { score: SCORES.path, field: "path" };
-  if (document.kindLower.includes(term)) return { score: SCORES.kind, field: "kind" };
-  if (document.summaryLower.includes(term)) return { score: SCORES.summary, field: "summary" };
-  if (document.labelsLower.includes(term)) return { score: SCORES.label, field: "label" };
-  if (document.shapeLower.includes(term)) return { score: SCORES.shape, field: "shape" };
+  if (document.nameLower === term)
+    return { score: SCORES.nameExact, field: "name" };
+  if (document.nameLower.startsWith(term))
+    return { score: SCORES.namePrefix, field: "name" };
+  if (document.nameLower.includes(term))
+    return { score: SCORES.nameSubstring, field: "name" };
+  if (document.pathLower.includes(term))
+    return { score: SCORES.path, field: "path" };
+  if (document.kindLower.includes(term))
+    return { score: SCORES.kind, field: "kind" };
+  if (document.summaryLower.includes(term))
+    return { score: SCORES.summary, field: "summary" };
+  if (document.labelsLower.includes(term))
+    return { score: SCORES.label, field: "label" };
+  if (document.shapeLower.includes(term))
+    return { score: SCORES.shape, field: "shape" };
   return null;
 }
 
@@ -514,7 +545,8 @@ export function ancestorContext(document: SearchDocument): string {
 /** The accessible name a result row exposes, ancestry included. */
 export function resultAccessibleName(document: SearchDocument): string {
   const context = ancestorContext(document);
-  const where = context === "" ? "" : ` in ${document.ancestorNames.join(", ")}`;
+  const where =
+    context === "" ? "" : ` in ${document.ancestorNames.join(", ")}`;
   const scope = document.projected ? "" : ", outside the reviewed tree";
   return `${document.name}, ${document.kind.replace(/_/g, " ")}${where}${scope}`;
 }

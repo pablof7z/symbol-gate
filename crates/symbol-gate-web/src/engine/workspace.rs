@@ -366,6 +366,9 @@ impl Engine for WorkspaceEngine {
         // carries only `allow_baseline`, so the core's refusal — which names the
         // approved and current policy digests — is the right answer until the
         // trait can carry the policy change alongside `Workspace::policy_change`.
+        // The update base is the point, not an oversight: it is what makes a
+        // field added to `SignOptions` tomorrow arrive off rather than absent.
+        #[allow(clippy::needless_update)]
         let options = SignOptions {
             allow_baseline,
             signer_hint: Some(format!("symbol-gate {}", symbol_gate_core::VERSION)),

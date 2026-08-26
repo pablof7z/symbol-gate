@@ -351,6 +351,30 @@ export interface Readiness {
   blocking_reason: string | null;
 }
 
+/**
+ * The extraction policy in force, and whether it moved since the signature.
+ *
+ * A signature binds the policy digest as well as the surface digest, and a
+ * policy edit can be consequential while producing no symbol change at all.
+ * When `changed_since_signed` is true the UI states that the policy changed and
+ * lists `changed_fields`, even when `nodes` is otherwise unremarkable, and
+ * `/sign` refuses without `accept_policy_change`.
+ */
+export interface PolicyState {
+  /** Digest of the policy in force when the session was derived. */
+  digest: string;
+  /** Whether the policy differs from the one the last signature bound. */
+  changed_since_signed: boolean;
+  /**
+   * Canonical policy field names that differ.
+   *
+   * Deliberately not a union: the vocabulary is the core's, and a name this
+   * build does not recognize is rendered as itself rather than dropped — the
+   * same rule as a review item's dotted `changed_fields`.
+   */
+  changed_fields: string[];
+}
+
 /** How a repository identifies itself to the browser. */
 export interface RepositoryView {
   /** The repository's stable identity from its policy. */
@@ -374,8 +398,8 @@ export interface SessionView {
   revision: number;
   /** Digest of the current canonical surface. */
   surface_digest: string;
-  /** Digest of the policy in force when the session was derived. */
-  policy_digest: string;
+  /** The policy in force, and whether it moved since the last signature. */
+  policy: PolicyState;
   /** Why the session is or is not ready to sign. */
   readiness: Readiness;
   /** The deterministic symbol tree, in pre-order. */
@@ -630,12 +654,22 @@ export interface SignRequest {
   /** The session revision the reviewer believes is current. */
   session_revision: number;
   /**
-   * The single baseline grandfathering confirmation.
+   * The baseline grandfathering confirmation.
    *
    * Must be true when `mode === "baseline"`; otherwise `/sign` returns
-   * `blocked`. It is the only confirmation in the signing flow.
+   * `blocked`.
    */
   accept_baseline: boolean;
+  /**
+   * The policy-change confirmation.
+   *
+   * Must be true when `policy.changed_since_signed` is true; otherwise `/sign`
+   * returns `blocked`. A policy edit that produced no surface change is
+   * otherwise invisible to a reviewer looking at an empty diff. These two are
+   * the only confirmations in the signing flow; an ordinary reviewed change
+   * has neither.
+   */
+  accept_policy_change: boolean;
 }
 
 /** The body of `POST /rescan`, which carries no arguments. */

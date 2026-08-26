@@ -654,10 +654,14 @@ impl Engine for FakeEngine {
         };
 
         // The signed surface is now the current one, so the next snapshot has no
-        // review work — exactly what a real signature leaves behind.
-        state.approved = Some(state.current.clone());
+        // review work — exactly what a real signature leaves behind. The session
+        // is re-derived from the one that was signed, so the revision keeps
+        // climbing: a client still holding the pre-signature revision must be
+        // told it is stale, not silently allowed to write against a fresh 1.
+        let approved = state.current.clone();
         let session =
-            derive(&state.identity.id, state.approved.as_ref(), &state.current.clone(), None)?;
+            derive(&state.identity.id, Some(&approved), &state.current, Some(&state.session))?;
+        state.approved = Some(approved);
         state.session = session;
         state.last_sign_outcome = Some(outcome.clone());
         Ok(outcome)
@@ -1262,8 +1266,12 @@ mod tests {
         assert_eq!(outcome.sequence, 1);
         assert_eq!(outcome.signer_hint.as_deref(), Some(FAKE_SIGNER_HINT));
         assert_eq!(engine.sign_calls(), 2);
-        // The signed surface is now current, so there is nothing left to review.
-        assert!(engine.snapshot().unwrap().session.items.is_empty());
+        // The signed surface is now current, so there is nothing left to review,
+        // and the revision moved past everything a client was holding.
+        let after = engine.snapshot().unwrap();
+        assert!(after.session.items.is_empty());
+        assert_eq!(after.approved.as_ref(), Some(&after.current));
+        assert!(after.session.revision > before.len() as u64);
     }
 
     #[test]

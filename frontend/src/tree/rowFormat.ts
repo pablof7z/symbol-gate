@@ -284,6 +284,74 @@ export function showsSummaryInRow(node: TreeNode): boolean {
   return node.summary !== null && node.summary.length > 0;
 }
 
+/**
+ * Glyphs for change type and decision state.
+ *
+ * These are the characters `globals.css` defines as `--sg-glyph-*`, but the
+ * tree renders them as real text nodes rather than through the `::before`
+ * variants of `.sg-marker-*`. A generated-content glyph exists only where a
+ * stylesheet is applied; a text node is in the accessibility tree, in the
+ * clipboard, and in a test's rendered output. Colour comes from the same
+ * `--sg-*` tokens either way, and remains redundant with the glyph.
+ */
+export const CHANGE_GLYPH: Readonly<Record<DiffOp, string>> = {
+  added: "+",
+  removed: "−",
+  changed: "∼",
+};
+
+/** Glyphs for the two non-pending decisions. Pending has no marker. */
+export const DECISION_GLYPH: Readonly<
+  Record<Exclude<Decision, "pending">, string>
+> = {
+  approved: "✓",
+  feedback_requested: "✎",
+};
+
+/** Marker for a collapsed branch that still hides unresolved review work. */
+export const HIDDEN_WORK_GLYPH = "•";
+
+/** The words behind each marker, used to build a row's accessible name. */
+const CHANGE_WORD: Readonly<Record<DiffOp, string>> = {
+  added: "added",
+  removed: "removed",
+  changed: "changed",
+};
+
+const DECISION_WORD: Readonly<Record<Exclude<Decision, "pending">, string>> = {
+  approved: "approved",
+  feedback_requested: "feedback requested",
+};
+
+/** The rendered text of one shape slot, separator included. */
+export function shapeSlotText(slot: ShapeSlot): string {
+  return slot.separator + slot.segments.map((s) => s.text).join("");
+}
+
+/**
+ * The row's accessible name.
+ *
+ * Set as `aria-label` on the `treeitem` so the name is composed deliberately
+ * rather than accumulated from whatever descendants happen to render. Every
+ * state a sighted reviewer reads from a glyph appears here as a word, which is
+ * what makes change type and decision state independent of colour.
+ */
+export function rowAccessibleName(
+  content: RowContent,
+  options: { hiddenWork?: boolean } = {},
+): string {
+  const parts: string[] = [];
+  if (content.changeType) parts.push(CHANGE_WORD[content.changeType]);
+  parts.push(content.name + content.slots.map(shapeSlotText).join(""));
+  if (content.kindLabel) parts.push(content.kindLabel);
+  if (content.labels.length > 0) parts.push(`labels ${content.labels.join(" ")}`);
+  if (content.summaryMissing) parts.push("summary missing");
+  else if (content.summary) parts.push(content.summary);
+  if (content.decision) parts.push(DECISION_WORD[content.decision]);
+  if (options.hiddenWork === true) parts.push("contains unresolved review work");
+  return parts.join(", ");
+}
+
 /** Assemble everything one row renders. */
 export function formatRow(
   node: TreeNode,

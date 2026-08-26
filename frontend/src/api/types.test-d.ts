@@ -19,6 +19,7 @@ import type {
   MutationResult,
   NoteView,
   NotesSave,
+  PolicyState,
   PresetsResponse,
   PresetsSave,
   Readiness,
@@ -241,7 +242,7 @@ const _session: SessionView = {
   mode: "change",
   revision: 7,
   surface_digest: "aaa",
-  policy_digest: "bbb",
+  policy: { digest: "bbb", changed_since_signed: false, changed_fields: [] },
   readiness: _readyReadiness,
   nodes: [_contextRow, _reviewableRow],
   items: [_item],
@@ -383,7 +384,24 @@ const _updateNote: NotesSave = { ..._createNote, base_revision: "deadbeef" };
 
 const _savePresets: PresetsSave = { presets: [{ id: "p1", text: "Name the unit." }] };
 
-const _sign: SignRequest = { session_revision: 4, accept_baseline: false };
+const _sign: SignRequest = {
+  session_revision: 4,
+  accept_baseline: false,
+  accept_policy_change: false,
+};
+
+/** A policy edit with no surface change: the case the confirmation exists for. */
+const _policyChanged: PolicyState = {
+  digest: "ccc",
+  changed_since_signed: true,
+  changed_fields: ["unindexed_files", "extractors.rust.env"],
+};
+
+const _signAcceptingPolicy: SignRequest = {
+  session_revision: 4,
+  accept_baseline: false,
+  accept_policy_change: true,
+};
 
 const _rescan: RescanRequest = {};
 
@@ -437,5 +455,7 @@ export type _TypeChecks = [
   typeof _updateNote,
   typeof _savePresets,
   typeof _sign,
+  typeof _policyChanged,
+  typeof _signAcceptingPolicy,
   typeof _rescan,
 ];

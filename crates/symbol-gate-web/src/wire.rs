@@ -243,6 +243,13 @@ pub struct ReviewItemView {
 
 impl ReviewItemView {
     /// Project a core review item onto the wire.
+    ///
+    /// A positive projection: it names every field it copies, so a field the
+    /// core adds later is absent from the view until someone decides it may be
+    /// shown. A negative projection that deleted the unwanted fields would leak
+    /// the next one by default. `ReviewItem::location` is the field this
+    /// protects — the review surface shows no paths and no line numbers, and
+    /// `review_item_view_never_leaks_the_source_location` pins that.
     pub fn from_item(item: &ReviewItem) -> ReviewItemView {
         ReviewItemView {
             id: item.id.clone(),
@@ -432,6 +439,11 @@ pub struct BlockingView {
 ///
 /// `blocked` is an application state, not a transport error: it is HTTP 200 and
 /// is the one screen shown instead of a partial tree.
+// `Ready` is far larger than `Blocked`, which clippy flags. Boxing it would buy
+// nothing: a `SessionResponse` is built, serialized, and dropped within one
+// request, never stored or moved repeatedly, so the indirection would only add
+// an allocation to the one path that already carries the whole tree.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SessionResponse {
@@ -1458,6 +1470,50 @@ mod tests {
     }
 
     #[test]
+    fn review_item_view_never_leaks_the_source_location() {
+        let mut source = item();
+        source.location = Some(symbol_gate_core::symbol::SourceLocation {
+            path: "src/query/read_source.rs".into(),
+            start_line: 4242,
+            start_column: 17,
+        });
+        let json = serde_json::to_string(&ReviewItemView::from_item(&source)).unwrap();
+        // The review surface shows no paths and no line numbers, so none of the
+        // three parts may appear anywhere in the serialized view.
+        assert!(!json.contains("src/query/read_source.rs"), "{json}");
+        assert!(!json.contains("4242"), "{json}");
+        assert!(!json.contains("location"), "{json}");
+        // The note path is repository-relative and is the one path that is
+        // allowed through, so this is not asserting "no path-shaped string".
+        assert!(json.contains(".symbol-gate/notes/ab.md"), "{json}");
+    }
+
+    #[test]
+    fn golden_policy_state() {
+        let unchanged = PolicyState {
+            digest: "bbb".into(),
+            changed_since_signed: false,
+            changed_fields: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_string(&unchanged).unwrap(),
+            r#"{"digest":"bbb","changed_since_signed":false,"changed_fields":[]}"#
+        );
+
+        // A policy field name this build has never seen is carried through as
+        // itself; there is no lookup table to fall out of.
+        let changed = PolicyState {
+            digest: "ccc".into(),
+            changed_since_signed: true,
+            changed_fields: vec!["unindexed_files".into(), "extractors.rust.env".into()],
+        };
+        assert_eq!(
+            serde_json::to_string(&changed).unwrap(),
+            r#"{"digest":"ccc","changed_since_signed":true,"changed_fields":["unindexed_files","extractors.rust.env"]}"#
+        );
+    }
+
+    #[test]
     fn golden_readiness() {
         let ready = Readiness::from_core(&readiness(&[], &[], &[]));
         assert_eq!(
@@ -1473,14 +1529,18 @@ mod tests {
             mode: SessionMode::Change,
             revision: 7,
             surface_digest: "aaa".into(),
-            policy_digest: "bbb".into(),
+            policy: PolicyState {
+                digest: "bbb".into(),
+                changed_since_signed: false,
+                changed_fields: Vec::new(),
+            },
             readiness: Readiness::from_core(&readiness(&[], &[], &[])),
             nodes: Vec::new(),
             items: Vec::new(),
         };
         assert_eq!(
             serde_json::to_string(&SessionResponse::ready(session)).unwrap(),
-            r#"{"state":"ready","schema_version":1,"api_version":1,"session":{"repository":{"id":"repo-1","display_name":"nmp"},"mode":"change","revision":7,"surface_digest":"aaa","policy_digest":"bbb","readiness":{"ready":true,"pending":[],"feedback_requested":[],"incomplete":[],"blocking_reason":null},"nodes":[],"items":[]}}"#
+            r#"{"state":"ready","schema_version":1,"api_version":1,"session":{"repository":{"id":"repo-1","display_name":"nmp"},"mode":"change","revision":7,"surface_digest":"aaa","policy":{"digest":"bbb","changed_since_signed":false,"changed_fields":[]},"readiness":{"ready":true,"pending":[],"feedback_requested":[],"incomplete":[],"blocking_reason":null},"nodes":[],"items":[]}}"#
         );
     }
 
@@ -1652,8 +1712,12 @@ mod tests {
         assert_eq!(presets.presets.len(), 1);
 
         let sign: SignRequest =
-            serde_json::from_str(r#"{"session_revision":4,"accept_baseline":true}"#).unwrap();
+            serde_json::from_str(
+                r#"{"session_revision":4,"accept_baseline":true,"accept_policy_change":false}"#,
+            )
+            .unwrap();
         assert!(sign.accept_baseline);
+        assert!(!sign.accept_policy_change);
 
         let rescan: RescanRequest = serde_json::from_str("{}").unwrap();
         assert_eq!(rescan, RescanRequest {});
@@ -1791,7 +1855,11 @@ mod tests {
             mode: SessionMode::Baseline,
             revision: 1,
             surface_digest: "a".into(),
-            policy_digest: "b".into(),
+            policy: PolicyState {
+                digest: "b".into(),
+                changed_since_signed: true,
+                changed_fields: vec!["unindexed_files".into()],
+            },
             readiness: Readiness::from_core(&readiness(&[], &[], &[])),
             nodes: Vec::new(),
             items: Vec::new(),
@@ -1824,6 +1892,7 @@ mod tests {
         let mut after = before.clone();
         after.visibility = Visibility::Private;
         let changes = render_changes(
+            DiffOp::Changed,
             Some(&before),
             Some(&after),
             &symbol_gate_core::diff::changed_fields(&before, &after),
@@ -1847,7 +1916,7 @@ mod tests {
         let fields = symbol_gate_core::diff::changed_fields(&before, &after);
         // The core names both the umbrella and the sub-field.
         assert_eq!(fields, vec!["shape".to_string(), "shape.declared_type".to_string()]);
-        let changes = render_changes(Some(&before), Some(&after), &fields);
+        let changes = render_changes(DiffOp::Changed, Some(&before), Some(&after), &fields);
         assert_eq!(
             changes,
             vec![CanonicalChange {
@@ -1865,6 +1934,7 @@ mod tests {
         let mut after = before.clone();
         after.summary = Some("A thing.".into());
         let changes = render_changes(
+            DiffOp::Changed,
             Some(&before),
             Some(&after),
             &symbol_gate_core::diff::changed_fields(&before, &after),
@@ -1884,20 +1954,40 @@ mod tests {
         let before = node("rust::struct:A", "A", SymbolKind::Struct);
         let after = before.clone();
         assert!(symbol_gate_core::diff::changed_fields(&before, &after).is_empty());
-        assert!(render_changes(Some(&before), Some(&after), &[]).is_empty());
+        assert!(render_changes(DiffOp::Changed, Some(&before), Some(&after), &[]).is_empty());
     }
 
     #[test]
     fn additions_and_removals_render_no_changes() {
-        let after = node("rust::struct:A", "A", SymbolKind::Struct);
-        assert!(render_changes(None, Some(&after), &["summary".to_string()]).is_empty());
-        assert!(render_changes(Some(&after), None, &["summary".to_string()]).is_empty());
+        let node = node("rust::struct:A", "A", SymbolKind::Struct);
+        assert!(render_changes(DiffOp::Added, None, Some(&node), &[]).is_empty());
+        assert!(render_changes(DiffOp::Removed, Some(&node), None, &[]).is_empty());
+
+        // The operation decides, not the emptiness of the list: an addition
+        // carrying fields would still render no detail block, because for an
+        // addition there is nothing to have changed from.
+        let other = node.clone();
+        assert!(render_changes(
+            DiffOp::Added,
+            Some(&other),
+            Some(&node),
+            &["summary".to_string()]
+        )
+        .is_empty());
+        assert!(render_changes(
+            DiffOp::Removed,
+            Some(&other),
+            Some(&node),
+            &["summary".to_string()]
+        )
+        .is_empty());
     }
 
     #[test]
     fn an_unrenderable_field_is_shown_rather_than_dropped() {
         let before = node("rust::struct:A", "A", SymbolKind::Struct);
         let changes = render_changes(
+            DiffOp::Changed,
             Some(&before),
             Some(&before.clone()),
             &["future_field".to_string()],
@@ -1920,6 +2010,7 @@ mod tests {
             target: TypeRefTarget::Unresolved,
         }];
         let changes = render_changes(
+            DiffOp::Changed,
             Some(&before),
             Some(&after),
             &symbol_gate_core::diff::changed_fields(&before, &after),
@@ -1999,6 +2090,23 @@ mod tests {
         );
         assert_eq!(sanitize_message("open (/Users/someone/x.rs) failed"), "open (<path>) failed");
         assert_eq!(sanitize_message("at /etc/hosts."), "at <path>.");
+
+        // Core messages embed paths mid-sentence with trailing punctuation, and
+        // a path is how a reader learns where the trust root lives.
+        assert_eq!(
+            sanitize_message(
+                "cannot read signing key /Users/x/.ssh/id_ed25519: No such file or directory"
+            ),
+            "cannot read signing key <path>: No such file or directory"
+        );
+        assert_eq!(
+            sanitize_message("policy at /Users/x/repo/.symbol-gate/policy.toml is malformed"),
+            "policy at <path> is malformed"
+        );
+        assert_eq!(
+            sanitize_message("wrote /Users/x/a.json, read /Users/x/b.json"),
+            "wrote <path>, read <path>"
+        );
     }
 
     #[test]
@@ -2067,13 +2175,48 @@ mod tests {
 
     #[test]
     fn every_core_code_maps_to_its_documented_status() {
-        for code in ErrorCode::all() {
-            let expected = match code {
-                ErrorCode::SessionStale | ErrorCode::NoteStale => 409,
-                ErrorCode::ItemNotFound => 404,
-                _ => 500,
-            };
-            assert_eq!(http_status_for(*code), expected, "{}", code.as_str());
+        // Transcribed from the § Error codes table in docs/REVIEW-API.md, one
+        // row per code and no wildcard: a new core variant must fail here as
+        // well as in `http_status_for`, so nobody can silently inherit a status.
+        let documented = [
+            ("not_initialized", 409),
+            ("already_initialized", 409),
+            ("policy_invalid", 409),
+            ("policy_changed", 409),
+            ("coverage_uncovered", 409),
+            ("coverage_duplicate_claim", 409),
+            ("coverage_unindexed", 409),
+            ("coverage_unsupported", 409),
+            ("extraction_failed", 409),
+            ("extraction_incomplete", 409),
+            ("no_baseline", 409),
+            ("session_missing", 409),
+            ("session_stale", 409),
+            ("note_stale", 409),
+            ("not_ready_to_sign", 422),
+            ("item_not_found", 404),
+            ("summary_missing", 422),
+            ("signer_failed", 502),
+            ("signature_invalid", 409),
+            ("signer_untrusted", 409),
+            ("trusted_key_missing", 409),
+            ("approval_evidence_invalid", 409),
+            ("repository_mismatch", 409),
+            ("approval_stale", 409),
+            ("surface_mismatch", 409),
+            ("io", 500),
+            ("malformed", 400),
+            ("invalid_argument", 400),
+        ];
+        let codes = ErrorCode::all();
+        assert_eq!(
+            codes.len(),
+            documented.len(),
+            "a core error code was added or removed; reconcile against the doc"
+        );
+        for (code, (name, status)) in codes.iter().zip(documented) {
+            assert_eq!(code.as_str(), name, "ErrorCode::all() order moved");
+            assert_eq!(http_status_for(*code), status, "{name}");
         }
     }
 

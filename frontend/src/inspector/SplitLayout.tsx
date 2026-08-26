@@ -7,16 +7,14 @@ import {
 } from "@/components/ui/resizable";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
+import { usePreference } from "@/state/preferences";
 
 /** Below this the two panes stop fitting side by side and the inspector becomes a Sheet. */
 export const NARROW_VIEWPORT_QUERY = "(max-width: 767px)";
 
-/**
- * The tree is the product, so it keeps the larger share of the split. This is
- * the *initial* share only — the reviewer's drag wins from then on, and the
- * result belongs in presentation preferences.
- */
-export const DEFAULT_INSPECTOR_SIZE = 32;
+/** The tree keeps the larger share of the split: the tree is the product. */
+export const MIN_TREE_SIZE = 35;
+export const MIN_INSPECTOR_SIZE = 20;
 
 // jsdom and older embedded webviews have no matchMedia. The wide layout is the
 // safe default there because it never hides the inspector behind a control.
@@ -58,18 +56,14 @@ export interface SplitLayoutProps {
    */
   narrow?: boolean;
   narrowQuery?: string;
-  /** Percent of the split given to the inspector at mount. */
-  inspectorSize?: number;
-  defaultInspectorSize?: number;
   /**
-   * Called with the inspector's new percentage after a drag.
-   *
-   * F-CLIENT's `preferences` store had not landed when this was written, so the
-   * width is a prop rather than a direct localStorage read. Wire this pair to
-   * the presentation-only preference and the persistence is done; nothing else
-   * in the inspector has to change.
+   * Percent of the split given to the **tree** at mount, matching F-CLIENT's
+   * `splitWidthPercent` preference. Omit it and the layout reads and writes
+   * that preference itself; supply it to take control, as the tests do.
    */
-  onInspectorSizeChange?: (size: number) => void;
+  treeSizePercent?: number;
+  /** Called with the tree's new percentage after a drag. */
+  onTreeSizeChange?: (percent: number) => void;
   sheetOpen?: boolean;
   defaultSheetOpen?: boolean;
   onSheetOpenChange?: (open: boolean) => void;
@@ -89,9 +83,8 @@ export function SplitLayout({
   inspector,
   narrow,
   narrowQuery = NARROW_VIEWPORT_QUERY,
-  inspectorSize,
-  defaultInspectorSize = DEFAULT_INSPECTOR_SIZE,
-  onInspectorSizeChange,
+  treeSizePercent,
+  onTreeSizeChange,
   sheetOpen,
   defaultSheetOpen = false,
   onSheetOpenChange,
@@ -99,6 +92,12 @@ export function SplitLayout({
   className,
 }: SplitLayoutProps) {
   const isNarrow = useNarrowViewport(narrowQuery, narrow);
+  // Panel width is presentation only, which is exactly what the preferences
+  // store is permitted to hold. Read once for the initial size; write back on
+  // every drag.
+  const [storedTreeSize, setStoredTreeSize] = usePreference("splitWidthPercent");
+  const treeSize = treeSizePercent ?? storedTreeSize;
+
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultSheetOpen);
   const open = sheetOpen ?? uncontrolledOpen;
 
@@ -112,10 +111,12 @@ export function SplitLayout({
 
   const handleLayout = React.useCallback(
     (sizes: number[]) => {
-      const next = sizes[1];
-      if (next !== undefined) onInspectorSizeChange?.(next);
+      const next = sizes[0];
+      if (next === undefined) return;
+      if (onTreeSizeChange !== undefined) onTreeSizeChange(next);
+      else if (treeSizePercent === undefined) setStoredTreeSize(next);
     },
-    [onInspectorSizeChange],
+    [onTreeSizeChange, treeSizePercent, setStoredTreeSize],
   );
 
   if (isNarrow) {
@@ -147,8 +148,8 @@ export function SplitLayout({
       <ResizablePanel
         id="symbol-tree"
         order={1}
-        defaultSize={100 - (inspectorSize ?? defaultInspectorSize)}
-        minSize={35}
+        defaultSize={treeSize}
+        minSize={MIN_TREE_SIZE}
         className="min-h-0"
       >
         {tree}
@@ -157,8 +158,8 @@ export function SplitLayout({
       <ResizablePanel
         id="symbol-inspector"
         order={2}
-        defaultSize={inspectorSize ?? defaultInspectorSize}
-        minSize={20}
+        defaultSize={100 - treeSize}
+        minSize={MIN_INSPECTOR_SIZE}
         className="min-h-0"
       >
         {inspector}

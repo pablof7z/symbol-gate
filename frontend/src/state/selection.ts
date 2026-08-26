@@ -285,39 +285,44 @@ export const selectionStore: SelectionStore = createSelectionStore();
 // React bindings
 // ---------------------------------------------------------------------------
 
+/**
+ * Read a slice of the selection store.
+ *
+ * Every selector below is a module-level constant returning either a primitive
+ * or a reference held by the state object, so `useSyncExternalStore`'s snapshot
+ * comparison is stable without any caching layer.
+ */
 function useSelectionSelector<T>(
   selector: (state: SelectionState) => T,
   store: SelectionStore,
 ): T {
-  const selectorRef = useRef(selector);
-  selectorRef.current = selector;
-  const cacheRef = useRef<{ state: SelectionState; value: T } | null>(null);
-
-  const getSelection = useCallback((): T => {
-    const current = store.getState();
-    const cached = cacheRef.current;
-    if (cached !== null && cached.state === current) return cached.value;
-    const value = selectorRef.current(current);
-    cacheRef.current = { state: current, value };
-    return value;
-  }, [store]);
-
+  const getSelection = useCallback(() => selector(store.getState()), [selector, store]);
   return useSyncExternalStore(store.subscribe, getSelection, getSelection);
 }
 
+const SELECT_ALL = (state: SelectionState): SelectionState => state;
+const SELECT_CURRENT = (state: SelectionState): SelectionEntry | null => state.current;
+const SELECT_KEY = (state: SelectionState): string | null => state.current?.target.key ?? null;
+const SELECT_PROJECTED_KEY = (state: SelectionState): string | null =>
+  state.current?.target.kind === "projected" ? state.current.target.key : null;
+const SELECT_CAN_GO_BACK = (state: SelectionState): boolean => state.canGoBack;
+const SELECT_CAN_GO_FORWARD = (state: SelectionState): boolean => state.canGoForward;
+const SELECT_VIEWPORT_RESTORE = (state: SelectionState): TreeViewport | null =>
+  state.pendingViewportRestore;
+
 /** The whole selection state. */
 export function useSelectionState(store: SelectionStore = selectionStore): SelectionState {
-  return useSelectionSelector((state) => state, store);
+  return useSelectionSelector(SELECT_ALL, store);
 }
 
 /** Where the reviewer is now. */
 export function useSelection(store: SelectionStore = selectionStore): SelectionEntry | null {
-  return useSelectionSelector((state) => state.current, store);
+  return useSelectionSelector(SELECT_CURRENT, store);
 }
 
 /** The selected canonical key, whether projected or external. */
 export function useSelectedKey(store: SelectionStore = selectionStore): string | null {
-  return useSelectionSelector((state) => state.current?.target.key ?? null, store);
+  return useSelectionSelector(SELECT_KEY, store);
 }
 
 /**
@@ -326,10 +331,7 @@ export function useSelectedKey(store: SelectionStore = selectionStore): string |
  * The tree highlights this; an external symbol leaves the tree selection alone.
  */
 export function useSelectedProjectedKey(store: SelectionStore = selectionStore): string | null {
-  return useSelectionSelector(
-    (state) => (state.current?.target.kind === "projected" ? state.current.target.key : null),
-    store,
-  );
+  return useSelectionSelector(SELECT_PROJECTED_KEY, store);
 }
 
 /** Whether back and forward are available. */
@@ -337,8 +339,8 @@ export function useSelectionHistory(store: SelectionStore = selectionStore): {
   canGoBack: boolean;
   canGoForward: boolean;
 } {
-  const canGoBack = useSelectionSelector((state) => state.canGoBack, store);
-  const canGoForward = useSelectionSelector((state) => state.canGoForward, store);
+  const canGoBack = useSelectionSelector(SELECT_CAN_GO_BACK, store);
+  const canGoForward = useSelectionSelector(SELECT_CAN_GO_FORWARD, store);
   return { canGoBack, canGoForward };
 }
 
@@ -358,7 +360,11 @@ export function useViewportProvider(
   store: SelectionStore = selectionStore,
 ): void {
   const providerRef = useRef(provider);
-  providerRef.current = provider;
+  // Synced in an effect rather than during render, so the registration below
+  // survives the tree passing a new inline closure on every render.
+  useEffect(() => {
+    providerRef.current = provider;
+  }, [provider]);
   useEffect(() => store.setViewportProvider(() => providerRef.current()), [store]);
 }
 
@@ -369,5 +375,5 @@ export function useViewportProvider(
  * {@link useSelectionActions}.
  */
 export function useViewportRestore(store: SelectionStore = selectionStore): TreeViewport | null {
-  return useSelectionSelector((state) => state.pendingViewportRestore, store);
+  return useSelectionSelector(SELECT_VIEWPORT_RESTORE, store);
 }

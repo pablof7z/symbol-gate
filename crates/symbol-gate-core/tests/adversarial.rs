@@ -11,12 +11,17 @@
 //! touches a marker file, which lets a test assert whether extraction ran at
 //! all — that is how "fails before doing expensive work" is checked.
 //!
+//! Approval is a NIP-01 Nostr event signed with a BIP-340 Schnorr key derived
+//! from a fixed seed, so the suite needs no external tool, no randomness, and
+//! no network. Nothing here skips for a missing binary any more.
+//!
 //! The harness is a POSIX shell script, so the whole file is Unix-only.
 
 #![cfg(unix)]
 
+use k256::schnorr::SigningKey;
+use symbol_gate_core::nostr::PublicKey;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use symbol_gate_core::approval::{build_statement, ApprovedState};
 use symbol_gate_core::canonical::NORMALIZATION_VERSION;
@@ -28,8 +33,9 @@ use symbol_gate_core::policy::{
     GeneratedCodePolicy, Policy, SymbolKindPolicy, UnindexedFilePolicy, POLICY_FORMAT_VERSION,
 };
 use symbol_gate_core::scan;
-use symbol_gate_core::signing::{signer_for, SignerConfig, TrustedKey, TrustedKeys};
-use symbol_gate_core::store::RepoPaths;
+use symbol_gate_core::nostr::{Event, UnsignedEvent, APPROVAL_KIND, MARKER_TAG, MARKER_VERSION};
+use symbol_gate_core::signing::TrustedKeys;
+use symbol_gate_core::store::{RepoPaths, UserPaths};
 use symbol_gate_core::surface::Surface;
 use symbol_gate_core::symbol::{
     CanonicalNode, Origin, Shape, ShapeForm, SymbolKey, SymbolKind, Visibility,
@@ -47,10 +53,18 @@ const EXTRACTOR_TIMEOUT_SECS: u64 = 2;
 // Harness
 // ---------------------------------------------------------------------------
 
-/// An ed25519 key pair and the trusted set holding its public half.
+/// A Nostr keypair and a trust file naming its public half.
+///
+/// The trust file lives outside every repository the lab creates, because
+/// `verify` refuses a trust source that resolves inside the repository under
+/// review — and refuses one the operator never named at all.
 struct Keys {
-    private: PathBuf,
-    public: PathBuf,
+    signing: SigningKey,
+    /// x-only public key, 64 lowercase hex, as it appears in an event.
+    hex: String,
+    /// The same key as `npub1...`, which is what a reviewer recognizes.
+    npub: String,
+    /// Keys loaded from that file, with `TrustSource::Named` provenance.
     trusted: TrustedKeys,
 }
 
@@ -72,65 +86,55 @@ struct Repo {
     script: PathBuf,
 }
 
-/// Whether `ssh-keygen` supports the `-Y sign` subcommand this suite needs.
-fn ssh_keygen_available() -> bool {
-    Command::new("ssh-keygen")
-        .arg("-Y")
-        .arg("check-novalidate")
-        .arg("-n")
-        .arg("x")
-        .arg("-s")
-        .arg("/nonexistent-signature-file")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok()
-}
+/// `created_at` for every event this suite signs.
+///
+/// Fixed, because it is envelope metadata that must never reach a digest: if a
+/// clock could move a surface digest, two runs of the same source would disagree.
+const CREATED_AT: u64 = 1_735_689_600;
 
-/// Build a lab, or `None` when this machine has no usable `ssh-keygen`.
-fn lab() -> Option<Lab> {
-    if !ssh_keygen_available() {
-        eprintln!("skipping adversarial test: ssh-keygen with `-Y sign` is not available");
-        return None;
-    }
+/// Build a lab. Unlike the OpenSSH scheme this replaces, nothing can be missing.
+fn lab() -> Lab {
     let dir = tempfile::tempdir().expect("temp dir");
-    let approver = keygen(dir.path(), "approver")?;
-    let attacker = keygen(dir.path(), "attacker")?;
-    Some(Lab { dir, approver, attacker })
+    let approver = keygen(dir.path(), "approver", 0x11);
+    let attacker = keygen(dir.path(), "attacker", 0x22);
+    Lab { dir, approver, attacker }
 }
 
-/// Every test opens with this; `return` on `None` skips rather than fails.
+/// Every test opens with this. It no longer skips: there is nothing to skip on.
 macro_rules! lab_or_skip {
     () => {
-        match lab() {
-            Some(lab) => lab,
-            None => return,
-        }
+        lab()
     };
 }
 
-fn keygen(base: &Path, name: &str) -> Option<Keys> {
-    let dir = base.join("keys");
-    std::fs::create_dir_all(&dir).expect("key dir");
-    let private = dir.join(name);
-    let status = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C"])
-        .arg(format!("{name}@symbol-gate-test"))
-        .arg("-f")
-        .arg(&private)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .ok()?;
-    if !status.success() {
-        eprintln!("skipping adversarial test: ssh-keygen could not generate a key");
-        return None;
-    }
-    let public = private.with_extension("pub");
-    let trusted = TrustedKeys::from_path(&public).expect("public key loads as trusted");
-    Some(Keys { private, public, trusted })
+fn keygen(base: &Path, name: &str, seed: u8) -> Keys {
+    // Deterministic, so a failure reproduces exactly.
+    let mut bytes = [seed; 32];
+    bytes[0] = 0x01;
+    let signing = SigningKey::from_bytes(&bytes.into()).expect("valid scalar");
+    let hex = to_hex(&signing.verifying_key().to_bytes());
+    let npub = PublicKey::parse(&hex).expect("valid x-only key").to_npub();
+
+    let dir = base.join("trust");
+    std::fs::create_dir_all(&dir).expect("trust dir");
+    // Outside every repository the lab creates, and named explicitly: `verify`
+    // refuses a trust source that is either unnamed or inside the subject.
+    let path = dir.join(format!("{name}.npub"));
+    std::fs::write(&path, format!("# {name}\n{npub}\n")).expect("write trust file");
+    let trusted = TrustedKeys::from_path(&path).expect("trust file loads");
+
+    Keys { signing, hex, npub, trusted }
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn from_hex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
+        .collect()
 }
 
 impl Lab {
@@ -323,8 +327,8 @@ impl Repo {
             Some("adversarial-test"),
         );
         let bytes = statement.signing_bytes().expect("canonical statement");
-        let signature = sign_with(&keys.private, &bytes);
-        ApprovedState::store(&self.paths, &result.surface_bytes, &bytes, &signature)
+        let event = sign_statement(keys, &policy.repository_id, &bytes);
+        ApprovedState::store(&self.paths, &result.surface_bytes, &bytes, &event)
             .expect("evidence stores");
     }
 
@@ -408,40 +412,42 @@ fn candidate(
     }
 }
 
-/// Produce an armored detached signature under an arbitrary namespace.
+/// Sign an assembled event with a lab key.
 ///
-/// Used both for honest signing and, with a foreign namespace, for the
-/// cross-protocol reuse attack.
-fn sign_under_namespace(private: &Path, namespace: &str, message: &[u8]) -> Vec<u8> {
-    use std::io::Write;
-
-    let mut child = Command::new("ssh-keygen")
-        .args(["-Y", "sign", "-q", "-n", namespace, "-f"])
-        .arg(private)
-        .arg("-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn ssh-keygen");
-    child.stdin.take().expect("stdin").write_all(message).expect("write message");
-    let out = child.wait_with_output().expect("ssh-keygen finishes");
-    assert!(
-        out.status.success(),
-        "ssh-keygen -Y sign failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    out.stdout
+/// Mirrors what a NIP-07 extension does: compute the NIP-01 id over the exact
+/// fields, sign those 32 bytes, and return the event unchanged apart from `id`
+/// and `sig`.
+fn sign_event(keys: &Keys, unsigned: &UnsignedEvent) -> Event {
+    let id = unsigned.id_for(&keys.hex);
+    let sig = keys
+        .signing
+        .sign_raw(&from_hex(&id), &[0u8; 32])
+        .expect("BIP-340 signing succeeds");
+    Event {
+        id,
+        pubkey: keys.hex.clone(),
+        created_at: unsigned.created_at,
+        kind: unsigned.kind,
+        tags: unsigned.tags.clone(),
+        content: unsigned.content.clone(),
+        sig: to_hex(&sig.to_bytes()),
+    }
 }
 
-/// Sign through the product's own signer, which enforces the namespace.
-fn sign_with(private: &Path, message: &[u8]) -> Vec<u8> {
-    let signer = signer_for(&SignerConfig::Ssh {
-        key_path: private.to_path_buf(),
-        use_agent: false,
-    })
-    .expect("signer builds");
-    signer.sign(message).expect("signing succeeds")
+/// The honest approval event over one statement, as stored bytes.
+fn sign_statement(keys: &Keys, repository_id: &str, statement_bytes: &[u8]) -> Vec<u8> {
+    let content = std::str::from_utf8(statement_bytes).expect("canonical JSON is UTF-8");
+    let unsigned = UnsignedEvent::approval(repository_id, content, CREATED_AT);
+    sign_event(keys, &unsigned).to_json().expect("event serializes")
+}
+
+/// Read the stored approval event back out of a repository.
+fn stored_event(repo: &Repo) -> Event {
+    Event::parse(&repo.read(&repo.paths.signature())).expect("stored event parses")
+}
+
+fn store_event(repo: &Repo, event: &Event) {
+    repo.write(&repo.paths.signature(), &event.to_json().expect("event serializes"));
 }
 
 fn err(result: symbol_gate_core::Result<VerificationOutcome>) -> Error {
@@ -454,33 +460,17 @@ fn err(result: symbol_gate_core::Result<VerificationOutcome>) -> Error {
     }
 }
 
-/// Replace one base64 character in the tail of an armored signature.
+/// Flip one hex digit of an event's Schnorr signature.
 ///
-/// The tail is the signature blob itself, past the embedded public key, so the
-/// result is a well-formed-looking armor whose cryptography is wrong rather
-/// than a signature by a different key.
-fn flip_signature_byte(armored: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8(armored.to_vec()).expect("armored signature is text");
-    let lines: Vec<&str> = text.lines().collect();
-    let body: Vec<usize> = (0..lines.len())
-        .filter(|i| !lines[*i].starts_with("-----"))
-        .collect();
-    assert!(!body.is_empty(), "armored signature has a body");
-
-    // Four fifths of the way through: past the public key, inside the signature.
-    let target = body[body.len() * 4 / 5];
-    let mut chars: Vec<char> = lines[target].chars().collect();
-    let position = chars
-        .iter()
-        .position(|c| c.is_ascii_alphanumeric())
-        .expect("a base64 character to flip");
-    chars[position] = if chars[position] == 'A' { 'B' } else { 'A' };
-
-    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    out[target] = chars.into_iter().collect();
-    let mut joined = out.join("\n");
-    joined.push('\n');
-    joined.into_bytes()
+/// The event stays well-formed and its id still matches its content, so this
+/// isolates "the signature does not verify" from every structural failure.
+fn flip_signature(event: &Event) -> Event {
+    let mut flipped = event.clone();
+    let mut chars: Vec<char> = flipped.sig.chars().collect();
+    let last = chars.len() - 1;
+    chars[last] = if chars[last] == '0' { '1' } else { '0' };
+    flipped.sig = chars.into_iter().collect();
+    flipped
 }
 
 // ---------------------------------------------------------------------------
@@ -496,8 +486,8 @@ fn an_untouched_signed_repository_verifies() {
     assert_eq!(outcome.repository_id, "sg-clean");
     assert_eq!(outcome.sequence, 1);
     assert_eq!(outcome.covered_files, 1);
-    assert_eq!(outcome.signature.namespace, "symbol-gate-v1");
-    assert_eq!(outcome.signature.fingerprint, lab.approver.trusted.keys[0].fingerprint);
+    assert_eq!(outcome.signature.namespace, format!("kind {APPROVAL_KIND} / {MARKER_TAG}"));
+    assert_eq!(outcome.signature.fingerprint, lab.approver.npub);
     // The outcome never names a human or an account.
     assert!(outcome.proof_note.contains("key possession"));
     assert!(repo.marker_exists(), "verification must rerun the extractor");
@@ -565,8 +555,15 @@ fn case_03_editing_the_statement_surface_digest_is_detected() {
     assert_eq!(error.code, ErrorCode::ApprovalEvidenceInvalid);
 }
 
+/// Editing `statement.json` alone splits it from the event that signs it.
+///
+/// Under the OpenSSH scheme the statement file *was* the signed message, so this
+/// read as `SignatureInvalid`. The event now carries the statement in its
+/// `content`, so the two files must agree, and a divergence is evidence
+/// invalidity rather than a bad signature — the event itself is untouched and
+/// verifies perfectly. This check is what makes the pair a single unit.
 #[test]
-fn case_03b_editing_the_statement_policy_digest_breaks_the_signature() {
+fn case_03b_editing_the_statement_policy_digest_splits_it_from_the_event() {
     let lab = lab_or_skip!();
     let repo = Repo::signed(&lab, "statement-policy", "sg-statement-policy");
 
@@ -584,7 +581,13 @@ fn case_03b_editing_the_statement_policy_digest_breaks_the_signature() {
     repo.write(&path, text.replace(&policy_digest, &"1".repeat(64)).as_bytes());
 
     let error = err(repo.verify(&lab.approver.trusted));
-    assert_eq!(error.code, ErrorCode::SignatureInvalid);
+    assert_eq!(error.code, ErrorCode::ApprovalEvidenceInvalid);
+    assert!(error.message.contains("content"), "{}", error.message);
+
+    // The event really is intact: the tamper is in the other file.
+    stored_event(&repo)
+        .check_self_consistent()
+        .expect("the signed event is untouched and still verifies");
 }
 
 #[test]
@@ -612,6 +615,7 @@ fn case_05a_a_truncated_signature_is_invalid() {
 
     let error = err(repo.verify(&lab.approver.trusted));
     assert_eq!(error.code, ErrorCode::SignatureInvalid);
+    assert!(error.message.contains("malformed"), "{}", error.message);
 }
 
 #[test]
@@ -619,13 +623,15 @@ fn case_05b_a_byte_flipped_signature_is_invalid() {
     let lab = lab_or_skip!();
     let repo = Repo::signed(&lab, "sig-flipped", "sg-sig-flipped");
 
-    let path = repo.paths.signature();
-    let flipped = flip_signature_byte(&repo.read(&path));
-    assert_ne!(flipped, repo.read(&path));
-    repo.write(&path, &flipped);
+    let original = stored_event(&repo);
+    let flipped = flip_signature(&original);
+    assert_ne!(flipped.sig, original.sig);
+    assert_eq!(flipped.id, original.id, "only the signature may differ");
+    store_event(&repo, &flipped);
 
     let error = err(repo.verify(&lab.approver.trusted));
     assert_eq!(error.code, ErrorCode::SignatureInvalid, "{}", error.message);
+    assert!(error.message.contains("does not verify"), "{}", error.message);
 }
 
 #[test]
@@ -633,14 +639,16 @@ fn case_05c_a_valid_signature_over_other_bytes_is_invalid() {
     let lab = lab_or_skip!();
     let repo = Repo::signed(&lab, "sig-swapped", "sg-sig-swapped");
 
-    // A real signature, by the trusted key, in the right namespace — over a
-    // different message. Only the byte-exact binding rejects this.
-    let elsewhere = sign_with(&lab.approver.private, b"an entirely different message");
-    repo.write(&repo.paths.signature(), &elsewhere);
+    // The signature is genuine and the key is trusted; only the content moved.
+    // Recomputing the id from the event's own fields is what catches this.
+    let mut tampered = stored_event(&repo);
+    tampered.content = tampered.content.replace("\"sequence\":1", "\"sequence\":9");
+    assert_ne!(tampered.content, stored_event(&repo).content, "the edit must bite");
+    store_event(&repo, &tampered);
 
     let error = err(repo.verify(&lab.approver.trusted));
     assert_eq!(error.code, ErrorCode::SignatureInvalid);
-    assert!(error.message.contains("exact bytes"), "{}", error.message);
+    assert!(error.message.contains("does not match its content"), "{}", error.message);
 }
 
 #[test]
@@ -650,7 +658,7 @@ fn case_06_deleting_any_one_evidence_file_is_invalid_not_unapproved() {
     for (name, pick) in [
         ("surface.json", 0usize),
         ("statement.json", 1),
-        ("statement.sig", 2),
+        ("statement.event.json", 2),
     ] {
         let repo = Repo::signed(&lab, &format!("partial-{pick}"), "sg-partial");
         let snapshot = repo.snapshot();
@@ -680,20 +688,19 @@ fn case_07_a_second_key_signing_genuinely_is_untrusted() {
 
     // The statement is untouched and entirely honest; only the signer changed.
     let statement_bytes = repo.read(&repo.paths.statement());
-    let attacker_signature = sign_with(&lab.attacker.private, &statement_bytes);
-    repo.write(&repo.paths.signature(), &attacker_signature);
+    let attacker_event = sign_statement(&lab.attacker, "sg-wrong-signer", &statement_bytes);
+    repo.write(&repo.paths.signature(), &attacker_event);
 
     let error = err(repo.verify(&lab.approver.trusted));
     assert_eq!(error.code, ErrorCode::SignerUntrusted);
-    let attacker_fingerprint = &lab.attacker.trusted.keys[0].fingerprint;
+    let attacker_fingerprint = &lab.attacker.npub;
     assert!(
         error.message.contains(attacker_fingerprint.as_str()),
         "message must name the untrusted fingerprint {attacker_fingerprint}, got: {}",
         error.message
     );
-    assert!(error
-        .details
-        .contains(&ErrorDetail::Note(attacker_fingerprint.clone())));
+    assert!(error.details.contains(&ErrorDetail::Note(attacker_fingerprint.clone())));
+    assert!(attacker_fingerprint.starts_with("npub1"), "the fingerprint is an npub");
 }
 
 #[test]
@@ -705,7 +712,7 @@ fn case_08_a_repository_named_key_has_no_effect() {
     // The agent plants its key everywhere a repository could plausibly name one
     // and points the policy at it. There is deliberately no policy field for
     // this, so the TOML key is simply ignored.
-    let attacker_pub = std::fs::read(&lab.attacker.public).unwrap();
+    let attacker_pub = format!("{}\n", lab.attacker.npub).into_bytes();
     repo.write(&repo.paths.base().join("trusted_keys"), &attacker_pub);
     repo.write(&repo.root.join("trusted_keys"), &attacker_pub);
     let mut policy_text = String::from_utf8(repo.read(&repo.paths.policy())).unwrap();
@@ -723,7 +730,7 @@ fn case_08_a_repository_named_key_has_no_effect() {
     let statement_bytes = repo.read(&repo.paths.statement());
     repo.write(
         &repo.paths.signature(),
-        &sign_with(&lab.attacker.private, &statement_bytes),
+        &sign_statement(&lab.attacker, "sg-named-key", &statement_bytes),
     );
     assert_eq!(
         err(repo.verify(&lab.approver.trusted)).code,
@@ -732,19 +739,102 @@ fn case_08_a_repository_named_key_has_no_effect() {
 }
 
 #[test]
-fn case_09_a_signature_from_another_namespace_is_invalid() {
+fn case_09a_an_event_of_another_kind_is_invalid() {
     let lab = lab_or_skip!();
-    let repo = Repo::signed(&lab, "namespace", "sg-namespace");
+    let repo = Repo::signed(&lab, "kind", "sg-kind");
 
-    // The trusted key, the exact statement bytes, a valid OpenSSH signature —
-    // made for the `file` protocol. Cross-protocol reuse is the attack.
-    let statement_bytes = repo.read(&repo.paths.statement());
-    let foreign = sign_under_namespace(&lab.approver.private, "file", &statement_bytes);
-    repo.write(&repo.paths.signature(), &foreign);
+    // The trusted key, the exact statement bytes, a real BIP-340 signature, a
+    // correctly computed id — signed as an ordinary Nostr note. Cross-protocol
+    // reuse is the attack the kind and marker replace the SSH namespace to stop.
+    let statement = repo.read(&repo.paths.statement());
+    let content = String::from_utf8(statement).unwrap();
+    let mut unsigned = UnsignedEvent::approval("sg-kind", &content, CREATED_AT);
+    unsigned.kind = 1;
+    store_event(&repo, &sign_event(&lab.approver, &unsigned));
 
     let error = err(repo.verify(&lab.approver.trusted));
     assert_eq!(error.code, ErrorCode::SignatureInvalid);
-    assert!(error.message.contains("namespace"), "{}", error.message);
+    assert!(error.message.contains("kind 1"), "{}", error.message);
+    assert!(
+        error.message.contains(&APPROVAL_KIND.to_string()),
+        "the message must name the kind an approval requires: {}",
+        error.message
+    );
+}
+
+#[test]
+fn case_09b_an_event_without_the_marker_tag_is_invalid() {
+    let lab = lab_or_skip!();
+    let repo = Repo::signed(&lab, "marker", "sg-marker");
+
+    // Right kind, right key, right content, genuinely signed — but nothing marks
+    // it as a Symbol Gate approval, so it is some other application's kind-30388
+    // event and must not approve anything here.
+    let statement = repo.read(&repo.paths.statement());
+    let content = String::from_utf8(statement).unwrap();
+    let mut unsigned = UnsignedEvent::approval("sg-marker", &content, CREATED_AT);
+    unsigned.tags.retain(|tag| tag.first().map(String::as_str) != Some(MARKER_TAG));
+    assert_eq!(unsigned.tags.len(), 1, "only the `d` tag should remain");
+    store_event(&repo, &sign_event(&lab.approver, &unsigned));
+
+    let error = err(repo.verify(&lab.approver.trusted));
+    assert_eq!(error.code, ErrorCode::SignatureInvalid);
+    assert!(error.message.contains(MARKER_TAG), "{}", error.message);
+    assert!(error.message.contains(MARKER_VERSION), "{}", error.message);
+}
+
+/// A forged event id, which the Nostr scheme makes possible and the SSH one did not.
+///
+/// The id is the only thing the signature actually covers, and it arrives as
+/// attacker-controlled data in the file. If it were trusted rather than
+/// recomputed, an attacker could pair any content with a signature over any id
+/// and the whole scheme would collapse — so this is a permanent regression test.
+#[test]
+fn case_09c_a_forged_event_id_is_invalid() {
+    let lab = lab_or_skip!();
+    let repo = Repo::signed(&lab, "forged-id", "sg-forged-id");
+
+    let honest = stored_event(&repo);
+    let mut forged = honest.clone();
+    forged.id = "0".repeat(64);
+    assert_ne!(forged.id, honest.id);
+    // Everything else is byte-identical to an event that verifies.
+    assert_eq!(forged.content, honest.content);
+    assert_eq!(forged.sig, honest.sig);
+    assert_eq!(forged.pubkey, honest.pubkey);
+    store_event(&repo, &forged);
+
+    let error = err(repo.verify(&lab.approver.trusted));
+    assert_eq!(error.code, ErrorCode::SignatureInvalid);
+    assert!(
+        error.message.contains("does not match its content"),
+        "the id must be recomputed, not trusted: {}",
+        error.message
+    );
+    assert!(error.message.contains(&honest.id), "the recomputed id is reported");
+}
+
+/// An event that verifies completely but carries a different statement.
+///
+/// The signature, the id, the kind, the marker, and the signer are all correct;
+/// only `content` and `statement.json` disagree. Nothing in the event itself can
+/// catch this, so `verify` compares the two explicitly.
+#[test]
+fn case_09d_an_event_over_another_statement_is_refused() {
+    let lab = lab_or_skip!();
+    let repo = Repo::signed(&lab, "other-statement", "sg-other-statement");
+
+    let mut other = ApprovedState::load(&repo.paths).unwrap().unwrap().statement;
+    other.surface_sha256 = "b".repeat(64);
+    let bytes = other.signing_bytes().unwrap();
+    repo.write(
+        &repo.paths.signature(),
+        &sign_statement(&lab.approver, "sg-other-statement", &bytes),
+    );
+
+    let error = err(repo.verify(&lab.approver.trusted));
+    assert_eq!(error.code, ErrorCode::ApprovalEvidenceInvalid);
+    assert!(error.message.contains("content"), "{}", error.message);
 }
 
 // ---------------------------------------------------------------------------
@@ -768,6 +858,36 @@ fn case_10_evidence_from_another_repository_is_refused() {
     assert_eq!(error.code, ErrorCode::RepositoryMismatch);
     assert!(error.message.contains("sg-repo-a"), "{}", error.message);
     assert!(error.message.contains("sg-repo-b"), "{}", error.message);
+}
+
+/// The event's `d` tag alone refuses a cross-repository replay.
+///
+/// Cross-repository replay is caught twice — by the `d` tag and by the
+/// statement's own `repository_id` — and both live inside the signed payload.
+/// This test isolates the first: the statement names the right repository, so
+/// only the tag is wrong, and the refusal must still happen. Without it the
+/// defense would silently rest on the statement field alone.
+#[test]
+fn case_10b_a_mislabelled_d_tag_is_refused_on_its_own() {
+    let lab = lab_or_skip!();
+    let repo = Repo::signed(&lab, "d-tag", "sg-d-tag");
+
+    // Everything honest except the tag: same statement, same trusted key, a real
+    // signature, and an id correctly recomputed over the altered tags.
+    let statement = repo.read(&repo.paths.statement());
+    let content = String::from_utf8(statement).unwrap();
+    let unsigned = UnsignedEvent::approval("sg-somewhere-else", &content, CREATED_AT);
+    store_event(&repo, &sign_event(&lab.approver, &unsigned));
+
+    // The event itself is beyond reproach.
+    stored_event(&repo)
+        .check_self_consistent()
+        .expect("the event is internally sound; only the tag is wrong");
+
+    let error = err(repo.verify(&lab.approver.trusted));
+    assert_eq!(error.code, ErrorCode::RepositoryMismatch);
+    assert!(error.message.contains("sg-somewhere-else"), "{}", error.message);
+    assert!(error.message.contains("sg-d-tag"), "{}", error.message);
 }
 
 #[test]
@@ -878,8 +998,8 @@ fn case_14_a_self_consistent_unsigned_approval_tree_is_refused() {
         Some("attacker"),
     );
     let bytes = statement.signing_bytes().unwrap();
-    let signature = sign_with(&lab.attacker.private, &bytes);
-    ApprovedState::store(&repo.paths, &result.surface_bytes, &bytes, &signature).unwrap();
+    let event = sign_statement(&lab.attacker, "sg-forged-tree", &bytes);
+    ApprovedState::store(&repo.paths, &result.surface_bytes, &bytes, &event).unwrap();
 
     // Self-consistency is worthless: it is the key, not the coherence, that
     // makes evidence evidence.
@@ -1084,13 +1204,95 @@ fn case_21_no_trusted_key_refuses_before_running_anything() {
 }
 
 #[test]
-fn case_22_a_private_key_as_a_trusted_key_is_rejected_not_used() {
+fn case_22_an_nsec_as_a_trusted_key_is_rejected_not_used() {
     let lab = lab_or_skip!();
 
-    let error = TrustedKeys::from_path(&lab.approver.private).unwrap_err();
+    // A plausible-looking bech32 secret key. It never has to be a real one: the
+    // guard fires on the prefix, before anything tries to parse it, because the
+    // point is to refuse it before it can be echoed, logged, or stored.
+    let path = lab.dir.path().join("pasted-by-mistake");
+    std::fs::write(&path, "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5\n")
+        .unwrap();
+
+    let error = TrustedKeys::from_path(&path).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidArgument);
     assert!(error.message.contains("private key"), "{}", error.message);
-    assert!(error.message.contains(".pub"), "{}", error.message);
+    assert!(error.message.contains("npub"), "{}", error.message);
+    // An nsec in a file has already leaked into shell history and backups, so
+    // correcting the argument is not enough advice.
+    assert!(error.message.contains("rotate"), "{}", error.message);
+}
+
+/// The trust store is refused unless the operator named it.
+///
+/// Running any Symbol Gate command executes the repository's own extractors as
+/// the invoking user, so a repository that was merely scanned once could have
+/// appended its key to the user-local store. A default that consults it would
+/// make that compromise permanent and global.
+#[test]
+fn case_22b_an_unnamed_user_trust_store_is_refused() {
+    let lab = lab_or_skip!();
+    let repo = Repo::signed(&lab, "unnamed-store", "sg-unnamed-store");
+
+    let user = UserPaths { root: lab.dir.path().join("user-home") };
+    std::fs::create_dir_all(&user.root).unwrap();
+    std::fs::write(user.trust_store(), format!("{}\n", lab.approver.npub)).unwrap();
+
+    // The very same key that verifies when named.
+    let unnamed = TrustedKeys::from_user_store(&user).expect("store loads");
+    assert_eq!(unnamed.keys[0].fingerprint, lab.approver.npub);
+
+    repo.clear_marker();
+    let error = err(repo.verify(&unnamed));
+    assert_eq!(error.code, ErrorCode::TrustedKeyMissing);
+    assert!(error.message.contains("--trusted-key"), "{}", error.message);
+    assert!(!repo.marker_exists(), "an unnamed trust source must refuse before extraction");
+
+    // Named explicitly, the identical key set is accepted.
+    let named = TrustedKeys::from_path(&user.trust_store()).expect("named store loads");
+    repo.verify(&named).expect("the same key, named, verifies");
+}
+
+/// A trust source inside the repository under review carries no authority.
+///
+/// Naming a path is not the same as the path being outside the subject. An agent
+/// that can write the repository can generate a keypair, drop the public half in
+/// the tree, sign whatever surface it likes, and pass every other check.
+#[test]
+fn case_22c_a_trust_source_inside_the_repository_is_refused() {
+    let lab = lab_or_skip!();
+    let repo = Repo::signed(&lab, "inside-repo", "sg-inside-repo");
+
+    // The honest approver's own key — the file's *location* is the whole problem,
+    // not its contents.
+    let inside = repo.paths.base().join("reviewer.npub");
+    repo.write(&inside, format!("{}\n", lab.approver.npub).as_bytes());
+    let named_inside = TrustedKeys::from_path(&inside).expect("loads as a key file");
+
+    repo.clear_marker();
+    let error = err(repo.verify(&named_inside));
+    assert_eq!(error.code, ErrorCode::TrustedKeyMissing);
+    assert!(error.message.contains("inside the repository"), "{}", error.message);
+    assert!(!repo.marker_exists(), "must refuse before running the repository's extractors");
+}
+
+/// The containment check resolves symlinks on both sides.
+///
+/// A textual comparison would walk straight past a link from outside the
+/// repository to a file inside it, which is the same attack with one extra step.
+#[test]
+fn case_22d_a_symlink_into_the_repository_is_still_inside_it() {
+    let lab = lab_or_skip!();
+    let repo = Repo::signed(&lab, "symlinked-trust", "sg-symlinked-trust");
+
+    let inside = repo.paths.base().join("reviewer.npub");
+    repo.write(&inside, format!("{}\n", lab.approver.npub).as_bytes());
+    let outside = lab.dir.path().join("looks-external.npub");
+    std::os::unix::fs::symlink(&inside, &outside).expect("symlink");
+
+    let error = err(repo.verify(&TrustedKeys::from_path(&outside).expect("loads")));
+    assert_eq!(error.code, ErrorCode::TrustedKeyMissing);
+    assert!(error.message.contains("inside the repository"), "{}", error.message);
 }
 
 #[test]
@@ -1104,21 +1306,14 @@ fn a_trust_file_with_no_usable_keys_is_trusted_key_missing() {
 }
 
 #[test]
-fn a_hand_built_trusted_key_that_is_not_a_key_is_rejected() {
+fn a_trust_file_with_an_unparseable_line_is_rejected_not_skipped() {
     let lab = lab_or_skip!();
-    let repo = Repo::signed(&lab, "bogus-key", "sg-bogus-key");
+    // A trust file one line shorter than its author believes is a security hole,
+    // so an unreadable key is a failure rather than a silent omission.
+    let path = lab.dir.path().join("half-valid");
+    std::fs::write(&path, format!("{}\nnot-a-key\n", lab.approver.npub)).unwrap();
 
-    // A caller (or a CI script a repository wrote) can hand `verify` a
-    // syntactically present but meaningless trusted set. It must not verify.
-    let bogus = TrustedKeys {
-        keys: vec![TrustedKey {
-            openssh: "ssh-ed25519 not-actually-base64 nobody@nowhere".into(),
-            fingerprint: "SHA256:invented".into(),
-            source: "hand-built".into(),
-        }],
-    };
-    let error = err(repo.verify(&bogus));
-    assert_ne!(error.code, ErrorCode::Io);
+    let error = TrustedKeys::from_path(&path).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidArgument);
 }
 
@@ -1323,3 +1518,4 @@ fn an_unknown_policy_field_is_accepted_and_the_real_one_defaults() {
         "documented today: the misspelled field is dropped and `exclude` defaults to empty"
     );
 }
+

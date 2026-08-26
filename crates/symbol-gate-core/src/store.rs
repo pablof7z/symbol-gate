@@ -69,9 +69,9 @@ impl RepoPaths {
         self.approved_dir().join("statement.json")
     }
 
-    /// The detached signature over the statement bytes.
+    /// The signed Nostr approval event carrying the statement.
     pub fn signature(&self) -> PathBuf {
-        self.approved_dir().join("statement.sig")
+        self.approved_dir().join("statement.event.json")
     }
 
     /// The symbol-owned notes directory.

@@ -234,6 +234,11 @@ pub enum ReviewCommand {
     },
 
     /// Rescan, recheck readiness, and sign the exact current surface.
+    ///
+    /// Signing needs a Nostr key. The primary path is NIP-07 in the review web
+    /// application — run `symbol-gate serve`. From the command line there is no
+    /// signing path at all unless a signer command is configured, because the
+    /// key never reaches Symbol Gate.
     Sign(SignArgs),
 }
 
@@ -255,11 +260,12 @@ impl ReviewCommand {
 /// Arguments to `symbol-gate review sign`.
 #[derive(Debug, Args)]
 pub struct SignArgs {
-    /// Sign with this OpenSSH key instead of the configured signer.
-    #[arg(long = "signer-key", value_name = "PATH", conflicts_with = "signer_command")]
-    pub signer_key: Option<PathBuf>,
-
     /// Sign by running this command; put it last, since it consumes the rest of the line.
+    ///
+    /// The command receives the unsigned Nostr event on stdin with
+    /// `SYMBOL_GATE_SIGNER_CONTRACT=1` and writes the signed event on stdout.
+    /// There is no "sign with this private key" flag: Symbol Gate never reads,
+    /// stores, or transmits a private key.
     #[arg(
         long = "signer-command",
         value_name = "ARGV",
@@ -267,6 +273,16 @@ pub struct SignArgs {
         allow_hyphen_values = true
     )]
     pub signer_command: Vec<String>,
+
+    /// Sign an extraction-policy change along with the surface.
+    ///
+    /// A policy edit that changes no symbol produces no review items, so
+    /// signing would bind a new policy digest with nothing shown to a reviewer.
+    /// Two such edits are sharp: `unindexed_files = "allow_unreported"` turns a
+    /// coverage failure into silence, and `env` injects environment into a
+    /// process that runs on every `verify`.
+    #[arg(long = "policy-change")]
+    pub policy_change: bool,
 
     /// Adopt the current surface as this repository's first signed baseline.
     ///
@@ -333,6 +349,23 @@ pub enum NotesCommand {
         symbol_key: SymbolKey,
     },
 
+    /// Copy one symbol's note to another symbol key.
+    ///
+    /// The original is preserved as history rather than moved, and an existing
+    /// destination note is refused rather than overwritten.
+    ///
+    /// This records the reviewer's assertion that two symbols are connected. It
+    /// is not a claim by Symbol Gate that they are the same declaration: a
+    /// rename is a removal plus an addition, and nothing here detects renames.
+    Migrate {
+        /// The symbol whose note is copied.
+        #[arg(value_parser = parse_symbol_key)]
+        from_symbol_key: SymbolKey,
+        /// The symbol that receives the copy.
+        #[arg(value_parser = parse_symbol_key)]
+        to_symbol_key: SymbolKey,
+    },
+
     /// Replace a symbol note's body with the contents of a file.
     Edit {
         /// Canonical symbol key, for example `rust::pkg:a/struct:B`.
@@ -357,6 +390,7 @@ impl NotesCommand {
             NotesCommand::Path { .. } => "path",
             NotesCommand::Show { .. } => "show",
             NotesCommand::Edit { .. } => "edit",
+            NotesCommand::Migrate { .. } => "migrate",
         }
     }
 }
@@ -364,12 +398,22 @@ impl NotesCommand {
 /// Arguments to `symbol-gate verify`.
 #[derive(Debug, Args)]
 pub struct VerifyArgs {
-    /// Public key to accept approvals from; overrides the user-local trust store.
+    /// File of Nostr public keys to accept approvals from.
     ///
     /// Never read from repository contents: a key a repository names has no
     /// authority over that repository.
     #[arg(long = "trusted-key", value_name = "PATH")]
     pub trusted_key: Option<PathBuf>,
+
+    /// Accept approvals from the user-local trust store.
+    ///
+    /// Opt-in on every invocation, never a fallback. That store is shared by
+    /// every repository on this machine, and an extractor is a
+    /// repository-configured command that runs unsandboxed as you — so
+    /// reviewing one hostile repository can leave a key behind that a later,
+    /// unrelated `verify` would otherwise honor.
+    #[arg(long = "trusted-store")]
+    pub trusted_store: bool,
 
     /// Refuse an approval whose sequence is below this value.
     #[arg(long = "min-sequence", value_name = "N")]
@@ -391,9 +435,10 @@ pub struct TrustArgs {
 /// A `trust` subcommand.
 #[derive(Debug, Subcommand)]
 pub enum TrustCommand {
-    /// Add a public key to the user-local trust store.
+    /// Add a Nostr public key to the user-local trust store.
     Add {
-        /// An OpenSSH public key file, or an `authorized_keys`-style list.
+        /// A file of Nostr public keys: `npub1...` or 64 lowercase hex, one per
+        /// line, `#` comments allowed.
         pubkey_path: PathBuf,
     },
 
@@ -422,7 +467,9 @@ pub struct SignerArgs {
 /// A `signer` subcommand.
 #[derive(Debug, Subcommand)]
 pub enum SignerCommand {
-    /// Record how this user signs approvals.
+    /// Record the external command that signs approvals headlessly.
+    ///
+    /// There is no key-path form: Symbol Gate never touches a private key.
     Set(SignerSetArgs),
 }
 
@@ -438,11 +485,13 @@ impl SignerCommand {
 /// Arguments to `symbol-gate signer set`.
 #[derive(Debug, Args)]
 pub struct SignerSetArgs {
-    /// Sign with `ssh-keygen -Y sign` against this key.
-    #[arg(long = "key", value_name = "PATH", conflicts_with = "command")]
-    pub key: Option<PathBuf>,
-
     /// Sign by running this command; put it last, since it consumes the rest of the line.
+    ///
+    /// The command receives the unsigned Nostr event JSON on stdin with
+    /// `SYMBOL_GATE_SIGNER_CONTRACT=1`, and writes the signed event JSON to
+    /// stdout. This is the headless path — a NIP-46 bunker, or a CI signer that
+    /// holds an nsec. The primary path is NIP-07 in the review web application,
+    /// which needs no configuration here at all.
     #[arg(
         long = "command",
         value_name = "ARGV",

@@ -111,6 +111,7 @@ Two libraries in the tree contain such an injection path:
 | Path | Status |
 | --- | --- |
 | `react-resizable-panels` global drag cursor | **Neutralised.** `src/components/ui/resizable.tsx` calls `disableGlobalCursorStyles()` at module load and puts `cursor-col-resize` / `cursor-row-resize` on the handle instead. Verified absent from the built bundle's live code path. |
+| `@radix-ui/react-scroll-area` viewport scrollbar hiding | **Neutralised.** The primitive mounts a `<style>` with every viewport (`ScrollAreaViewportStyle`, `dangerouslySetInnerHTML`); it is dropped, and without it the native scrollbars stay visible next to Radix's own. The same four declarations now live in `globals.css` under `[data-radix-scroll-area-viewport]` — plain attribute selectors that behave identically from a stylesheet — so the primitive's blocked copy is inert. Do not delete them: this breaks in production only, and no test will catch it. |
 | `react-style-singleton`, via `react-remove-scroll`, via `@radix-ui/react-dialog` | **Live, and blocked by the policy** when a *modal* Dialog opens — that is `Sheet` and `CommandDialog`. Consequence is limited to background scroll-lock and scrollbar-gutter compensation, plus one console CSP report. Focus trapping, dismissal, `aria-modal` and keyboard behaviour are unaffected. Radix's non-modal branch (`<Dialog modal={false}>`) renders no overlay and no `RemoveScroll` at all, so it avoids the injection entirely — at the cost of the focus trap. Do not switch to it without a decision on the accessibility trade-off. |
 
 Nothing else in the bundle creates a stylesheet at runtime. React DOM contains a
@@ -222,6 +223,20 @@ plugin can never drift between the app build and the tests.
 
 Colocate component tests next to the component (`*.test.tsx`).
 `src/lib/utils.test.ts` is only a harness smoke test.
+
+jsdom implements no layout, so `vitest.setup.ts` also installs inert stubs for
+the DOM APIs our primitives call on mount. Each has a real consumer — do not add
+your own copy, and do not assume they do anything:
+
+| Stub | Reached by |
+| --- | --- |
+| `ResizeObserver` | Radix `ScrollArea`, Radix `use-size` (Toast, Popover), cmdk `CommandList` |
+| `Element.prototype.scrollIntoView` | cmdk, on every selection change |
+| `hasPointerCapture` / `setPointerCapture` / `releasePointerCapture` | Radix `ScrollArea`, Radix `Toast` |
+| `matchMedia` | `react-resizable-panels` (coarse-pointer query) |
+
+They report no geometry and never fire. A test that needs real layout needs
+Playwright (`e2e/`), not a richer fake.
 
 ## Path alias
 

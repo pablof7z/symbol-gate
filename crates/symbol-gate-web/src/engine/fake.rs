@@ -35,7 +35,8 @@ use symbol_gate_core::Result;
 
 use super::workspace::{decode_presets, default_presets, encode_presets, validate_presets};
 use super::{
-    Engine, EngineNote, EngineSignOutcome, EngineSnapshot, FeedbackPreset, RepositoryIdentity,
+    Engine, EngineNote, EngineSignOutcome, EngineSnapshot, FeedbackPreset, PolicyStatus,
+    RepositoryIdentity, SignedEvent, UnsignedEvent,
 };
 
 /// The repository root every fake note path is relative to.
@@ -48,8 +49,14 @@ pub const FAKE_ROOT: &str = "/symbol-gate-fake-repo";
 pub const FAKE_POLICY_DIGEST: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 
-/// The signer identity a fake signature reports.
-pub const FAKE_SIGNER_HINT: &str = "SHA256:fake-signer-fingerprint";
+/// The Nostr event kind Symbol Gate approvals are published under.
+pub const FAKE_EVENT_KIND: u32 = 29999;
+
+/// The timestamp every fake unsigned event carries.
+///
+/// Fixed, not a clock: two identical builder invocations must produce identical
+/// snapshots, and a real timestamp would make every fixture differ by run.
+pub const FAKE_CREATED_AT: i64 = 1_735_689_600;
 
 /// The language every fixture symbol belongs to.
 const LANGUAGE: &str = "rust";
@@ -76,7 +83,13 @@ pub fn node(key: &SymbolKey, kind: SymbolKind) -> CanonicalNode {
     let name = display_name(key);
     CanonicalNode {
         language: LANGUAGE.to_string(),
-        parent_key: key.parent(),
+        // `SymbolKey::parent` is key-shape arithmetic and makes no claim that
+        // the parent exists. A package's parent would be the bare language
+        // root, which no surface contains — and `Surface::validate` now refuses
+        // a `parent_key` that resolves to nothing, because an item reviewed
+        // under an ancestor chain that stops short of where it claims to sit is
+        // an item shown in the wrong place. A package has no parent; say so.
+        parent_key: key.parent().filter(|parent| !parent.as_str().ends_with("::")),
         key: key.clone(),
         name: name.clone(),
         kind,
@@ -110,7 +123,23 @@ pub fn type_reference(role: TypeRefRole, text: &str, target: &SymbolKey) -> Type
 }
 
 /// Assemble nodes into a surface, normalized and sorted as the core would.
+///
+/// # Panics
+///
+/// If two nodes share a canonical key. `Surface::new` resolves a duplicate by
+/// keeping the last one *silently*, and `Surface::validate` cannot see it
+/// afterwards because the duplicate is already gone. A fixture that quietly
+/// loses a node produces a test that passes for the wrong reason, so the check
+/// has to happen here, on the way in.
 pub fn surface(nodes: Vec<CanonicalNode>) -> Surface {
+    let mut seen: BTreeSet<&SymbolKey> = BTreeSet::new();
+    for node in &nodes {
+        assert!(
+            seen.insert(&node.key),
+            "fixture surface lists `{}` more than once; `Surface::new` would drop one silently",
+            node.key
+        );
+    }
     Surface::new(NORMALIZATION_VERSION, nodes)
 }
 
@@ -182,8 +211,15 @@ struct FakeState {
     staged_rescan: Option<(Surface, Option<Surface>)>,
     /// A blocking core condition every snapshot-producing call reports.
     block: Option<Error>,
-    /// A signer failure the next `sign` reports instead of signing.
+    /// A signer failure the next `complete_sign` reports instead of storing.
     next_sign_failure: Option<Error>,
+    /// The event `prepare_sign` most recently issued, if any.
+    ///
+    /// The browser is not trusted to say what it signed, so what was asked for
+    /// is remembered here and compared on the way back in.
+    issued: Option<UnsignedEvent>,
+    /// Whether the policy has moved since the last signature.
+    policy_changed: bool,
     /// Whether the next note write reports `NoteStale` regardless of its digest.
     next_note_write_stale: bool,
     /// The approval sequence the next successful signature will claim.
@@ -198,6 +234,15 @@ impl FakeState {
     /// The current consistent view.
     fn snapshot(&self) -> EngineSnapshot {
         EngineSnapshot {
+            policy: PolicyStatus {
+                digest: FAKE_POLICY_DIGEST.to_string(),
+                changed_since_signed: self.policy_changed,
+                changed_fields: if self.policy_changed {
+                    vec!["extractors[0].env".to_string(), "unindexed_files".to_string()]
+                } else {
+                    Vec::new()
+                },
+            },
             session: self.session.clone(),
             current: self.current.clone(),
             approved: self.approved.clone(),
@@ -599,14 +644,19 @@ impl Engine for FakeEngine {
         Ok(presets.to_vec())
     }
 
-    fn sign(&self, allow_baseline: bool) -> Result<EngineSignOutcome> {
+    fn prepare_sign(
+        &self,
+        allow_baseline: bool,
+        allow_policy_change: bool,
+    ) -> Result<UnsignedEvent> {
         let mut state = self.lock();
         state.check_block()?;
         state.sign_calls += 1;
 
-        // Signing always rescans first, and refuses a session whose item set the
-        // rescan moved. Order matters: a stale session must be caught before the
-        // signer is ever asked for anything.
+        // Preparing always rescans first, and refuses a session whose item set
+        // the rescan moved. Order matters: a stale session must be caught before
+        // an event is issued, because the reviewer is about to be shown an
+        // extension prompt for whatever this returns.
         let reviewed: BTreeSet<String> = state.session.item_digests().into_iter().collect();
         state.rescan()?;
         let current: BTreeSet<String> = state.session.item_digests().into_iter().collect();
@@ -639,8 +689,54 @@ impl Engine for FakeEngine {
             ));
         }
 
-        // Only now would a real signer be invoked, so only now may an injected
-        // signer failure fire. Nothing above has been committed, so every
+        if state.policy_changed && !allow_policy_change {
+            return Err(Error::new(
+                ErrorCode::NotReadyToSign,
+                "the extraction policy changed since the last approval and no review item covers \
+                 it; acknowledge the policy change before signing",
+            ));
+        }
+
+        let event = UnsignedEvent {
+            kind: FAKE_EVENT_KIND,
+            created_at: FAKE_CREATED_AT,
+            tags: vec![
+                vec!["d".to_string(), state.identity.id.clone()],
+                vec!["symbol-gate".to_string(), "v1".to_string()],
+            ],
+            content: state.session.current_surface_digest.clone(),
+        };
+        state.issued = Some(event.clone());
+        Ok(event)
+    }
+
+    fn complete_sign(&self, event: &SignedEvent) -> Result<EngineSignOutcome> {
+        let mut state = self.lock();
+        state.check_block()?;
+
+        // Refused before anything is verified: an event this process never
+        // issued must not reach a verifier that would happily confirm a valid
+        // signature over the wrong statement. Consumed on success, so one issued
+        // event authorizes exactly one approval.
+        let issued = state.issued.take().ok_or_else(|| {
+            Error::new(
+                ErrorCode::SignatureInvalid,
+                "no signing request is outstanding; start signing again",
+            )
+        })?;
+        let matches = issued.kind == event.kind
+            && issued.created_at == event.created_at
+            && issued.tags == event.tags
+            && issued.content == event.content;
+        if !matches {
+            return Err(Error::new(
+                ErrorCode::SignatureInvalid,
+                "the signed event is not the one this review session issued; nothing was stored",
+            ));
+        }
+
+        // Only now would a signature be verified and stored, so only now may an
+        // injected failure fire. Nothing above has been committed, so every
         // decision survives.
         if let Some(failure) = state.next_sign_failure.take() {
             return Err(failure);
@@ -650,7 +746,7 @@ impl Engine for FakeEngine {
         let outcome = EngineSignOutcome {
             surface_digest: state.session.current_surface_digest.clone(),
             sequence: state.sequence,
-            signer_hint: Some(FAKE_SIGNER_HINT.to_string()),
+            signer_pubkey: event.pubkey.clone(),
         };
 
         // The signed surface is now the current one, so the next snapshot has no
@@ -663,6 +759,7 @@ impl Engine for FakeEngine {
             derive(&state.identity.id, Some(&approved), &state.current, Some(&state.session))?;
         state.approved = Some(approved);
         state.session = session;
+        state.policy_changed = false;
         state.last_sign_outcome = Some(outcome.clone());
         Ok(outcome)
     }
@@ -755,14 +852,22 @@ impl FakeEngineBuilder {
     ///
     /// # Panics
     ///
-    /// If the two surfaces cannot be diffed into a session. That is a fixture
-    /// bug, not a runtime condition, so it fails loudly at construction rather
-    /// than becoming an error a test might mistake for the one it is checking.
+    /// If either surface fails `Surface::validate`, or if the two cannot be
+    /// diffed into a session. Those are fixture bugs, not runtime conditions,
+    /// so they fail loudly at construction rather than becoming an error a test
+    /// might mistake for the one it is checking — or, worse, a confusing
+    /// assertion failure three layers up in the projection.
     pub fn build(self) -> FakeEngine {
+        self.current.validate().expect("fixture current surface must be a valid surface");
+        if let Some(approved) = &self.approved {
+            approved.validate().expect("fixture approved surface must be a valid surface");
+        }
         let session = derive(&self.repository_id, self.approved.as_ref(), &self.current, None)
             .expect("fake fixture surfaces must derive a session");
         FakeEngine {
             state: Mutex::new(FakeState {
+                issued: None,
+                policy_changed: false,
                 identity: RepositoryIdentity {
                     id: self.repository_id,
                     display_name: self.display_name,
@@ -898,7 +1003,6 @@ pub fn approved_surface() -> Surface {
         shape: Shape {
             form: ShapeForm::Callable,
             return_type: Some("Signature".to_string()),
-            arity: Some(1),
             ..Shape::default()
         },
         ..node(&key_method(), SymbolKind::Method)
@@ -919,7 +1023,6 @@ pub fn changed_surface() -> Surface {
         shape: Shape {
             form: ShapeForm::Callable,
             return_type: Some("Result<Signature>".to_string()),
-            arity: Some(1),
             ..Shape::default()
         },
         ..node(&key_method(), SymbolKind::Method)
@@ -934,7 +1037,6 @@ pub fn changed_surface() -> Surface {
         shape: Shape {
             form: ShapeForm::Callable,
             return_type: Some("Session".to_string()),
-            arity: Some(0),
             ..Shape::default()
         },
         resolved_type_references: vec![type_reference(
@@ -1082,6 +1184,140 @@ mod tests {
     }
 
     #[test]
+    fn unapprove_moves_exactly_one_approved_item_back_to_pending() {
+        let engine = FakeEngine::change_repository();
+        let target = struct_item(&engine);
+        let peer = engine.item_id_for(&key_field_policy_digest()).unwrap();
+
+        engine.approve(&target, engine.revision()).unwrap();
+        engine.approve(&peer, engine.revision()).unwrap();
+
+        let before = engine.decisions();
+        let revision = engine.revision();
+        engine.unapprove(&target, revision).unwrap();
+
+        assert_eq!(engine.revision(), revision + 1);
+        engine.assert_only_changed(&before, &target);
+        assert_eq!(engine.decisions()[&target], Decision::Pending);
+        assert_eq!(engine.decisions()[&peer], Decision::Approved);
+    }
+
+    #[test]
+    fn unapproving_an_item_that_is_not_approved_is_refused() {
+        let engine = FakeEngine::change_repository();
+        let target = struct_item(&engine);
+
+        // Pending.
+        let before = engine.decisions();
+        let err = engine.unapprove(&target, 1).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert_eq!(engine.revision(), 1, "a refused unapprove moved the revision");
+        assert_eq!(engine.decisions(), before);
+
+        // Awaiting changes.
+        engine.request_feedback(&target, "Explain this.", 1).unwrap();
+        let before = engine.decisions();
+        let revision = engine.revision();
+        let err = engine.unapprove(&target, revision).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert_eq!(engine.revision(), revision);
+        assert_eq!(engine.decisions(), before);
+    }
+
+    #[test]
+    fn unapprove_leaves_carried_feedback_alone() {
+        // Carried feedback is context from a superseded item, never a decision.
+        // Withdrawing an approval must not erase the concern that preceded it.
+        let engine = FakeEngine::change_repository();
+        let target = struct_item(&engine);
+        engine.request_feedback(&target, "This name is wrong.", 1).unwrap();
+
+        // Move the symbol so its digest changes: the feedback is carried, and
+        // the new item is pending.
+        let nodes: Vec<CanonicalNode> = changed_surface()
+            .nodes
+            .into_iter()
+            .map(|n| {
+                if n.key == key_struct() {
+                    CanonicalNode { summary: Some("Renamed again.".into()), ..n }
+                } else {
+                    n
+                }
+            })
+            .collect();
+        engine.stage_rescan(surface(nodes), Some(approved_surface()));
+        engine.rescan().unwrap();
+
+        let carried = engine.item_id_for(&key_struct()).unwrap();
+        let snapshot = engine.snapshot().unwrap();
+        let item = snapshot.session.item(&carried).unwrap();
+        assert_eq!(item.decision, Decision::Pending);
+        assert_eq!(item.carried_feedback.len(), 1, "the concern was not carried");
+
+        engine.approve(&carried, engine.revision()).unwrap();
+        engine.unapprove(&carried, engine.revision()).unwrap();
+
+        let after = engine.snapshot().unwrap();
+        let item = after.session.item(&carried).unwrap();
+        assert_eq!(item.decision, Decision::Pending);
+        assert_eq!(item.carried_feedback.len(), 1, "unapprove erased carried feedback");
+    }
+
+    #[test]
+    fn setting_labels_on_an_unknown_symbol_is_refused() {
+        // A label on a key the surface does not contain would apply to nothing,
+        // silently and forever.
+        let engine = FakeEngine::change_repository();
+        let absent = key(&[(SymbolKind::Package, "core"), (SymbolKind::Struct, "Nope")]);
+        assert!(engine.snapshot().unwrap().current.get(&absent).is_none());
+
+        let revision = engine.revision();
+        let err = engine.set_labels(&absent, &["x".into()]).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert_eq!(engine.revision(), revision, "a refused label edit moved the revision");
+    }
+
+    #[test]
+    fn empty_label_values_clear_the_binding() {
+        let engine = FakeEngine::change_repository();
+        let target = key_struct();
+
+        engine.set_labels(&target, &["b".into(), "a".into(), "  ".into()]).unwrap();
+        let labelled = engine.snapshot().unwrap();
+        // Normalized, sorted, and blanks dropped.
+        assert_eq!(
+            labelled.current.get(&target).unwrap().labels,
+            vec!["a".to_string(), "b".to_string()]
+        );
+
+        engine.set_labels(&target, &[]).unwrap();
+        let cleared = engine.snapshot().unwrap();
+        assert!(
+            cleared.current.get(&target).unwrap().labels.is_empty(),
+            "an empty list stored an empty binding instead of clearing it"
+        );
+        // Clearing returns the node to its unlabelled canonical content, so the
+        // item digest returns to what it was before the label was ever set.
+        assert_eq!(
+            engine.item_id_for(&target),
+            FakeEngine::change_repository().item_id_for(&target)
+        );
+    }
+
+    #[test]
+    fn a_label_edit_kills_the_previous_session_revision() {
+        let engine = FakeEngine::change_repository();
+        let stale = engine.revision();
+        engine.set_labels(&key_struct(), &["public-api".into()]).unwrap();
+        assert!(engine.revision() > stale);
+
+        // A client still holding the pre-edit revision is told to re-read.
+        let item = engine.item_ids()[0].clone();
+        let err = engine.approve(&item, stale).unwrap_err();
+        assert_eq!(err.code, ErrorCode::SessionStale);
+    }
+
+    #[test]
     fn clearing_feedback_returns_an_item_to_pending_never_to_approved() {
         let engine = FakeEngine::change_repository();
         let item = struct_item(&engine);
@@ -1196,7 +1432,7 @@ mod tests {
             assert_eq!(engine.snapshot().unwrap_err().code, code);
             assert_eq!(engine.rescan().unwrap_err().code, code);
             assert_eq!(engine.approve(&item, engine.revision()).unwrap_err().code, code);
-            assert_eq!(engine.sign(true).unwrap_err().code, code);
+            assert_eq!(sign_round_trip(&engine, true).unwrap_err().code, code);
         }
         engine.clear_block();
         engine.snapshot().unwrap();
@@ -1237,7 +1473,7 @@ mod tests {
         ));
         engine.stage_rescan(surface(nodes), Some(approved_surface()));
 
-        let err = engine.sign(false).unwrap_err();
+        let err = sign_round_trip(&engine, false).unwrap_err();
         assert_eq!(err.code, ErrorCode::NotReadyToSign);
         assert!(engine.last_sign_outcome().is_none());
         // The previously approved items kept their decisions; only the new one
@@ -1248,6 +1484,24 @@ mod tests {
         }
     }
 
+    /// Drive both signing phases, as the browser and its extension would.
+    ///
+    /// The signature is not real: `FakeEngine` checks that the event is the one
+    /// it issued and nothing more, which is the property these tests are about.
+    /// Real BIP-340 verification belongs to the core and is tested there.
+    fn sign_round_trip(engine: &FakeEngine, allow_baseline: bool) -> Result<EngineSignOutcome> {
+        let unsigned = engine.prepare_sign(allow_baseline, false)?;
+        engine.complete_sign(&SignedEvent {
+            id: "0".repeat(64),
+            pubkey: "npub1fake".to_string(),
+            kind: unsigned.kind,
+            created_at: unsigned.created_at,
+            tags: unsigned.tags,
+            content: unsigned.content,
+            sig: "0".repeat(128),
+        })
+    }
+
     #[test]
     fn a_cancelled_signer_leaves_every_decision_untouched() {
         let engine = FakeEngine::change_repository();
@@ -1255,16 +1509,16 @@ mod tests {
         let before = engine.decisions();
 
         engine.fail_next_sign(ErrorCode::SignerFailed, "the signer was cancelled");
-        let err = engine.sign(false).unwrap_err();
+        let err = sign_round_trip(&engine, false).unwrap_err();
         assert_eq!(err.code, ErrorCode::SignerFailed);
         assert_eq!(engine.decisions(), before);
         assert!(engine.last_sign_outcome().is_none());
         assert_eq!(engine.sign_calls(), 1);
 
         // The injection is one-shot: the retry signs.
-        let outcome = engine.sign(false).unwrap();
+        let outcome = sign_round_trip(&engine, false).unwrap();
         assert_eq!(outcome.sequence, 1);
-        assert_eq!(outcome.signer_hint.as_deref(), Some(FAKE_SIGNER_HINT));
+        assert_eq!(outcome.signer_pubkey, "npub1fake");
         assert_eq!(engine.sign_calls(), 2);
         // The signed surface is now current, so there is nothing left to review,
         // and the revision moved past everything a client was holding.
@@ -1277,7 +1531,7 @@ mod tests {
     #[test]
     fn signing_a_pending_session_is_refused() {
         let engine = FakeEngine::change_repository();
-        let err = engine.sign(false).unwrap_err();
+        let err = sign_round_trip(&engine, false).unwrap_err();
         assert_eq!(err.code, ErrorCode::NotReadyToSign);
     }
 
@@ -1287,8 +1541,8 @@ mod tests {
         assert!(engine.snapshot().unwrap().approved.is_none());
         engine.approve_all().unwrap();
 
-        assert_eq!(engine.sign(false).unwrap_err().code, ErrorCode::NoBaseline);
-        assert_eq!(engine.sign(true).unwrap().sequence, 1);
+        assert_eq!(sign_round_trip(&engine, false).unwrap_err().code, ErrorCode::NoBaseline);
+        assert_eq!(sign_round_trip(&engine, true).unwrap().sequence, 1);
     }
 
     #[test]

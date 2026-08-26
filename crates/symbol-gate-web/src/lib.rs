@@ -74,8 +74,17 @@ impl ReviewServerOptions {
 /// Blocks. Returns only on a fatal error or a clean shutdown; the session token
 /// and every stream it authorized die with the returned value.
 pub fn serve(options: ReviewServerOptions) -> Result<()> {
-    let engine = engine::workspace::WorkspaceEngine::open(&options.repo_root)?;
-    serve_with_engine(Box::new(engine), &options)
+    // A repository whose policy will not load is still worth serving. The
+    // reviewer opened a browser expecting to be told what is wrong, and a
+    // process that exits to a terminal they may not be looking at tells them
+    // nothing — so an unopenable repository becomes the one blocking screen
+    // rather than an early return.
+    let engine: Box<dyn engine::Engine> =
+        match engine::workspace::WorkspaceEngine::open(&options.repo_root) {
+            Ok(engine) => Box::new(engine),
+            Err(err) => Box::new(engine::blocked::BlockedEngine::new(&options.repo_root, err)),
+        };
+    serve_with_engine(engine, &options)
 }
 
 /// Run the review server over an already-constructed engine.

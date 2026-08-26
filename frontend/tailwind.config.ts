@@ -97,19 +97,29 @@ export default {
       fontSize: {
         // The dense symbol vocabulary scale. Names and types are one step
         // larger and heavier than kinds, labels and summaries.
-        "sg-name": ["0.8125rem", { lineHeight: "1.125rem", fontWeight: "600" }],
-        "sg-type": ["0.8125rem", { lineHeight: "1.125rem", fontWeight: "400" }],
-        "sg-summary": ["0.75rem", { lineHeight: "1.125rem", fontWeight: "400" }],
+        //
+        // Sized for reading a hierarchy of identifiers for an hour, not for
+        // fitting the most rows on screen: the reviewer's job is to notice that
+        // a name sounds wrong, and a name too small to read comfortably is one
+        // they skim instead. Density comes from the ratios between these, not
+        // from making all of them small.
+        "sg-name": ["0.9375rem", { lineHeight: "1.375rem", fontWeight: "600" }],
+        "sg-type": ["0.9375rem", { lineHeight: "1.375rem", fontWeight: "400" }],
+        "sg-summary": ["0.875rem", { lineHeight: "1.375rem", fontWeight: "400" }],
         "sg-secondary": [
-          "0.6875rem",
-          { lineHeight: "1rem", fontWeight: "400", letterSpacing: "0.01em" },
+          "0.8125rem",
+          { lineHeight: "1.25rem", fontWeight: "400", letterSpacing: "0.01em" },
         ],
-        "sg-ui": ["0.8125rem", { lineHeight: "1.125rem", fontWeight: "500" }],
+        "sg-ui": ["0.9375rem", { lineHeight: "1.375rem", fontWeight: "500" }],
       },
       spacing: {
         // One tree row and one level of hierarchy indentation.
-        "sg-row": "1.5rem",
-        "sg-indent": "0.875rem",
+        //
+        // The row grows with the type scale: a row shorter than its line height
+        // clips descenders, and indentation has to stay legible as a step at
+        // twenty levels deep.
+        "sg-row": "1.75rem",
+        "sg-indent": "1rem",
         "sg-gutter": "1rem",
       },
       boxShadow: {

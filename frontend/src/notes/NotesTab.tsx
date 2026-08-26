@@ -76,7 +76,9 @@ export function NotesTab(props: NotesTabProps): React.JSX.Element {
   // re-run on every render: the flush has to happen when the tab goes away, and
   // only then.
   const saveNowRef = useRef(draft.saveNow);
-  saveNowRef.current = draft.saveNow;
+  useEffect(() => {
+    saveNowRef.current = draft.saveNow;
+  });
   useEffect(() => {
     return () => {
       void saveNowRef.current();
@@ -85,7 +87,7 @@ export function NotesTab(props: NotesTabProps): React.JSX.Element {
 
   if (props.symbolKey === null && draft.symbolKey === null) {
     return (
-      <p className="p-3 text-sg-summary text-sg-muted">Select a symbol to read or write its note.</p>
+      <p className="p-3 text-sg-summary text-sg-muted">No symbol selected.</p>
     );
   }
 
@@ -136,7 +138,7 @@ export function NotesTab(props: NotesTabProps): React.JSX.Element {
         value={draft.body}
         disabled={draft.status === "loading"}
         onChange={(event) => draft.setBody(event.target.value)}
-        placeholder="Markdown note. Saving writes it into the repository, where a coding agent can read it."
+        placeholder="Markdown…"
         className="min-h-[12rem] flex-1 resize-none rounded-none font-mono text-sg-summary"
       />
 
@@ -144,12 +146,18 @@ export function NotesTab(props: NotesTabProps): React.JSX.Element {
         <span className="text-sg-secondary text-sg-muted" aria-live="polite">
           {status}
         </span>
-        {draft.status === "unsaved" || draft.status === "conflict" ? (
+        {/*
+          Autosave is the normal path; this is here so a merge typed after
+          "Keep my text" can be finished without leaving the tab. It is absent
+          during a conflict rather than disabled — the banner is the control
+          that matters then, and a greyed-out button beside it only invites
+          clicking.
+        */}
+        {draft.status === "unsaved" ? (
           <Button
             type="button"
             size="sm"
             variant="ghost"
-            disabled={draft.conflict !== null}
             onClick={() => {
               void draft.saveNow();
             }}

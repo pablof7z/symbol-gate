@@ -14,7 +14,7 @@ use crate::surface::Surface;
 /// Format version of the approval statement.
 pub const STATEMENT_FORMAT_VERSION: u32 = 1;
 
-/// The OpenSSH signature namespace Symbol Gate signs and verifies under.
+/// Legacy name retained for the marker the approval event carries.
 pub const SIGNATURE_NAMESPACE: &str = "symbol-gate-v1";
 
 /// Whether an approval adopts an existing repository or accepts a change.
@@ -185,7 +185,7 @@ pub struct ApprovedState {
     pub statement_bytes: Vec<u8>,
     /// The parsed statement.
     pub statement: ApprovalStatement,
-    /// The detached signature bytes exactly as stored.
+    /// The signed approval event exactly as stored.
     pub signature: Vec<u8>,
 }
 
@@ -197,7 +197,7 @@ impl ApprovedState {
     /// statement bytes must be canonical.
     ///
     /// This is *not* a trust check. Nothing here consults a key, and the
-    /// signature is returned unexamined; `signing::verify_detached` and
+    /// signature is returned unexamined; `signing::verify_event` and
     /// `verify` decide whether the evidence is authorized. A successful `load`
     /// means only that the three files agree with each other, which an attacker
     /// with write access to the repository can always arrange.
@@ -205,7 +205,7 @@ impl ApprovedState {
         let components = [
             ("surface.json", paths.approved_surface()),
             ("statement.json", paths.statement()),
-            ("statement.sig", paths.signature()),
+            ("statement.event.json", paths.signature()),
         ];
 
         let missing: Vec<&str> = components
@@ -528,7 +528,7 @@ mod tests {
 
     #[test]
     fn a_partial_set_is_not_no_baseline() {
-        for removed in ["surface.json", "statement.json", "statement.sig"] {
+        for removed in ["surface.json", "statement.json", "statement.event.json"] {
             let dir = tempfile::tempdir().unwrap();
             let (paths, surface_bytes, statement_bytes) = approved_fixture(dir.path());
             ApprovedState::store(&paths, &surface_bytes, &statement_bytes, b"sig").unwrap();
@@ -580,7 +580,7 @@ mod tests {
         let key = SymbolKey::new(key);
         crate::symbol::CanonicalNode {
             language: "rust".into(),
-            parent_key: key.parent(),
+            parent_key: key.parent().filter(|p| !p.as_str().ends_with("::")),
             name: key.as_str().rsplit(':').next().unwrap_or("x").to_string(),
             key,
             kind: SymbolKind::Struct,

@@ -10,7 +10,9 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "e2e": "tsc --noEmit -p e2e && playwright test",
+    "e2e:update": "tsc --noEmit -p e2e && playwright test --update-snapshots"
   },
   "dependencies": {
     "@radix-ui/react-collapsible": "1.1.20",

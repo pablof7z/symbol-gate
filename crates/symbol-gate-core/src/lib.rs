@@ -31,6 +31,7 @@ pub mod error;
 pub mod extractor;
 pub mod feedback;
 pub mod inventory;
+pub mod nostr;
 pub mod notes;
 pub mod onboarding;
 pub mod policy;

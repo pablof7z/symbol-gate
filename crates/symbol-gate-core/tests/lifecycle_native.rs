@@ -12,7 +12,6 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::process::Command;
 
 use symbol_gate_core::approval::{
     build_statement, ApprovalKind, ApprovalStatement, ApprovedState,
@@ -31,7 +30,7 @@ use symbol_gate_core::policy::{
 };
 use symbol_gate_core::review::{Completeness, Decision, ReviewSession};
 use symbol_gate_core::scan::{self, ScanResult};
-use symbol_gate_core::signing::{signer_for, SignerConfig, TrustedKeys};
+use symbol_gate_core::signing::TrustedKeys;
 use symbol_gate_core::store::{RepoPaths, UserPaths};
 use symbol_gate_core::surface::Surface;
 use symbol_gate_core::symbol::{
@@ -295,78 +294,40 @@ fn find<'a>(nodes: &'a mut [CanonicalNode], key: &str) -> &'a mut CanonicalNode 
 // Review helpers
 // ---------------------------------------------------------------------------
 
-/// Derive a session the way a `review start` command would.
-fn derive(
-    fixture: &Fixture,
-    scan: &ScanResult,
-    signed: Option<&Surface>,
-    previous: Option<&ReviewSession>,
-    grandfather_baseline: bool,
-) -> ReviewSession {
-    let empty = Surface::empty(NORMALIZATION_VERSION);
-    let diff = SurfaceDiff::compute(signed.unwrap_or(&empty), &scan.surface).expect("diff");
-    ReviewSession::derive(
-        &fixture.policy.repository_id,
-        &scan.policy_digest,
-        signed,
-        &scan.surface,
-        &diff,
-        previous,
-        &fixture.paths,
-        grandfather_baseline,
-    )
-    .expect("derive session")
-}
-
-fn approve_all(session: &mut ReviewSession) {
-    let ids: Vec<String> = session.items.iter().map(|item| item.id.clone()).collect();
-    for id in ids {
-        session.approve(&id).expect("approve item");
-    }
-}
-
-fn item_keys(session: &ReviewSession) -> Vec<String> {
-    session.items.iter().map(|item| item.symbol_key.to_string()).collect()
-}
-
-fn diff_keys(diff: &SurfaceDiff, operation: DiffOp) -> Vec<String> {
-    diff.items
-        .iter()
-        .filter(|item| item.operation == operation)
-        .map(|item| item.symbol_key.to_string())
-        .collect()
-}
-
-// ---------------------------------------------------------------------------
-// Signing helpers
-// ---------------------------------------------------------------------------
-
-fn ssh_keygen_available() -> bool {
-    Command::new("ssh-keygen").arg("-?").output().is_ok()
-}
-
+/// A deterministic signing key and the trust set that accepts it.
+///
+/// No external tool and no randomness, so these tests never skip.
 struct Keypair {
-    private: PathBuf,
+    signing: k256::schnorr::SigningKey,
     trusted: TrustedKeys,
 }
 
-/// Generate a throwaway ed25519 keypair, or `None` when `ssh-keygen` is absent.
-fn keypair(fixture: &Fixture) -> Option<Keypair> {
-    if !ssh_keygen_available() {
-        eprintln!("skipping: ssh-keygen is not available on this machine");
-        return None;
-    }
-    let private = fixture.tools.path().join("id");
-    let status = Command::new("ssh-keygen")
-        .args(["-t", "ed25519", "-N", "", "-C", "symbol-gate-test", "-q", "-f"])
-        .arg(&private)
-        .status()
-        .expect("run ssh-keygen");
-    assert!(status.success(), "ssh-keygen failed to generate a test key");
+fn keypair(_fixture: &Fixture) -> Option<Keypair> {
+    keypair_with_seed(41)
+}
 
-    let public = fixture.tools.path().join("id.pub");
-    let trusted = TrustedKeys::from_path(&public).expect("load trusted key");
-    Some(Keypair { private, trusted })
+/// A second, genuinely different key, for tests that need an unauthorized signer.
+fn other_keypair() -> Keypair {
+    keypair_with_seed(99).expect("a valid scalar")
+}
+
+fn keypair_with_seed(seed: u8) -> Option<Keypair> {
+    let mut bytes = [seed; 32];
+    bytes[0] = 0x01;
+    let signing = k256::schnorr::SigningKey::from_bytes(&bytes.into()).expect("valid scalar");
+    let public = symbol_gate_core::nostr::PublicKey::from_bytes(&signing.verifying_key().to_bytes())
+        .expect("valid public key");
+    Some(Keypair {
+        signing,
+        trusted: TrustedKeys {
+            keys: vec![symbol_gate_core::signing::TrustedKey {
+                key: public,
+                fingerprint: public.to_npub(),
+                source: "test".to_string(),
+            }],
+            source: symbol_gate_core::signing::TrustSource::Caller,
+        },
+    })
 }
 
 /// Sign a scan's surface and store the evidence, as `review sign` would.
@@ -376,23 +337,105 @@ fn sign_and_store(
     scan: &ScanResult,
     previous: Option<&ApprovalStatement>,
 ) -> ApprovalStatement {
-    let signer = signer_for(&SignerConfig::Ssh {
-        key_path: keys.private.clone(),
-        use_agent: false,
-    })
-    .expect("build signer");
     let statement = build_statement(
         &fixture.policy.repository_id,
         &scan.policy_digest,
         &scan.surface_digest,
         previous,
-        signer.hint().as_deref(),
+        None,
     );
     let bytes = statement.signing_bytes().expect("statement bytes");
-    let signature = signer.sign(&bytes).expect("sign statement");
-    ApprovedState::store(&fixture.paths, &scan.surface_bytes, &bytes, &signature)
-        .expect("store approval evidence");
+    let json = String::from_utf8(bytes.clone()).expect("canonical JSON is UTF-8");
+    let unsigned = symbol_gate_core::nostr::UnsignedEvent::approval(
+        &fixture.policy.repository_id,
+        &json,
+        1_735_689_600,
+    );
+    let pubkey = hex::encode(keys.signing.verifying_key().to_bytes());
+    let id = unsigned.id_for(&pubkey);
+    let sig = keys
+        .signing
+        .sign_raw(&hex_decode(&id), &[0u8; 32])
+        .expect("sign the event id");
+    let event = symbol_gate_core::nostr::Event {
+        id,
+        pubkey,
+        created_at: unsigned.created_at,
+        kind: unsigned.kind,
+        tags: unsigned.tags,
+        content: unsigned.content,
+        sig: hex::encode(sig.to_bytes()),
+    };
+    ApprovedState::store(
+        &fixture.paths,
+        &scan.surface_bytes,
+        &bytes,
+        &event.to_json().expect("event JSON"),
+    )
+    .expect("store approval evidence");
     statement
+}
+
+/// Derive a review session from a scan, exactly as `review start` would.
+fn derive(
+    fixture: &Fixture,
+    scan: &ScanResult,
+    signed: Option<&Surface>,
+    previous: Option<&ReviewSession>,
+    baseline_grandfathering: bool,
+) -> ReviewSession {
+    let diff = SurfaceDiff::compute(
+        signed.unwrap_or(&Surface::empty(NORMALIZATION_VERSION)),
+        &scan.surface,
+    )
+    .expect("diff");
+    ReviewSession::derive(
+        &fixture.policy.repository_id,
+        &scan.policy_digest,
+        signed,
+        &scan.surface,
+        &diff,
+        previous,
+        &fixture.paths,
+        baseline_grandfathering,
+    )
+    .expect("derive session")
+}
+
+/// The canonical keys of a diff's items for one operation, sorted.
+fn diff_keys(diff: &SurfaceDiff, operation: DiffOp) -> Vec<String> {
+    let mut keys: Vec<String> = diff
+        .items
+        .iter()
+        .filter(|item| item.operation == operation)
+        .map(|item| item.symbol_key.to_string())
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// Approve every item in a session, as a reviewer working through the list would.
+fn approve_all(session: &mut ReviewSession) {
+    let ids: Vec<String> = session.items.iter().map(|item| item.id.clone()).collect();
+    for id in ids {
+        session.approve(&id).expect("approve item");
+    }
+}
+
+/// The canonical keys of a session's items, sorted.
+fn item_keys(session: &ReviewSession) -> Vec<String> {
+    let mut keys: Vec<String> =
+        session.items.iter().map(|item| item.symbol_key.to_string()).collect();
+    keys.sort();
+    keys
+}
+
+/// Decode lowercase hex that this file produced itself.
+fn hex_decode(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -566,33 +609,32 @@ fn adding_a_variant_leaves_its_enum_alone_and_adding_a_parameter_leaves_its_call
 }
 
 #[test]
-fn a_reported_arity_is_the_callables_own_changed_field() {
-    // `docs/canonical-surface.md` settles this: an adapter that populates
-    // `arity` makes the callable a changed item in its own right, because its own
-    // declared field moved — not because a child appeared. The tests above cover
-    // the absent-`arity` case, where the parameter is the only item. Both are
-    // correct; this pins the difference so neither is mistaken for the other.
+fn no_callable_field_counts_its_own_parameters() {
+    // This test used to pin the opposite: `Shape` carried an `arity`, so adding
+    // one parameter produced two review items — the parameter, and the callable
+    // whose count had moved. That is exactly the redundant parent approval the
+    // child-independent design exists to prevent, so the field was removed. Any
+    // future parent field derived from children would reintroduce it, which is
+    // what this test now guards.
     let fixture = Fixture::new();
-    let mut before = base_nodes();
-    find(&mut before, RUN).shape.arity = Some(1);
-    fixture.set_nodes(before);
+    fixture.set_nodes(base_nodes());
     let baseline = fixture.scan();
 
     let mut after = base_nodes();
-    find(&mut after, RUN).shape.arity = Some(2);
     after.push(parameter(NEW_PARAM, 1, "u8"));
     fixture.set_nodes(after);
     let current = fixture.scan();
 
     let diff = SurfaceDiff::compute(&baseline.surface, &current.surface).unwrap();
     assert_eq!(diff_keys(&diff, DiffOp::Added), vec![NEW_PARAM.to_string()]);
-    assert_eq!(
-        diff_keys(&diff, DiffOp::Changed),
-        vec![RUN.to_string()],
-        "a reported arity is the callable's own field and moves with the parameter"
+    assert!(
+        diff_keys(&diff, DiffOp::Changed).is_empty(),
+        "adding a parameter must not reopen its callable"
     );
-    let changed = diff.items.iter().find(|i| i.operation == DiffOp::Changed).unwrap();
-    assert!(changed.changed_fields.contains(&"shape.arity".to_string()));
+    // Not vacuous: the callable is present on both sides and byte-identical.
+    let run = SymbolKey::new(RUN);
+    assert!(current.surface.get(&run).is_some());
+    assert_eq!(baseline.surface.get(&run), current.surface.get(&run));
 }
 
 // ---------------------------------------------------------------------------
@@ -703,7 +745,12 @@ fn an_approved_and_signed_baseline_verifies_against_the_trusted_key() {
     assert_eq!(outcome.repository_id, fixture.policy.repository_id);
     assert_eq!(outcome.sequence, 1);
     assert_eq!(outcome.covered_files, SOURCE_FILES.len());
-    assert_eq!(outcome.signature.namespace, "symbol-gate-v1");
+    // The namespace defense is now the event kind plus the marker tag: a Nostr
+    // event signed for any other purpose must never verify as an approval.
+    assert_eq!(
+        outcome.signature.namespace,
+        format!("kind {} / symbol-gate", symbol_gate_core::nostr::APPROVAL_KIND)
+    );
     assert_eq!(outcome.signature.fingerprint, keys.trusted.keys[0].fingerprint);
     assert_eq!(outcome.signature.trusted_key_source, keys.trusted.keys[0].source);
 
@@ -715,8 +762,7 @@ fn an_approved_and_signed_baseline_verifies_against_the_trusted_key() {
     }
 
     // An untrusted key is untrusted even though the signature is valid.
-    let stranger = Fixture::new();
-    let Some(other) = keypair(&stranger) else { return };
+    let other = other_keypair();
     let err = verify(&fixture.paths, &other.trusted, &VerifyOptions::default()).unwrap_err();
     assert_eq!(err.code, ErrorCode::SignerUntrusted);
 }

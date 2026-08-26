@@ -58,9 +58,17 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   )
     return false;
   const element = target as HTMLElement;
-  if (element.isContentEditable) return true;
+
   const tag = element.tagName.toUpperCase();
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+
+  if (element.isContentEditable) return true;
+  // `isContentEditable` is `false` on a detached or hidden element even inside
+  // an editable region, so the attribute is checked on ancestors too. This
+  // mirrors `isEditableTarget` in `useShortcuts`: the two guards must agree, or
+  // `/` behaves differently depending on which layer saw the keystroke first.
+  if (element.closest?.('[contenteditable=""], [contenteditable="true"]') != null) return true;
+
   const role = element.getAttribute?.("role");
   return role === "textbox" || role === "searchbox" || role === "combobox";
 }
@@ -182,7 +190,10 @@ export function SearchPalette({
   const handleSelect = React.useCallback(
     (doc: SearchDocument) => {
       setOpen(false);
-      void navigation.navigate(doc.key);
+      // A chosen result is ordinary selection, not a detour: it records no
+      // history entry, so `Escape` keeps meaning "return from the type I
+      // followed" rather than "undo my search".
+      void navigation.reveal(doc.key);
     },
     [navigation, setOpen],
   );
@@ -203,7 +214,7 @@ export function SearchPalette({
           <CommandInput
             value={query}
             onValueChange={setQuery}
-            placeholder="Search symbols, paths, kinds, summaries, labels, shapes"
+            placeholder="Search…"
           />
           <CommandList>
             {query.trim() === "" ? null : results.length === 0 ? (

@@ -13,18 +13,26 @@ use crate::json::Outcome;
 pub fn run(ctx: &Ctx, args: &VerifyArgs) -> Result<Outcome> {
     let workspace = workspace()?;
 
-    // Trust comes from the command line or user-local state only. A key path
-    // named by repository contents would let the repository authorize itself.
-    let trusted = match &args.trusted_key {
-        Some(path) => TrustedKeys::from_path(path)?,
-        None => TrustedKeys::from_user_store(&UserPaths::resolve()?)?,
+    // The CLI only chooses *which* source to load. Whether that source may
+    // authorize anything is the core's decision, made from the provenance each
+    // loader records — so the CLI and the review web application refuse for the
+    // same reasons, in the same words, and neither can soften it.
+    let trusted = match (&args.trusted_key, args.trusted_store) {
+        (Some(path), false) => TrustedKeys::from_path(path)?,
+        // Naming the store on this invocation is what makes it authority; the
+        // same bytes loaded without the flag are not.
+        (None, true) => TrustedKeys::from_named_user_store(&UserPaths::resolve()?)?,
+        (Some(_), true) => {
+            return Err(Error::new(
+                ErrorCode::InvalidArgument,
+                "pass either --trusted-key <path> or --trusted-store, not both",
+            ))
+        }
+        // Loaded, but marked unnamed, so `verify` refuses it and says why. The
+        // CLI deliberately does not shortcut this: the reason a user needs is
+        // about provenance, and the core states it better than a flag check can.
+        (None, false) => TrustedKeys::from_user_store(&UserPaths::resolve()?)?,
     };
-    if trusted.is_empty() {
-        return Err(Error::new(
-            ErrorCode::TrustedKeyMissing,
-            "no trusted key: pass --trusted-key <path>, or add one with `symbol-gate trust add`",
-        ));
-    }
 
     ctx.progress("rerunning extractors");
     let outcome: VerificationOutcome = workspace.verify(

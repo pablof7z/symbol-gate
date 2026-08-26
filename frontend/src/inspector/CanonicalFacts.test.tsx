@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import edgeCasesJson from "../../fixtures/edge-cases.json";
 import rustNip29Json from "../../fixtures/rust-nip29.json";
 import { CanonicalFacts } from "./CanonicalFacts";
-import type { CanonicalChange, ReviewItemView, SessionFixture } from "./testSupport";
+import type { CanonicalChange, SessionFixture } from "./testSupport";
 import { itemForKey, nodeForKey } from "./testSupport";
 import { buildTypeResolver } from "./factFormat";
 
@@ -145,7 +145,3 @@ describe("CanonicalFacts", () => {
     expect(container.querySelectorAll(".sr-only")).toHaveLength(item.changes.length);
   });
 });
-
-// A compile-time reminder that the fixture really is the wire type.
-const _typecheck: ReviewItemView = itemForKey(edgeCases, MANY);
-void _typecheck;

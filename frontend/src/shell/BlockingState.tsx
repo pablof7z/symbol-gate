@@ -17,12 +17,39 @@
 
 import type { ReactNode } from "react";
 
-import type { BlockingView } from "@/api/types";
+import { Button } from "@/components/ui/button";
+
+/**
+ * What this screen renders.
+ *
+ * `BlockingView` from `GET /session` satisfies it exactly. `code` is widened to
+ * `string` only so that the two client-side conditions — a rejected token and
+ * an API version mismatch — can name themselves here too, rather than being
+ * dressed up as core error codes they are not.
+ */
+export interface BlockingDetails {
+  /** The concrete cause, as a wire code string. Never invented prose. */
+  code: string;
+  /** One sanitized line. Never a path, signer output, or key material. */
+  message: string;
+  /** A runnable recovery command; `null` when none applies. */
+  remedy: string | null;
+}
 
 /** Props for {@link BlockingState}. */
 export interface BlockingStateProps {
-  /** The concrete condition the core reported, verbatim from `GET /session`. */
-  blocking: BlockingView;
+  /** The concrete condition, verbatim from the core or from the client. */
+  blocking: BlockingDetails;
+  /**
+   * Reload the session.
+   *
+   * Supplied **only** for a client-side failure to load the session at all,
+   * where trying again is meaningful. A core `blocked` state is never given
+   * one: extraction, coverage, policy, baseline and trusted-key conditions are
+   * all fixed outside the browser, and a retry button there would invite a
+   * reviewer to click at a repository that has not changed.
+   */
+  onRetry?: () => void;
 }
 
 /**
@@ -31,7 +58,7 @@ export interface BlockingStateProps {
  * Renders the concrete cause, the core's sanitized message, and the recovery
  * command when the core supplied one.
  */
-export function BlockingState({ blocking }: BlockingStateProps) {
+export function BlockingState({ blocking, onRetry }: BlockingStateProps) {
   return (
     <BlockingShell heading="Review cannot start">
       <p
@@ -45,6 +72,11 @@ export function BlockingState({ blocking }: BlockingStateProps) {
         <p className="text-sm text-muted-foreground">
           Recovery: <code className="font-mono text-sg-type">{blocking.remedy}</code>
         </p>
+      )}
+      {onRetry === undefined ? null : (
+        <Button type="button" size="sm" variant="outline" className="self-start" onClick={onRetry}>
+          Try again
+        </Button>
       )}
     </BlockingShell>
   );
@@ -76,21 +108,19 @@ export function MissingTokenState() {
 /**
  * The shared frame.
  *
- * `role="alert"` rather than a live region wrapped around a subtree: the whole
- * screen *is* the message, and it is present at first paint rather than
- * announced later.
+ * The whole screen *is* the message, so it carries `role="alert"` — but on an
+ * inner element rather than on `<main>`, which does not permit the role. The
+ * landmark stays a landmark and the alert stays an alert.
  */
 function BlockingShell({ heading, children }: { heading: string; children: ReactNode }) {
   return (
-    <main
-      role="alert"
-      aria-labelledby="sg-blocking-heading"
-      className="mx-auto flex min-h-dvh max-w-2xl flex-col justify-center gap-3 px-sg-gutter py-12"
-    >
-      <h1 id="sg-blocking-heading" className="text-base font-semibold text-foreground">
-        {heading}
-      </h1>
-      {children}
+    <main className="mx-auto flex min-h-dvh max-w-2xl flex-col justify-center px-sg-gutter py-12">
+      <div role="alert" aria-labelledby="sg-blocking-heading" className="flex flex-col gap-3">
+        <h1 id="sg-blocking-heading" className="text-base font-semibold text-foreground">
+          {heading}
+        </h1>
+        {children}
+      </div>
     </main>
   );
 }

@@ -25,6 +25,9 @@ pub fn run(ctx: &Ctx, command: &ReviewCommand) -> Result<Outcome> {
     }
 }
 
+/// What `review list` reads, and what it does not.
+const SNAPSHOT_NOTE: &str = "this is the session `review start` derived; `list` does not rescan, so it shows the surface as of that scan. Run `review start` again after editing source.";
+
 /// A review session and whether it may be signed.
 #[derive(Debug, Serialize)]
 struct SessionResult {
@@ -33,6 +36,9 @@ struct SessionResult {
     session: ReviewSession,
     /// Whether the session may be signed, and what blocks it.
     readiness: SigningReadiness,
+    /// How current the session is, absent for a session just derived.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'static str>,
 }
 
 /// The new state of exactly one decided item.
@@ -70,7 +76,7 @@ fn start(ctx: &Ctx) -> Result<Outcome> {
         format!("surface {}", session.current_surface_digest),
         "run `symbol-gate review list` to see them".to_string(),
     ];
-    Outcome::lines(&SessionResult { session, readiness }, lines)
+    Outcome::lines(&SessionResult { session, readiness, note: None }, lines)
 }
 
 /// List every item in the current session.
@@ -94,7 +100,12 @@ fn list() -> Result<Outcome> {
             if item.completeness.is_approvable() { "" } else { "  [needs summary]" }
         ));
     }
-    Outcome::lines(&SessionResult { session, readiness }, lines)
+    // Said every time rather than inferred: there is no cheap way to detect that
+    // source moved under the session — that would take the rescan `list`
+    // deliberately avoids — so a freshness check here would be silent in exactly
+    // the case that misleads, and silence would read as "still current".
+    lines.push(SNAPSHOT_NOTE.to_string());
+    Outcome::lines(&SessionResult { session, readiness, note: Some(SNAPSHOT_NOTE) }, lines)
 }
 
 /// Approve exactly one item.
@@ -181,7 +192,11 @@ fn sign(ctx: &Ctx, args: &SignArgs) -> Result<Outcome> {
     ctx.progress("rescanning before signing");
     let outcome: SignOutcome = workspace.sign(
         signer.as_ref(),
-        &SignOptions { allow_baseline: args.baseline, signer_hint: signer.hint() },
+        &SignOptions {
+            allow_baseline: args.baseline,
+            allow_policy_change: args.policy_change,
+            signer_hint: signer.hint(),
+        },
     )?;
 
     let mut lines = vec![format!(
@@ -205,11 +220,10 @@ fn resolve_signer(args: &SignArgs, user: &UserPaths) -> Result<Box<dyn Signer>> 
 /// Choose the signer configuration for one `review sign`.
 ///
 /// Command line first, then user-local configuration. Nothing in the repository
-/// may choose how an approval is signed.
+/// may choose how an approval is signed, and no form of this reads a private
+/// key: the key stays with the signer, which is a browser extension on the
+/// primary path and an external command on the headless one.
 fn signer_config(args: &SignArgs, user: &UserPaths) -> Result<SignerConfig> {
-    if let Some(key_path) = &args.signer_key {
-        return Ok(SignerConfig::Ssh { key_path: key_path.clone(), use_agent: false });
-    }
     if !args.signer_command.is_empty() {
         return Ok(SignerConfig::Command {
             argv: args.signer_command.clone(),
@@ -219,7 +233,10 @@ fn signer_config(args: &SignArgs, user: &UserPaths) -> Result<SignerConfig> {
     signing::load_signer_config(user)?.ok_or_else(|| {
         Error::new(
             ErrorCode::InvalidArgument,
-            "no signer configured; pass --signer-key or --signer-command, or run `symbol-gate signer set`",
+            "no signer is configured, and there is no command-line signing path without one: \
+             approval is signed with a Nostr key that Symbol Gate never holds. Run `symbol-gate \
+             serve` and sign with a NIP-07 browser extension, or configure a headless signer \
+             with `symbol-gate signer set --command <argv>...` and re-run.",
         )
     })
 }
@@ -282,27 +299,11 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_signer_key_wins_over_user_configuration() {
-        let args = SignArgs {
-            signer_key: Some("/keys/id_ed25519".into()),
-            signer_command: Vec::new(),
-            baseline: false,
-        };
-        // A user root that does not exist proves the explicit key short-circuits
-        // before any user-local state is consulted.
-        let user = UserPaths { root: "/nonexistent-symbol-gate-home".into() };
-        assert!(matches!(
-            signer_config(&args, &user).unwrap(),
-            SignerConfig::Ssh { use_agent: false, .. }
-        ));
-    }
-
-    #[test]
     fn a_signer_command_becomes_an_argv_with_the_default_timeout() {
         let args = SignArgs {
-            signer_key: None,
             signer_command: vec!["sg-sign".into(), "--profile".into(), "ci".into()],
             baseline: true,
+            policy_change: false,
         };
         let user = UserPaths { root: "/nonexistent-symbol-gate-home".into() };
         match signer_config(&args, &user).unwrap() {
@@ -312,5 +313,18 @@ mod tests {
             }
             other => panic!("expected a command signer, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn no_signer_anywhere_points_at_the_two_real_signing_paths() {
+        let args = SignArgs { signer_command: Vec::new(), baseline: false, policy_change: false };
+        // A user root that does not exist stands in for "nothing configured".
+        let user = UserPaths { root: "/nonexistent-symbol-gate-home".into() };
+        let err = signer_config(&args, &user).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(err.message.contains("serve"), "{}", err.message);
+        assert!(err.message.contains("signer set"), "{}", err.message);
+        // The refusal must not imply a key path would work; there is none.
+        assert!(!err.message.contains("--signer-key"), "{}", err.message);
     }
 }

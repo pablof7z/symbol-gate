@@ -22,7 +22,7 @@
  *   list, so two policies that say the same thing hash the same.
  */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { getSession as getSessionRequest, setLabels as setLabelsRequest } from "@/api/client";
 import { toApiError } from "@/api/errors";
@@ -45,8 +45,8 @@ export interface LabelEditorApi {
   getSession(): Promise<SessionResponse>;
 }
 
-/** The real endpoints. */
-export const defaultLabelEditorApi: LabelEditorApi = {
+/** The real endpoints. Not exported: nothing outside this file needs them. */
+const defaultLabelEditorApi: LabelEditorApi = {
   setLabels: (input) => setLabelsRequest(input),
   getSession: () => getSessionRequest(),
 };
@@ -71,7 +71,7 @@ export const LABEL_EDIT_SIGNING_NOTICE =
  * refuses a dead session revision. Both are named, and the symbol key is
  * repeated so the reviewer can see *which* key was rejected.
  */
-export function describeLabelFailure(error: ApiError, symbolKey: string): string {
+function describeLabelFailure(error: ApiError, symbolKey: string): string {
   switch (error.code) {
     case "invalid_argument":
     case "not_found":
@@ -120,21 +120,16 @@ export function LabelEditor(props: LabelEditorProps): React.JSX.Element | null {
   const supported = props.supported ?? true;
 
   const [open, setOpen] = useState(false);
-  const [values, setValues] = useState<string[]>([...props.labels]);
+  // `null` means "whatever the session says". The draft set only exists while
+  // the reviewer is editing it, so an authoritative change underneath — a
+  // rescan, another edit — is picked up without any prop-to-state syncing.
+  const [draftValues, setDraftValues] = useState<string[] | null>(null);
   const [entry, setEntry] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // The authoritative labels come from the session. Whenever they change under
-  // this component — a rescan, another edit — the draft set follows them rather
-  // than preserving an edit made against a projection that no longer exists.
-  // The dependency is the joined content, not the array: a caller that passes a
-  // fresh literal every render must not reset the draft on every render.
-  const labelsKey = props.labels.join("\n");
-  useEffect(() => {
-    setValues(labelsKey === "" ? [] : labelsKey.split("\n"));
-  }, [labelsKey]);
+  const values = draftValues ?? [...props.labels];
 
   if (!supported) return null;
 
@@ -142,7 +137,7 @@ export function LabelEditor(props: LabelEditorProps): React.JSX.Element | null {
     const candidate = entry.trim();
     if (candidate === "") return;
     setEntry("");
-    setValues((previous) => (previous.includes(candidate) ? previous : [...previous, candidate]));
+    setDraftValues(values.includes(candidate) ? values : [...values, candidate]);
   };
 
   const submit = async (next: string[]) => {
@@ -164,6 +159,10 @@ export function LabelEditor(props: LabelEditorProps): React.JSX.Element | null {
       props.onSessionRefetched?.(session);
       props.onNotice?.(LABEL_EDIT_SIGNING_NOTICE);
       setNotice(LABEL_EDIT_SIGNING_NOTICE);
+      // Hand the display back to the refetched session: what this component
+      // asked for and what the core actually stored are not the same thing —
+      // labels are normalized, deduplicated and sorted on the way in.
+      setDraftValues(null);
       setOpen(false);
     } catch (thrown) {
       setError(describeLabelFailure(toApiError(thrown), props.symbolKey));
@@ -177,17 +176,26 @@ export function LabelEditor(props: LabelEditorProps): React.JSX.Element | null {
 
   return (
     <div className="inline-flex flex-col items-start gap-1">
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          // Opening starts from what the session actually holds, not from an
+          // abandoned edit made against an older projection.
+          if (next) {
+            setDraftValues(null);
+            setEntry("");
+            setError(null);
+          }
+        }}
+      >
         <PopoverTrigger asChild>
           <Button type="button" size="sm" variant="ghost" aria-label={label}>
             Labels
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-64 space-y-2">
-          <p className="text-sg-secondary text-sg-muted">
-            Labels annotate this symbol. They never group or nest anything.
-          </p>
-
+        {/* Radix gives the content `role="dialog"`, which needs its own name. */}
+        <PopoverContent align="start" aria-label={label} className="w-64 space-y-2">
           {values.length === 0 ? (
             <p className="text-sg-summary text-sg-muted">No labels.</p>
           ) : (
@@ -199,7 +207,7 @@ export function LabelEditor(props: LabelEditorProps): React.JSX.Element | null {
                   size="sm"
                   variant="ghost"
                   aria-label={`Remove label ${value}`}
-                  onClick={() => setValues((previous) => previous.filter((it) => it !== value))}
+                  onClick={() => setDraftValues(values.filter((it) => it !== value))}
                 >
                   Remove
                 </Button>
@@ -249,7 +257,7 @@ export function LabelEditor(props: LabelEditorProps): React.JSX.Element | null {
               variant="ghost"
               disabled={busy || values.length === 0}
               onClick={() => {
-                setValues([]);
+                setDraftValues([]);
                 void submit([]);
               }}
             >
@@ -257,9 +265,11 @@ export function LabelEditor(props: LabelEditorProps): React.JSX.Element | null {
             </Button>
           </div>
 
+          {/* Not explanation but consequence: a label edit moves the policy
+              digest as well as the surface, which is invisible everywhere else
+              and changes what a signature covers. */}
           <p className="text-sg-secondary text-sg-muted">
-            Saving a label changes the policy and the surface. Both need signing afterwards; one
-            signature covers both.
+            Changes policy and surface. One signature covers both.
           </p>
         </PopoverContent>
       </Popover>

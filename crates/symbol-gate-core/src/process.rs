@@ -327,8 +327,11 @@ pub(crate) mod tests {
                 let mut text = "a".repeat(STDERR_EXCERPT_BYTES - filler);
                 text.push(wide);
                 text.push_str(&"b".repeat(16));
+                // The point is that it does not panic and stays whole; the
+                // ellipsis is appended after the cut, so it is 3 bytes over.
                 let excerpt = output(&text).stderr_excerpt();
-                assert!(excerpt.len() <= STDERR_EXCERPT_BYTES + wide.len_utf8());
+                assert!(excerpt.ends_with('…'));
+                assert!(excerpt.len() <= STDERR_EXCERPT_BYTES + '…'.len_utf8());
             }
         }
     }

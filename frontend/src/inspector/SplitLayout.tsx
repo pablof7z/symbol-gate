@@ -154,7 +154,20 @@ export function SplitLayout({
       >
         {tree}
       </ResizablePanel>
-      <ResizableHandle aria-label="Resize the selected-symbol panel" />
+      {/*
+        The handle is a focusable `separator`, so ARIA requires a current
+        value. react-resizable-panels derives one from measured layout and
+        therefore publishes none before its first measurement, which leaves a
+        keyboard user on a control that never says where it is. The split
+        percentage is the value, and this component already knows it.
+      */}
+      <ResizableHandle
+        aria-label="Resize the selected-symbol panel"
+        aria-valuemin={MIN_TREE_SIZE}
+        aria-valuemax={100 - MIN_INSPECTOR_SIZE}
+        aria-valuenow={Math.round(treeSize)}
+        aria-valuetext={`Tree ${Math.round(treeSize)} percent of the width`}
+      />
       <ResizablePanel
         id="symbol-inspector"
         order={2}

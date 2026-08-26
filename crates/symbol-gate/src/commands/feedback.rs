@@ -21,6 +21,14 @@ pub fn run(ctx: &Ctx, command: &FeedbackCommand) -> Result<Outcome> {
 struct FeedbackListResult {
     /// One record per unresolved item, sorted by symbol key.
     records: Vec<FeedbackRecord>,
+    /// Items carrying a concern raised against a superseded version of the item.
+    ///
+    /// These no longer block signing — a decision follows an exact item digest,
+    /// never a symbol — but they are why an empty `records` does not mean nobody
+    /// objected.
+    carried_items: Vec<String>,
+    /// What an empty list does and does not mean.
+    note: &'static str,
 }
 
 /// Where the collaborative export was written.
@@ -36,6 +44,9 @@ struct FeedbackExportResult {
     note: &'static str,
 }
 
+/// What an empty feedback list does not mean.
+const EMPTY_NOTE: &str = "an empty list means no feedback is currently blocking signing. It does not mean nobody objected: a concern raised against an earlier version of an item is carried onto its replacement as context, where it no longer counts as a decision. `review list` shows those.";
+
 /// The honest limit of the repository-side export.
 const EXPORT_NOTE: &str = "the export is a collaborative convenience for coding agents; editing or \
 deleting it never clears reviewer feedback and never approves anything.";
@@ -44,6 +55,17 @@ deleting it never clears reviewer feedback and never approves anything.";
 fn list() -> Result<Outcome> {
     let workspace = workspace()?;
     let records = workspace.feedback_records()?;
+    let carried_items: Vec<String> = workspace
+        .session()?
+        .map(|session| {
+            session
+                .items
+                .iter()
+                .filter(|item| !item.carried_feedback.is_empty())
+                .map(|item| item.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
 
     let mut lines = vec![plural(records.len(), "unresolved concern", "unresolved concerns")];
     for record in &records {
@@ -57,7 +79,16 @@ fn list() -> Result<Outcome> {
         }
     }
 
-    Outcome::lines(&FeedbackListResult { records }, lines)
+    if !carried_items.is_empty() {
+        lines.push(format!(
+            "{} also carry a concern raised against a superseded version; see `review list`",
+            plural(carried_items.len(), "item", "items")
+        ));
+    }
+    Outcome::lines(
+        &FeedbackListResult { records, carried_items, note: EMPTY_NOTE },
+        lines,
+    )
 }
 
 /// Write the collaborative feedback export into the repository.

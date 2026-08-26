@@ -36,16 +36,10 @@ export function ConflictBanner({
       className="space-y-2 border border-input bg-muted/40 p-3 text-sg-summary text-foreground"
     >
       <p className="font-medium">This note changed outside the browser.</p>
-      <p className="text-sg-muted">
-        A coding agent saved a different version of this note while you were typing. Nothing you
-        wrote was sent, and nothing has been merged for you. Your text is still in the editor below.
-      </p>
+      <p className="text-sg-muted">Nothing was saved or merged. Your text is below.</p>
 
       {external === null ? (
-        <p className="text-sg-muted">
-          The version on disk could not be read, so it cannot be shown here. Keeping your text is
-          the only choice that does not risk losing work.
-        </p>
+        <p className="text-sg-muted">The version on disk could not be read.</p>
       ) : (
         <details className="text-sg-muted">
           <summary className="cursor-pointer select-none">The version on disk</summary>
@@ -69,11 +63,6 @@ export function ConflictBanner({
           Keep my text
         </Button>
       </div>
-      <p className="text-sg-muted">
-        Loading the version on disk replaces what you wrote; you can put it back afterwards. Keeping
-        your text leaves the disk version on screen so you can merge it by hand, and saves nothing
-        until you do.
-      </p>
     </div>
   );
 }

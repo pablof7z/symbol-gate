@@ -224,13 +224,22 @@ export function useNoteDraft(options: UseNoteDraftOptions): NoteDraft {
   // what it needs from a closure without reading a stale copy. Everything the
   // flush needs lives in refs for that reason alone.
   const stateRef = useRef<DraftState>(state);
-  stateRef.current = state;
   const apiRef = useRef(api);
-  apiRef.current = api;
   const recoveryRef = useRef(recovery);
-  recoveryRef.current = recovery;
   const idleRef = useRef(idleMs);
-  idleRef.current = idleMs;
+  const selectedRef = useRef(symbolKey);
+
+  // Synced after every commit rather than during render. This effect is
+  // declared first on purpose: React runs the previous render's cleanups before
+  // any effect, so the flush below still sees the state it is meant to save,
+  // and everything that runs later sees the current values.
+  useEffect(() => {
+    stateRef.current = state;
+    apiRef.current = api;
+    recoveryRef.current = recovery;
+    idleRef.current = idleMs;
+    selectedRef.current = symbolKey;
+  });
 
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightRef = useRef(false);
@@ -339,20 +348,16 @@ export function useNoteDraft(options: UseNoteDraftOptions): NoteDraft {
   // "save before the selection changes" and "save before the tab changes" are
   // the same line of code and neither can be forgotten by a caller.
   useEffect(() => {
-    if (symbolKey === null) {
-      setState(EMPTY);
-      return;
-    }
+    if (symbolKey === null) return;
 
     const controller = new AbortController();
-    setState({ ...EMPTY, symbolKey, status: "loading" });
 
     void (async () => {
       try {
         const note = await apiRef.current.getNote(symbolKey, { signal: controller.signal });
         const pending = recoveryRef.current.get(symbolKey);
         setState((previous) => {
-          if (previous.symbolKey !== symbolKey) return previous;
+          if (selectedRef.current !== symbolKey) return previous;
           if (pending === undefined) {
             return {
               ...EMPTY,
@@ -379,8 +384,8 @@ export function useNoteDraft(options: UseNoteDraftOptions): NoteDraft {
         if (isAbortError(thrown)) return;
         const failure = toApiError(thrown);
         setState((previous) =>
-          previous.symbolKey === symbolKey
-            ? { ...previous, status: "error", error: failure }
+          selectedRef.current === symbolKey
+            ? { ...EMPTY, symbolKey, status: "error", error: failure }
             : previous,
         );
       }
@@ -397,7 +402,14 @@ export function useNoteDraft(options: UseNoteDraftOptions): NoteDraft {
 
   const setBody = useCallback((next: string) => {
     setState((previous) => {
-      if (previous.symbolKey === null || previous.body === next) return previous;
+      // An edit belongs to the symbol that is actually selected. While a load is
+      // in flight the editor is disabled, but the guard is here rather than in
+      // the markup because attributing one symbol's text to another is the kind
+      // of bug that only shows up as an unexplained note weeks later.
+      if (previous.symbolKey === null || previous.symbolKey !== selectedRef.current) {
+        return previous;
+      }
+      if (previous.body === next) return previous;
       if (previous.conflict !== null) {
         // Typing during a conflict is the manual merge. It must not re-arm the
         // autosave that the conflict switched off.
@@ -477,24 +489,38 @@ export function useNoteDraft(options: UseNoteDraftOptions): NoteDraft {
     });
   }, []);
 
+  // Until the load for the current selection lands, `state` still describes the
+  // symbol that was selected before. Masking it here — rather than clearing it
+  // from inside an effect — is what stops one symbol's text from ever appearing,
+  // however briefly, under another symbol's name.
+  const view = useMemo<DraftState>(
+    () =>
+      state.symbolKey === symbolKey
+        ? state
+        : symbolKey === null
+          ? EMPTY
+          : { ...EMPTY, symbolKey, status: "loading" },
+    [state, symbolKey],
+  );
+
   return useMemo<NoteDraft>(
     () => ({
-      symbolKey: state.symbolKey,
-      body: state.body,
+      symbolKey: view.symbolKey,
+      body: view.body,
       setBody,
-      status: state.status,
-      exists: state.exists,
-      baseRevision: state.baseRevision,
-      dirty: isDirty(state),
-      conflict: state.conflict,
-      mergeReference: state.mergeReference,
-      discarded: state.discarded,
-      error: state.error,
+      status: view.status,
+      exists: view.exists,
+      baseRevision: view.baseRevision,
+      dirty: isDirty(view),
+      conflict: view.conflict,
+      mergeReference: view.mergeReference,
+      discarded: view.discarded,
+      error: view.error,
       saveNow,
       reloadExternal,
       keepMine,
       restoreDiscarded,
     }),
-    [state, setBody, saveNow, reloadExternal, keepMine, restoreDiscarded],
+    [view, setBody, saveNow, reloadExternal, keepMine, restoreDiscarded],
   );
 }

@@ -19,7 +19,7 @@
  * preset text, so there is exactly one authoritative copy of that list.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 
 import type { ApiError } from "@/api/errors";
 import { toApiError } from "@/api/errors";
@@ -36,7 +36,7 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
-import { canSubmitFeedback, normalizeFeedbackMessage } from "./decisionModel";
+import { canSubmitFeedback, normalizeFeedbackMessage, presetId } from "./decisionModel";
 
 /** Reading and replacing the reviewer's preset list, as a port. */
 export interface PresetsApi {
@@ -56,22 +56,6 @@ export interface PresetPopoverProps {
   onError?: ((error: ApiError) => void) | undefined;
   /** Disables the trigger while the composer is busy. */
   disabled?: boolean | undefined;
-}
-
-/**
- * A stable id derived from the preset's own text (FNV-1a, 32-bit, hex).
- *
- * Content-derived rather than random so that saving the same sentence twice
- * produces the same id and is recognisable as a duplicate, and so that the file
- * this ends up in is byte-stable for identical input.
- */
-export function presetId(text: string): string {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return `p${hash.toString(16).padStart(8, "0")}`;
 }
 
 /** The `+` action and its popover of saved feedback presets. */
@@ -98,26 +82,23 @@ export function PresetPopover({
 
   // Loaded on first open rather than on mount: a reviewer who never opens the
   // popover should not cost a request, and presets are never needed to render
-  // the composer itself.
-  useEffect(() => {
-    if (!open || presets !== null) return;
-    let cancelled = false;
-    setBusy(true);
-    api
-      .getPresets()
-      .then((loaded) => {
-        if (!cancelled) setPresets(loaded);
-      })
-      .catch((cause: unknown) => {
-        if (!cancelled) report(cause);
-      })
-      .finally(() => {
-        if (!cancelled) setBusy(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [api, open, presets, report]);
+  // the composer itself. Driven from the open event rather than an effect so
+  // there is no render-cascade and no request for a popover already closing.
+  const openChanged = useCallback(
+    (next: boolean) => {
+      setOpen(next);
+      if (!next || presets !== null || busy) return;
+      setBusy(true);
+      api
+        .getPresets()
+        .then(setPresets)
+        .catch(report)
+        .finally(() => {
+          setBusy(false);
+        });
+    },
+    [api, busy, presets, report],
+  );
 
   const insert = useCallback(
     (text: string) => {
@@ -153,7 +134,7 @@ export function PresetPopover({
   }, [api, draft, presets, report]);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={openChanged}>
       <PopoverTrigger asChild>
         <Button
           type="button"

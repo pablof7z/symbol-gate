@@ -44,11 +44,8 @@ export type {
 
 export { ancestorChain, unknownSymbolMessage, useTypeNavigation } from "./useTypeNavigation";
 export type {
-  NavigationEntry,
   NavigationError,
-  NavigationHost,
-  NavigationMode,
   NavigationOutcome,
-  TreeViewport,
   TypeNavigationController,
+  TypeNavigationOptions,
 } from "./useTypeNavigation";

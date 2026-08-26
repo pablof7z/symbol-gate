@@ -375,6 +375,16 @@ export function sessionIndexFor(
   const nodes = session.nodes;
   const structure = buildStructure(nodes);
 
+  // The contract makes `policy` mandatory. If a server ever omits it, the one
+  // safe reading is that the policy may have moved and has not been confirmed:
+  // a missing field must not become an unconfirmed signature over a policy edit
+  // that produced no visible symbol change.
+  const policy: PolicyState = (session.policy as PolicyState | undefined) ?? {
+    digest: "",
+    changed_since_signed: true,
+    changed_fields: [],
+  };
+
   const itemById = new Map<string, ReviewItemView>();
   for (const item of session.items) itemById.set(item.id, item);
 
@@ -414,9 +424,9 @@ export function sessionIndexFor(
     pendingIndices,
     readiness: session.readiness,
     mode: session.mode,
-    policy: session.policy,
+    policy,
     requiresBaselineConfirmation: session.mode === "baseline",
-    requiresPolicyConfirmation: session.policy.changed_since_signed,
+    requiresPolicyConfirmation: policy.changed_since_signed,
     canSign: session.readiness.ready && readinessConfidence === "current",
     readinessConfidence,
 
@@ -958,79 +968,82 @@ export const sessionStore: SessionStore = createSessionStore();
 /**
  * Read a slice of the store.
  *
- * The selected value is cached against the state object it was derived from, so
- * a selector returning a fresh object does not force a render on every unrelated
- * change. Pass `isEqual` when the selector builds a new value each call.
+ * **The selector must be pure and must not allocate.** `useSyncExternalStore`
+ * calls it during render and compares the result with `Object.is`, so a selector
+ * that builds a fresh object each call would loop. Every value reachable from the
+ * store is already reference-stable for a given state: the state object itself,
+ * its fields, and everything hanging off {@link sessionIndexFor}, which is
+ * memoized on the session's identity. Derive anything else with `useMemo` in the
+ * component. Pass a `useCallback`-stable selector so the subscription is not
+ * rebuilt on every render.
  */
 export function useSessionSelector<T>(
   selector: (state: SessionStoreState) => T,
-  isEqual: (a: T, b: T) => boolean = Object.is,
   store: SessionStore = sessionStore,
 ): T {
-  const selectorRef = useRef(selector);
-  const isEqualRef = useRef(isEqual);
-  selectorRef.current = selector;
-  isEqualRef.current = isEqual;
-
-  const cacheRef = useRef<{ state: SessionStoreState; value: T } | null>(null);
-
-  const getSelection = useCallback((): T => {
-    const state = store.getState();
-    const cached = cacheRef.current;
-    if (cached !== null && cached.state === state) return cached.value;
-
-    const value = selectorRef.current(state);
-    if (cached !== null && isEqualRef.current(cached.value, value)) {
-      // Keep the previous reference so React sees no change.
-      cacheRef.current = { state, value: cached.value };
-      return cached.value;
-    }
-    cacheRef.current = { state, value };
-    return value;
-  }, [store]);
-
+  const getSelection = useCallback(() => selector(store.getState()), [selector, store]);
   const value = useSyncExternalStore(store.subscribe, getSelection, getSelection);
   useDebugValue(value);
   return value;
 }
 
+/** Identity selector, hoisted so its reference is stable across renders. */
+const IDENTITY = (state: SessionStoreState): SessionStoreState => state;
+const SELECT_PHASE = (state: SessionStoreState): SessionPhase => state.phase;
+const SELECT_CONNECTION = (state: SessionStoreState): ConnectionState => state.connection;
+const SELECT_STALE_NOTICE = (state: SessionStoreState): StaleNotice | null => state.staleNotice;
+const SELECT_SIGNING = (state: SessionStoreState): SigningStatus => state.signing;
+const SELECT_APPROVED_THIS_SITTING = (state: SessionStoreState): ReadonlySet<string> =>
+  state.approvedThisSitting;
+const SELECT_READINESS = (state: SessionStoreState): Readiness | null =>
+  selectSessionView(state)?.readiness ?? null;
+const SELECT_POLICY = (state: SessionStoreState): PolicyState | null =>
+  selectSessionView(state)?.policy ?? null;
+const SELECT_MODE = (state: SessionStoreState): SessionMode | null =>
+  selectSessionView(state)?.mode ?? null;
+const SELECT_CAN_SIGN = (state: SessionStoreState): boolean =>
+  selectSessionIndex(state)?.canSign ?? false;
+const SELECT_NODES = (state: SessionStoreState): readonly TreeNode[] =>
+  selectSessionIndex(state)?.nodes ?? EMPTY_NODES;
+
 /** The whole store state. Prefer a narrower hook in a component that renders often. */
 export function useSessionState(store: SessionStore = sessionStore): SessionStoreState {
-  return useSessionSelector((state) => state, Object.is, store);
+  return useSessionSelector(IDENTITY, store);
 }
 
 /** What the shell should render. */
 export function useSessionPhase(store: SessionStore = sessionStore): SessionPhase {
-  return useSessionSelector((state) => state.phase, Object.is, store);
+  return useSessionSelector(SELECT_PHASE, store);
 }
 
 /** The current session, or `null` when the phase is not `ready`. */
 export function useSessionView(store: SessionStore = sessionStore): SessionView | null {
-  return useSessionSelector(selectSessionView, Object.is, store);
+  return useSessionSelector(selectSessionView, store);
 }
 
 /** The memoized lookups over the current session, or `null`. */
 export function useSessionIndex(store: SessionStore = sessionStore): SessionIndex | null {
-  return useSessionSelector(selectSessionIndex, Object.is, store);
-}
-
-/** The deterministic tree rows, or an empty array before the session loads. */
-export function useTreeNodes(store: SessionStore = sessionStore): readonly TreeNode[] {
-  return useSessionSelector((state) => selectSessionIndex(state)?.nodes ?? EMPTY_NODES, Object.is, store);
+  return useSessionSelector(selectSessionIndex, store);
 }
 
 const EMPTY_NODES: readonly TreeNode[] = Object.freeze([]);
+
+/** The deterministic tree rows, or an empty array before the session loads. */
+export function useTreeNodes(store: SessionStore = sessionStore): readonly TreeNode[] {
+  return useSessionSelector(SELECT_NODES, store);
+}
 
 /** One tree row by canonical key. */
 export function useTreeNode(
   key: string | null,
   store: SessionStore = sessionStore,
 ): TreeNode | null {
-  return useSessionSelector(
-    (state) => (key === null ? null : (selectSessionIndex(state)?.nodeByKey.get(key) ?? null)),
-    Object.is,
-    store,
+  const selector = useCallback(
+    (state: SessionStoreState) =>
+      key === null ? null : (selectSessionIndex(state)?.nodeByKey.get(key) ?? null),
+    [key],
   );
+  return useSessionSelector(selector, store);
 }
 
 /** One review item by id. */
@@ -1038,11 +1051,12 @@ export function useReviewItem(
   itemId: string | null,
   store: SessionStore = sessionStore,
 ): ReviewItemView | null {
-  return useSessionSelector(
-    (state) => (itemId === null ? null : (selectSessionIndex(state)?.itemById.get(itemId) ?? null)),
-    Object.is,
-    store,
+  const selector = useCallback(
+    (state: SessionStoreState) =>
+      itemId === null ? null : (selectSessionIndex(state)?.itemById.get(itemId) ?? null),
+    [itemId],
   );
+  return useSessionSelector(selector, store);
 }
 
 /** The review item deciding a tree row, by the row's key. */
@@ -1050,26 +1064,27 @@ export function useReviewItemForKey(
   key: string | null,
   store: SessionStore = sessionStore,
 ): ReviewItemView | null {
-  return useSessionSelector(
-    (state) => (key === null ? null : (selectSessionIndex(state)?.itemByNodeKey.get(key) ?? null)),
-    Object.is,
-    store,
+  const selector = useCallback(
+    (state: SessionStoreState) =>
+      key === null ? null : (selectSessionIndex(state)?.itemByNodeKey.get(key) ?? null),
+    [key],
   );
+  return useSessionSelector(selector, store);
 }
 
 /** Signing readiness as the core last reported it. */
 export function useReadiness(store: SessionStore = sessionStore): Readiness | null {
-  return useSessionSelector((state) => selectSessionView(state)?.readiness ?? null, Object.is, store);
+  return useSessionSelector(SELECT_READINESS, store);
 }
 
 /** Whether the `Sign` control may be offered. */
 export function useCanSign(store: SessionStore = sessionStore): boolean {
-  return useSessionSelector((state) => selectSessionIndex(state)?.canSign ?? false, Object.is, store);
+  return useSessionSelector(SELECT_CAN_SIGN, store);
 }
 
 /** The policy in force, and whether it moved since the last signature. */
 export function usePolicyState(store: SessionStore = sessionStore): PolicyState | null {
-  return useSessionSelector((state) => selectSessionView(state)?.policy ?? null, Object.is, store);
+  return useSessionSelector(SELECT_POLICY, store);
 }
 
 /**
@@ -1079,7 +1094,7 @@ export function usePolicyState(store: SessionStore = sessionStore): PolicyState 
  * from one the reviewer just made.
  */
 export function useApprovedThisSitting(store: SessionStore = sessionStore): ReadonlySet<string> {
-  return useSessionSelector((state) => state.approvedThisSitting, Object.is, store);
+  return useSessionSelector(SELECT_APPROVED_THIS_SITTING, store);
 }
 
 /** Whether this item's approval was carried in from before this sitting. */
@@ -1087,31 +1102,32 @@ export function useIsCarriedApproval(
   item: ReviewItemView | null,
   store: SessionStore = sessionStore,
 ): boolean {
-  return useSessionSelector(
-    (state) => (item === null ? false : isCarriedApproval(item, state.approvedThisSitting)),
-    Object.is,
-    store,
+  const selector = useCallback(
+    (state: SessionStoreState) =>
+      item === null ? false : isCarriedApproval(item, state.approvedThisSitting),
+    [item],
   );
+  return useSessionSelector(selector, store);
 }
 
 /** `baseline` or `change`; decides the `Sign baseline` wording. */
 export function useSessionMode(store: SessionStore = sessionStore): SessionMode | null {
-  return useSessionSelector((state) => selectSessionView(state)?.mode ?? null, Object.is, store);
+  return useSessionSelector(SELECT_MODE, store);
 }
 
 /** The event stream's connection state. */
 export function useConnectionState(store: SessionStore = sessionStore): ConnectionState {
-  return useSessionSelector((state) => state.connection, Object.is, store);
+  return useSessionSelector(SELECT_CONNECTION, store);
 }
 
 /** The pending "the session moved on" notice, if there is one. */
 export function useStaleNotice(store: SessionStore = sessionStore): StaleNotice | null {
-  return useSessionSelector((state) => state.staleNotice, Object.is, store);
+  return useSessionSelector(SELECT_STALE_NOTICE, store);
 }
 
 /** The outcome of this client's own signing attempt. */
 export function useSigningStatus(store: SessionStore = sessionStore): SigningStatus {
-  return useSessionSelector((state) => state.signing, Object.is, store);
+  return useSessionSelector(SELECT_SIGNING, store);
 }
 
 /** The store's actions. The object identity is stable for the store's lifetime. */
@@ -1143,7 +1159,12 @@ export function useNoteChanges(
   store: SessionStore = sessionStore,
 ): void {
   const listenerRef = useRef(listener);
-  listenerRef.current = listener;
+  // Synced in an effect rather than during render, so the subscription below
+  // does not have to tear down and rebuild whenever the caller passes a new
+  // inline closure.
+  useEffect(() => {
+    listenerRef.current = listener;
+  }, [listener]);
   useEffect(
     () =>
       store.onNoteChanged((event) => {

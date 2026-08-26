@@ -1,7 +1,8 @@
 //! `symbol-gate signer`.
 //!
-//! Writes the user-local signer configuration. A coding agent that controls the
-//! repository still cannot reach the private key this names.
+//! Writes the user-local signer configuration. It names a *command*, never a
+//! key: Symbol Gate never reads, stores, or transmits a Nostr private key, so a
+//! coding agent that controls the repository has nothing here to steal.
 
 use serde::Serialize;
 use symbol_gate_core::signing::{self, SignerConfig, DEFAULT_SIGNER_TIMEOUT_SECS};
@@ -28,45 +29,34 @@ struct SignerSetResult {
     signer: SignerConfig,
 }
 
-/// Record how this user signs approvals.
+/// Record the external command that signs approvals headlessly.
 fn set(ctx: &Ctx, args: &SignerSetArgs) -> Result<Outcome> {
     let user = UserPaths::resolve()?;
-    let signer = match (&args.key, args.command.as_slice()) {
-        (Some(key), []) => {
-            let key_path = key
-                .canonicalize()
-                .map_err(|e| Error::io(key, e))?;
-            SignerConfig::Ssh { key_path, use_agent: false }
-        }
-        (None, []) => {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "pass exactly one of --key <path> or --command <argv>...",
-            ))
-        }
-        (None, argv) => SignerConfig::Command {
-            argv: argv.to_vec(),
-            timeout_secs: DEFAULT_SIGNER_TIMEOUT_SECS,
-        },
-        // `clap` already refuses both together; this keeps the match total.
-        (Some(_), _) => {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "--key and --command are mutually exclusive",
-            ))
-        }
+    if args.command.is_empty() {
+        return Err(Error::new(
+            ErrorCode::InvalidArgument,
+            "pass --command <argv>... . There is no key-path form: approval is signed with a \
+             Nostr key that Symbol Gate never reads, stores, or transmits. The primary signing \
+             path is a NIP-07 browser extension in the review web application (`symbol-gate \
+             serve`) and needs nothing configured here; this command exists for the headless \
+             path, such as a NIP-46 bunker or a CI signer.",
+        ));
+    }
+    let signer = SignerConfig::Command {
+        argv: args.command.clone(),
+        timeout_secs: DEFAULT_SIGNER_TIMEOUT_SECS,
     };
 
     signing::save_signer_config(&user, &signer)?;
     let config_path = user.signer_config();
     ctx.progress(format!("wrote {}", config_path.display()));
 
-    let description = match &signer {
-        SignerConfig::Ssh { key_path, .. } => format!("ssh key {}", key_path.display()),
-        SignerConfig::Command { argv, .. } => format!("command `{}`", argv.join(" ")),
-    };
     Outcome::lines(
         &SignerSetResult { config_path: config_path.display().to_string(), signer },
-        vec![format!("signer set to {description}")],
+        vec![
+            format!("signer set to command `{}`", args.command.join(" ")),
+            "it receives the unsigned Nostr event on stdin and returns the signed event on stdout"
+                .to_string(),
+        ],
     )
 }

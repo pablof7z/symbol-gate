@@ -381,7 +381,9 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::symbol::SymbolKey;
+    use crate::symbol::{
+        CanonicalNode, Origin, Shape, SymbolKey, Visibility,
+    };
 
     fn sample() -> Policy {
         Policy {
@@ -453,18 +455,62 @@ mod tests {
         // its own namespace and lands on another extractor's real symbols.
         let forged = "rust::pkg:core";
         let key = SymbolKey::root(forged).child(SymbolKind::Package, "demo", None);
-        let ancestors: Vec<String> =
-            key.ancestors().iter().map(|a| a.as_str().to_string()).collect();
-        assert!(
-            ancestors.contains(&"rust::pkg:core".to_string()),
-            "the forgery this rejection exists to stop no longer works: {ancestors:?}"
-        );
+
+        // `SymbolKey` splits on the *first* `::`, so a language carrying one is
+        // not the namespace it claims: this key reports its language as `rust`
+        // and its ancestor chain terminates at `rust::` — the root of whatever
+        // other extractor is configured for plain `rust`. The node is attributed
+        // to, and reparents under, a namespace it does not belong to.
+        assert_eq!(key.language(), "rust");
+        assert_eq!(key.ancestors().last().unwrap().as_str(), "rust::");
+        assert_ne!(key.language(), forged);
 
         let mut policy = sample();
         policy.extractors[0].language = forged.into();
         let err = policy.validate().unwrap_err();
         assert_eq!(err.code, ErrorCode::PolicyInvalid);
         assert!(err.message.contains(forged), "{}", err.message);
+    }
+
+    #[test]
+    fn the_downstream_key_check_does_not_cover_a_forged_language() {
+        // `CanonicalNode::check_key_agreement` (called from `scan::build_surface`)
+        // independently rejects a forged-language node — but only the shallowest
+        // one, where the whole `pkg:core::pkg:demo` remainder is compared against
+        // the rendered segment. One level down the final segment renders normally
+        // and the check passes, so rejecting the language in `Policy::validate` is
+        // what actually closes the class. Both checks are kept: this one is a
+        // guard against the other moving.
+        let forged = "rust::pkg:core";
+        let root = SymbolKey::root(forged);
+        let package = root.child(SymbolKind::Package, "demo", None);
+        let inner = package.child(SymbolKind::Struct, "W", None);
+
+        assert!(node_at(&package, "demo", SymbolKind::Package).check_key_agreement().is_err());
+        assert!(
+            node_at(&inner, "W", SymbolKind::Struct).check_key_agreement().is_ok(),
+            "the downstream check now covers depth 2; say so in the comment above \
+             before relying on it"
+        );
+    }
+
+    /// A minimal node carrying one key, for the key-agreement checks above.
+    fn node_at(key: &SymbolKey, name: &str, kind: SymbolKind) -> CanonicalNode {
+        CanonicalNode {
+            language: "rust".into(),
+            key: key.clone(),
+            parent_key: key.parent(),
+            name: name.into(),
+            kind,
+            disambiguator: None,
+            position_within_parent: None,
+            visibility: Visibility::Public,
+            summary: None,
+            shape: Shape::default(),
+            resolved_type_references: Vec::new(),
+            labels: Vec::new(),
+            origin: Origin::SourceAuthored,
+        }
     }
 
     #[test]

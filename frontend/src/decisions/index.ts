@@ -12,7 +12,7 @@ export type { ApproveButtonProps } from "./ApproveButton";
 export { FeedbackComposer } from "./FeedbackComposer";
 export type { FeedbackComposerHandle, FeedbackComposerProps } from "./FeedbackComposer";
 
-export { PresetPopover, presetId } from "./PresetPopover";
+export { PresetPopover } from "./PresetPopover";
 export type { PresetPopoverProps, PresetsApi } from "./PresetPopover";
 
 export {
@@ -23,9 +23,10 @@ export {
 } from "./useShortcuts";
 export type { ShortcutHandlers, UseShortcutsOptions } from "./useShortcuts";
 
-export { useItemMutation } from "./useItemMutation";
+export { decisionsApiFromActions, useItemMutation } from "./useItemMutation";
 export type {
   DecisionCallbacks,
+  ItemDecisionActions,
   ItemMutationRunner,
   ItemMutationState,
   RunOptions,
@@ -46,6 +47,7 @@ export {
   nextPendingItemAfter,
   nextReviewItemAfter,
   normalizeFeedbackMessage,
+  presetId,
   previousPendingItemBefore,
   previousReviewItemBefore,
 } from "./decisionModel";

@@ -38,14 +38,18 @@ pub fn normalize_text(input: &str) -> String {
 /// make valid TypeScript unreviewable. An escaped name is still a distinct,
 /// distinguishable symbol — it is merely one the reviewer can see.
 ///
-/// The set is every Unicode general-category `Cf` code point (Unicode 15.1
-/// `DerivedGeneralCategory.txt`, which subsumes every bidi formatting control:
-/// U+061C, U+200E/200F, U+202A–U+202E, U+2066–U+2069), plus U+200B ZERO WIDTH
-/// SPACE, which is listed explicitly because it reads as a space rather than as
-/// a format character and is the most common deception in practice. Enumerated
-/// here rather than pulled from a Unicode table crate because the workspace adds
-/// no dependencies and the set is small, stable, and additive across Unicode
-/// releases.
+/// The set is every general-category `Cf` code point in Unicode 15.1's
+/// `DerivedGeneralCategory.txt`, which subsumes every bidi formatting control
+/// (U+061C, U+200E/200F, U+202A–U+202E, U+2066–U+2069). U+200B ZERO WIDTH SPACE
+/// is called out below because it reads as a space rather than as a format
+/// character and is the most common deception in practice; it has been `Cf`
+/// since Unicode 4.0.1, so the U+200B–U+200F range already covers it.
+///
+/// Enumerated here rather than pulled from a Unicode table crate because the
+/// workspace adds no dependencies and the set is small. Unicode only ever adds
+/// to `Cf`, so a code point this build does not know is one that renders
+/// visibly today — worth revisiting when the normalization version is next
+/// bumped, not a hole in what is escaped now.
 pub fn escape_deceptive(input: &str) -> String {
     if !input.chars().any(is_deceptive) {
         return input.to_string();
@@ -70,6 +74,7 @@ fn is_deceptive(c: char) -> bool {
             | 0x061C            // ARABIC LETTER MARK (bidi)
             | 0x06DD            // ARABIC END OF AYAH
             | 0x070F            // SYRIAC ABBREVIATION MARK
+            | 0x0890..=0x0891   // Arabic pound and piastre marks above
             | 0x08E2            // ARABIC DISPUTED END OF AYAH
             | 0x180E            // MONGOLIAN VOWEL SEPARATOR
             | 0x200B..=0x200F   // ZWSP, ZWNJ, ZWJ, LRM, RLM
@@ -80,7 +85,7 @@ fn is_deceptive(c: char) -> bool {
             | 0xFFF9..=0xFFFB   // interlinear annotation
             | 0x110BD           // KAITHI NUMBER SIGN
             | 0x110CD           // KAITHI NUMBER SIGN ABOVE
-            | 0x13430..=0x13438 // Egyptian hieroglyph format controls
+            | 0x13430..=0x1343F // Egyptian hieroglyph format controls
             | 0x1BCA0..=0x1BCA3 // shorthand format controls
             | 0x1D173..=0x1D17A // musical notation format controls
             | 0xE0001           // LANGUAGE TAG
@@ -272,10 +277,11 @@ mod tests {
         // bidi controls the review line depends on.
         for c in [
             '\u{00ad}', '\u{0600}', '\u{0605}', '\u{061c}', '\u{06dd}', '\u{070f}',
-            '\u{08e2}', '\u{180e}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{200e}',
+            '\u{0890}', '\u{0891}', '\u{08e2}', '\u{180e}', '\u{200b}', '\u{200c}',
+            '\u{200d}', '\u{200e}',
             '\u{200f}', '\u{202a}', '\u{202e}', '\u{2060}', '\u{2064}', '\u{2066}',
             '\u{2069}', '\u{206f}', '\u{feff}', '\u{fff9}', '\u{fffb}', '\u{110bd}',
-            '\u{110cd}', '\u{13430}', '\u{13438}', '\u{1bca0}', '\u{1bca3}',
+            '\u{110cd}', '\u{13430}', '\u{13438}', '\u{1343f}', '\u{1bca0}', '\u{1bca3}',
             '\u{1d173}', '\u{1d17a}', '\u{e0001}', '\u{e0020}', '\u{e007f}',
         ] {
             let escaped = escape_deceptive(&format!("x{c}y"));

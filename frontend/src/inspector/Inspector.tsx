@@ -283,7 +283,9 @@ export function Inspector({
     ...(onNavigateToSymbol !== undefined ? { onNavigateToSymbol } : {}),
   };
 
-  const facts = symbolFacts(resolved, navigation);
+  // A field the change table already carries must not appear again below it.
+  const changedFields = new Set((item?.changes ?? []).map((change) => change.field));
+  const facts = symbolFacts(resolved, navigation, changedFields);
 
   const reviewContent = (
     <div className="space-y-4" data-testid="inspector-review">
@@ -372,6 +374,16 @@ export function Inspector({
   );
 }
 
+/** Canonical field names covered by each fact row, so neither is said twice. */
+const ROLE_FIELDS: Readonly<Record<TypeRefRole, string | null>> = {
+  declared_type: "shape.declared_type",
+  return_type: "shape.return_type",
+  payload: "shape.payload",
+  bound: "shape.bounds",
+  implements: null,
+  extends: null,
+};
+
 /**
  * The canonical facts the tree row cannot carry.
  *
@@ -379,16 +391,23 @@ export function Inspector({
  * none of those appear here. What is left is visibility, modifiers, bounds and
  * default value — and, only when there is no tree row to read them from, the
  * declared/return/payload types and the parameter count.
+ *
+ * `changedFields` removes anything the before/after table above already states.
+ * The change is the fact worth reading; repeating the current value under it
+ * would be the same fact twice.
  */
 function symbolFacts(
   resolved: Resolved,
   navigation: { resolveType: TypeResolver; onNavigateToSymbol?: (key: string) => void },
+  changedFields: ReadonlySet<string>,
 ): React.ReactNode[] {
   const rows: React.ReactNode[] = [];
   const { shape, inProjection } = resolved;
+  const stated = (field: string | null) =>
+    field !== null && (changedFields.has(field) || changedFields.has("resolved_type_references"));
 
   const visibility = visibilityLabel(resolved.visibility);
-  if (visibility !== null) {
+  if (visibility !== null && !changedFields.has("visibility")) {
     rows.push(
       <FactRow key="visibility" label="visibility">
         <span className="font-mono">{visibility}</span>
@@ -396,7 +415,7 @@ function symbolFacts(
     );
   }
 
-  if (shape.modifiers.length > 0) {
+  if (shape.modifiers.length > 0 && !changedFields.has("shape.modifiers")) {
     rows.push(
       <FactRow key="modifiers" label="modifiers">
         <span className="font-mono">{shape.modifiers.join(" ")}</span>
@@ -407,6 +426,7 @@ function symbolFacts(
   const byRole = new Map<TypeRefRole, TypeReference[]>();
   for (const reference of resolved.typeReferences) {
     if (inProjection && ROLES_ALREADY_IN_ROW.includes(reference.role)) continue;
+    if (stated(ROLE_FIELDS[reference.role])) continue;
     const existing = byRole.get(reference.role);
     if (existing === undefined) byRole.set(reference.role, [reference]);
     else existing.push(reference);
@@ -431,7 +451,7 @@ function symbolFacts(
 
   // `shape.bounds` restates the `bound` references as plain strings; when the
   // navigable form is present the plain one would be the same fact twice.
-  if (shape.bounds.length > 0 && !byRole.has("bound")) {
+  if (shape.bounds.length > 0 && !byRole.has("bound") && !changedFields.has("shape.bounds")) {
     rows.push(
       <FactRow key="bounds" label="bounds">
         <span className="font-mono">{shape.bounds.join(" + ")}</span>
@@ -439,7 +459,11 @@ function symbolFacts(
     );
   }
 
-  if (shape.default_value !== undefined && shape.default_value.length > 0) {
+  if (
+    shape.default_value !== undefined &&
+    shape.default_value.length > 0 &&
+    !changedFields.has("shape.default_value")
+  ) {
     rows.push(
       <FactRow key="default" label="default value">
         <span className="font-mono">{shape.default_value}</span>
@@ -449,7 +473,7 @@ function symbolFacts(
 
   // In the projection every named parameter is its own row, so the count is
   // already on screen.
-  if (!inProjection && shape.arity !== undefined) {
+  if (!inProjection && shape.arity !== undefined && !changedFields.has("shape.arity")) {
     rows.push(
       <FactRow key="arity" label="parameter count">
         <span className="font-mono">{String(shape.arity)}</span>

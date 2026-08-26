@@ -1,0 +1,349 @@
+/**
+ * The composition root.
+ *
+ * Three regions and nothing else: a small header, the actual symbol tree, and
+ * the selected-symbol panel. Everything the reviewer needs to know about global
+ * state is carried by those three — the tree shows which rows are undecided,
+ * and `Sign`'s enabled state is the readiness signal. There is no fourth region
+ * to grow a counter in, and that is the point.
+ *
+ * This file owns the wiring and none of the behaviour:
+ *
+ * - the session store starts the event stream and refetches the **complete**
+ *   session on every `session` event and every reconnect, never a patch;
+ * - `useShortcuts` is mounted once, here, so the review keyboard is global and
+ *   its editing-context guard lives in exactly one place;
+ * - `SearchPalette` is controlled from here with `manageShortcuts={false}`, so
+ *   `/` has one listener rather than two;
+ * - type navigation and tree selection share the one selection store, so
+ *   `Escape` cannot pop a history that something else is still holding.
+ *
+ * Before a complete session exists there is no shell at all — one blocking
+ * screen, no tree, no approval control, no `Sign`.
+ */
+
+import { useCallback, useRef, useState } from "react";
+
+import type { ReviewItemView, TreeNode } from "@/api/types";
+import {
+  ApproveButton,
+  FeedbackComposer,
+  indexItems,
+  nextPendingItemAfter,
+  nextReviewItemAfter,
+  previousReviewItemBefore,
+  useShortcuts,
+} from "@/decisions";
+import type { FeedbackComposerHandle } from "@/decisions";
+import { Inspector, SplitLayout } from "@/inspector";
+import type { InspectorSubject, InspectorTab } from "@/inspector";
+import { LabelEditor, LabelList } from "@/labels";
+import { NotesTab } from "@/notes";
+import { SearchPalette, useTypeNavigation } from "@/search";
+import { useSelectedProjectedKey, useSelectionActions } from "@/state/selection";
+import type { FatalReason, SessionStore } from "@/state/session";
+import {
+  sessionStore,
+  useSessionIndex,
+  useSessionLifecycle,
+  useSessionPhase,
+} from "@/state/session";
+import { SymbolTree } from "@/tree";
+
+import { BlockingState, MissingTokenState } from "./shell/BlockingState";
+import { Header } from "./shell/Header";
+import { SignButton } from "./shell/SignButton";
+import { Toaster } from "./shell/Toaster";
+
+/** Props for {@link App}. Only tests pass anything. */
+export interface AppProps {
+  /** The session store. Defaults to the application's. */
+  store?: SessionStore;
+}
+
+/** The application. */
+export function App({ store = sessionStore }: AppProps = {}) {
+  // Loads the session and opens the event stream for as long as the app is
+  // mounted. A `session` event or a stream reconnect refetches everything.
+  useSessionLifecycle(store);
+  const phase = useSessionPhase(store);
+
+  switch (phase.kind) {
+    case "loading":
+      return <LoadingScreen />;
+    case "fatal":
+      return <FatalScreen reason={phase.reason} />;
+    case "blocked":
+      // The core's own blocking screen. Never a partial tree.
+      return <BlockingState blocking={phase.blocking} />;
+    case "unavailable":
+      // This client could not load the session at all. Unlike a core `blocked`
+      // state, retrying is meaningful — so the screen offers exactly that and
+      // nothing else. Still no tree, no approval control, no `Sign`.
+      return (
+        <BlockingState
+          blocking={{ code: phase.error.code, message: phase.error.message, remedy: null }}
+          onRetry={() => {
+            void store.refresh();
+          }}
+        />
+      );
+    case "ready":
+      return <ReviewShell store={store} />;
+  }
+}
+
+/**
+ * The three-region shell.
+ *
+ * Split out so that every hook below runs only once a complete session exists:
+ * the blocking screens mount none of it.
+ */
+function ReviewShell({ store }: { store: SessionStore }) {
+  const index = useSessionIndex(store);
+  const selection = useSelectionActions();
+  const selectedKey = useSelectedProjectedKey();
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [tab, setTab] = useState<InspectorTab>("review");
+  const feedbackRef = useRef<FeedbackComposerHandle>(null);
+
+  const nodeByKey = index?.nodeByKey ?? EMPTY_NODES_BY_KEY;
+  const navigation = useTypeNavigation({ nodeByKey });
+
+  const selectKey = useCallback(
+    (key: string) => {
+      selection.select({ kind: "projected", key });
+    },
+    [selection],
+  );
+
+  const navigate = useCallback(
+    (symbolKey: string) => {
+      void navigation.navigate(symbolKey);
+    },
+    [navigation],
+  );
+
+  /** Move selection to the next or previous review item, skipping context. */
+  const moveToItem = useCallback(
+    (direction: 1 | -1) => {
+      if (index === null) return;
+      const nodes = index.nodes;
+      const itemsById = index.itemById;
+      const from = selectedKey === null ? null : index.indexOfKey(selectedKey);
+      const origin = from ?? (direction === 1 ? -1 : nodes.length);
+      const cursor =
+        direction === 1
+          ? nextReviewItemAfter(nodes, itemsById, origin)
+          : previousReviewItemBefore(nodes, itemsById, origin);
+      if (cursor === null) return;
+      selectKey(cursor.node.key);
+    },
+    [index, selectedKey, selectKey],
+  );
+
+  /**
+   * Selection after a decision lands.
+   *
+   * Read from the store rather than from `index`, which is the render's older
+   * snapshot: the item just decided must not still look pending.
+   */
+  const advancePast = useCallback(
+    (item: ReviewItemView) => {
+      const current = store.getState();
+      if (current.phase.kind !== "ready") return;
+      const session = current.phase.session;
+      const at = session.nodes.findIndex((node: TreeNode) => node.item_id === item.id);
+      const next = nextPending(session.nodes, session.items, at);
+      if (next !== null) selectKey(next);
+    },
+    [store, selectKey],
+  );
+
+  const selectedItem = selectedKey === null ? null : (index?.itemByNodeKey.get(selectedKey) ?? null);
+
+  useShortcuts({
+    onApprove: () => {
+      // Exactly one item digest, never a subtree. The store sends the digest
+      // and the revision it holds, and a stale write is rejected, not applied.
+      if (selectedItem === null || !selectedItem.approvable) return;
+      if (selectedItem.decision === "approved") return;
+      void store.approveItem(selectedItem.id).then((outcome) => {
+        if (outcome.kind === "applied") advancePast(selectedItem);
+      });
+    },
+    onFeedback: () => {
+      setTab("review");
+      feedbackRef.current?.focus();
+    },
+    onNextItem: () => {
+      moveToItem(1);
+    },
+    onPreviousItem: () => {
+      moveToItem(-1);
+    },
+    onSearch: () => {
+      setSearchOpen(true);
+    },
+    onNotes: () => {
+      setTab("notes");
+    },
+    onEscape: () => {
+      if (searchOpen) {
+        setSearchOpen(false);
+        return;
+      }
+      // Returns false when the reviewer did not arrive here by following a
+      // type reference, in which case `Escape` means nothing here.
+      navigation.escape();
+    },
+  });
+
+  if (index === null) return null;
+
+  const external = navigation.externalSymbol;
+  const selectedNode = selectedKey === null ? null : (index.nodeByKey.get(selectedKey) ?? null);
+  const externalItem =
+    external?.item_id == null ? null : (index.itemById.get(external.item_id) ?? null);
+
+  const subject: InspectorSubject =
+    external !== null
+      ? { kind: "symbol", symbol: external, item: externalItem }
+      : selectedNode !== null
+        ? { kind: "node", node: selectedNode, item: selectedItem }
+        : { kind: "empty" };
+
+  const revision = index.session.revision;
+
+  return (
+    <div className="flex h-dvh flex-col bg-background text-foreground">
+      <Header
+        displayName={index.session.repository.display_name}
+        onOpenSearch={() => {
+          setSearchOpen(true);
+        }}
+      />
+
+      <SplitLayout
+        className="min-h-0 flex-1"
+        tree={
+          <SymbolTree
+            nodes={index.nodes}
+            items={index.session.items}
+            selectedKey={selectedKey}
+            onSelectKey={selectKey}
+            onNavigateToType={navigate}
+          />
+        }
+        inspector={
+          <Inspector
+            subject={subject}
+            tab={tab}
+            onTabChange={setTab}
+            onNavigateToSymbol={navigate}
+            {...(navigation.canGoBack
+              ? {
+                  onNavigateBack: () => {
+                    navigation.back();
+                  },
+                }
+              : {})}
+            slots={{
+              renderDecisions: (context) => (
+                <div className="space-y-3">
+                  <ApproveButton
+                    item={context.item}
+                    node={selectedNode}
+                    revision={revision}
+                    onAdvance={() => {
+                      advancePast(context.item);
+                    }}
+                  />
+                  <FeedbackComposer ref={feedbackRef} item={context.item} revision={revision} />
+                </div>
+              ),
+              renderNotes: (context) => (
+                <NotesTab symbolKey={context.symbolKey} symbolName={context.symbolName} />
+              ),
+              renderLabels: (context) => (
+                <span className="inline-flex items-baseline gap-2">
+                  <LabelList labels={context.labels} />
+                  <LabelEditor
+                    symbolKey={context.symbolKey}
+                    labels={context.labels}
+                    sessionRevision={revision}
+                    supported={context.editable}
+                  />
+                </span>
+              ),
+            }}
+          />
+        }
+      />
+
+      {/*
+        Signing sits after the review surface, not above it. The work is one
+        decision per symbol; signing is the single act that follows every one of
+        them, so it reads last. In the header it competed with the tree for the
+        reviewer's attention while being the one thing they cannot do yet.
+      */}
+      <footer className="flex shrink-0 items-center justify-end border-t border-border px-sg-gutter py-2">
+        <SignButton store={store} />
+      </footer>
+
+      <SearchPalette
+        nodes={index.nodes}
+        navigation={navigation}
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        // `/` and `Cmd/Ctrl+K` belong to the one shortcut layer above, which
+        // already carries the editing-context guard. Two listeners on `/` is a
+        // real bug, not a redundancy.
+        manageShortcuts={false}
+      />
+
+      <Toaster />
+    </div>
+  );
+}
+
+/** Nothing to say yet. Deliberately not a progress bar. */
+function LoadingScreen() {
+  return (
+    <main className="flex min-h-dvh items-center justify-center">
+      <p role="status" className="text-sm text-muted-foreground">
+        Loading the review session…
+      </p>
+    </main>
+  );
+}
+
+/**
+ * The three unrecoverable startup conditions.
+ *
+ * All three mean this page no longer belongs to a live review process. None is
+ * retried, and the missing-token case issues no request at all: the token
+ * exists only in the URL the CLI printed, so there is nothing to ask for and
+ * nothing to try again.
+ */
+function FatalScreen({ reason }: { reason: FatalReason }) {
+  if (reason.kind === "missing_token") return <MissingTokenState />;
+  return <BlockingState blocking={{ code: reason.kind, message: reason.message, remedy: null }} />;
+}
+
+/**
+ * The key of the next row awaiting a decision, strictly after `at`.
+ *
+ * Does not wrap: after the final decision the reviewer's next move is `Sign`,
+ * not another lap, and wrapping in a large tree reads as losing one's place.
+ */
+function nextPending(
+  nodes: readonly TreeNode[],
+  items: readonly ReviewItemView[],
+  at: number,
+): string | null {
+  return nextPendingItemAfter(nodes, indexItems(items), at)?.node.key ?? null;
+}
+
+const EMPTY_NODES_BY_KEY: ReadonlyMap<string, TreeNode> = new Map<string, TreeNode>();

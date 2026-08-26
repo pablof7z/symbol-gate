@@ -67,6 +67,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::path::{Component, Path, PathBuf};
 
 use protobuf::Message;
 use scip::types::symbol_information::Kind as ScipKind;
@@ -209,13 +210,111 @@ impl ParsedSymbol {
             && self.manager == other.manager
             && self.package_name == other.package_name
     }
+
+    /// Resolve rust-analyzer's `impl#` indirection into the type being implemented.
+    ///
+    /// rust-analyzer does not key a method under the type that owns it. It keys
+    /// it under the *impl block*, encoded as a `impl#` type descriptor followed
+    /// by one type-parameter descriptor naming the implemented type, and for a
+    /// trait impl a second one naming the trait:
+    ///
+    /// ```text
+    /// query/impl#[ReadRequest]new().            an inherent method
+    /// query/impl#[ReadRequest][Planner]plan().  the same type's trait method
+    /// ```
+    ///
+    /// Collapsing that pair into the type descriptor it already names is
+    /// recovery, not invention: the parent it produces
+    /// (`query/ReadRequest#`) is a symbol the same index defines, so a method
+    /// becomes a child of its actual type.
+    ///
+    /// The trait of a trait impl becomes the member's disambiguator, because a
+    /// type may declare an inherent `plan` and implement a trait's `plan`, and
+    /// those are two declarations that must not share one key.
+    ///
+    /// Returns `None` when the symbol names an impl block itself rather than a
+    /// declaration inside one. An impl block declares nothing reviewable, and
+    /// collapsing it would render the key of the type it implements.
+    ///
+    /// When the implemented type is not declared in this repository
+    /// (`impl MyTrait for String`), the collapsed parent names a type that has
+    /// no node in the surface. That is handled by the ordinary parent rule: the
+    /// method keeps its key and reports no `parent_key`.
+    pub fn with_impl_collapsed(&self) -> Option<ParsedSymbol> {
+        let Some(at) = self.descriptors.iter().position(is_impl_marker) else {
+            return Some(self.clone());
+        };
+        let implemented = self.descriptors.get(at + 1).filter(|d| {
+            d.suffix == DescriptorSuffix::TypeParameter
+        })?;
+
+        let mut collapsed = Descriptor {
+            name: implemented.name.clone(),
+            suffix: DescriptorSuffix::Type,
+            disambiguator: None,
+        };
+        // A second type parameter in the same position is the implemented trait.
+        let mut rest = at + 2;
+        let mut implemented_trait = None;
+        if let Some(next) = self.descriptors.get(rest) {
+            if next.suffix == DescriptorSuffix::TypeParameter {
+                implemented_trait = Some(next.name.clone());
+                rest += 1;
+            }
+        }
+        collapsed.disambiguator = None;
+
+        let mut descriptors: Vec<Descriptor> = self.descriptors[..at].to_vec();
+        descriptors.push(collapsed);
+
+        let mut tail = self.descriptors[rest..].to_vec();
+        if tail.is_empty() {
+            // The symbol was the impl block itself.
+            return None;
+        }
+        if let Some(name) = implemented_trait {
+            let member = &mut tail[0];
+            member.disambiguator = Some(match member.disambiguator.take() {
+                Some(existing) => format!("{name}/{existing}"),
+                None => name,
+            });
+        }
+        descriptors.extend(tail);
+
+        Some(ParsedSymbol { descriptors, ..self.clone() })
+    }
+}
+
+/// Whether a descriptor is rust-analyzer's `impl#` block marker.
+fn is_impl_marker(descriptor: &Descriptor) -> bool {
+    descriptor.suffix == DescriptorSuffix::Type && descriptor.name == "impl"
 }
 
 /// Convert a SCIP index file into canonical candidates.
+///
+/// Equivalent to [`convert_index_at`] with no source root, which leaves the
+/// index's own `metadata.project_root` as the only way to reach the source tree.
+/// Prefer [`convert_index_at`] wherever the trusted repository root is known.
 pub fn convert_index(
     index_bytes: &[u8],
     config: &ExtractorConfig,
     resolved_version: &str,
+) -> Result<ExtractorOutcome> {
+    convert_index_at(index_bytes, config, resolved_version, None)
+}
+
+/// Convert a SCIP index, reading declaration modifiers and manifests from `root`.
+///
+/// `root` is the repository the index was built from. It is used only to re-read
+/// what an indexer expressed in source but dropped from SCIP — see
+/// [`SourceAccess`] — and never reaches a canonical node. Passing `None` falls
+/// back to the index's `metadata.project_root`, and a hand-constructed index
+/// with neither converts without touching the filesystem at all.
+pub fn convert_index_at(
+    index_bytes: &[u8],
+    config: &ExtractorConfig,
+    resolved_version: &str,
+    root: Option<&Path>,
 ) -> Result<ExtractorOutcome> {
     let index = Index::parse_from_bytes(index_bytes).map_err(|e| {
         Error::new(
@@ -227,6 +326,7 @@ pub fn convert_index(
 
     let language = config.language.as_str();
     let mut diagnostics: Vec<String> = Vec::new();
+    let source = SourceAccess::new(root, &index.metadata.project_root);
 
     // Documents are visited in path order so that every "first wins" tie-break
     // below is a property of the index's content, not of its serialization.
@@ -241,6 +341,9 @@ pub fn convert_index(
     // file silently shadow `local 0` in another and drop its parameters.
     let mut local_definitions: BTreeMap<LocalId, DefinitionSite> = BTreeMap::new();
     let mut local_infos: BTreeMap<LocalId, &SymbolInformation> = BTreeMap::new();
+    // Every definition occurrence, kept per document so that type references can
+    // be attributed to the innermost declaration that spans them.
+    let mut spans: BTreeMap<String, Vec<DefinitionSpan>> = BTreeMap::new();
 
     for document in &documents {
         let path = normalize_relative_path(&document.relative_path);
@@ -261,6 +364,18 @@ pub fn convert_index(
             else {
                 continue;
             };
+            if let (Some(name), Some(body)) = (
+                Span::from_range(&occurrence.range),
+                Span::from_range(occurrence.enclosing_range.as_slice())
+                    .or_else(|| Span::from_range(&occurrence.range)),
+            ) {
+                spans.entry(path.clone()).or_default().push(DefinitionSpan {
+                    owner: Owner::of(&occurrence.symbol, &path),
+                    name,
+                    body,
+                    search: body,
+                });
+            }
             if is_local_symbol(&occurrence.symbol) {
                 local_definitions
                     .entry(LocalId::new(&path, &occurrence.symbol))
@@ -295,18 +410,31 @@ pub fn convert_index(
     for info in &index.external_symbols {
         external.entry(info.symbol.clone()).or_insert(info);
     }
+    for definitions in spans.values_mut() {
+        widen_nameless_spans(definitions);
+    }
 
-    let resolver = Resolver { infos: &infos, external: &external, defined: &definitions };
+    let resolver = Resolver {
+        infos: &infos,
+        external: &external,
+        defined: &definitions,
+        source: &source,
+    };
 
     // Pass 1: every non-local definition owned by this repository.
     let mut collector = Collector::new(config, language);
+    let mut packages: BTreeSet<String> = BTreeSet::new();
     for (symbol, site) in &definitions {
-        let parsed = parse_symbol(symbol)?;
-        if parsed.descriptors.is_empty() {
+        let raw = parse_symbol(symbol)?;
+        if raw.descriptors.is_empty() {
             // A bare package symbol declares nothing reviewable.
             continue;
         }
-        let kinds = resolver.kind_chain(&parsed);
+        let Some(parsed) = raw.with_impl_collapsed() else {
+            // The symbol named an impl block, not a declaration inside one.
+            continue;
+        };
+        let kinds = resolver.kind_chain(&parsed, site);
         let Some(key) = parsed.canonical_key(language, &kinds) else {
             return Err(Error::new(
                 ErrorCode::ExtractionIncomplete,
@@ -322,6 +450,9 @@ pub fn convert_index(
                  recorded as `other` and left to the policy kind filter"
             ));
         }
+        if !parsed.package_name.is_empty() && parsed.package_name != "." {
+            packages.insert(parsed.package_name.clone());
+        }
         let info = infos.get(symbol.as_str()).copied();
         let mut node = build_node(
             language,
@@ -336,7 +467,8 @@ pub fn convert_index(
         );
         if let Some(space) = ordinal_space_of_kind(kind) {
             node.position_within_parent =
-                descriptor_parameter_position(&parsed, &kinds, &infos, space);
+                descriptor_parameter_position(&parsed, &kinds, &infos, space)
+                    .or_else(|| sibling_ordinal(&raw, &definitions, space));
         }
         collector.push(symbol.clone(), node, site)?;
     }
@@ -391,7 +523,7 @@ pub fn convert_index(
                     let parsed = parse_symbol(&id.symbol)?;
                     let mut node = build_node(
                         language,
-                        key,
+                        key.clone(),
                         name,
                         kind,
                         None,
@@ -401,26 +533,67 @@ pub fn convert_index(
                         site,
                     );
                     node.position_within_parent = Some(position as u32);
-                    collector.push(id.qualified(), node, site)?;
+                    collector.push_local(id.clone(), node, site)?;
                 }
             }
         }
 
-        for (id, _) in &locals {
-            if used.contains(id) {
-                continue;
-            }
-            let info = local_infos.get(*id).copied().expect("local was collected from infos");
-            if !matches!(resolver.local_kind(info), SymbolKind::Local) {
+        // An unmatched local is normally a body binding — a `let`, or a closure
+        // parameter that rust-analyzer encloses in the containing function — and
+        // saying so for each one would make this list depend on implementation
+        // bodies. It is only worth reporting when the owner's parameter list
+        // could not be read at all, because that is the one case where a real
+        // declared parameter may have been lost.
+        if slots.names(OrdinalSpace::Value).is_empty() && owner_signature.trim().is_empty() {
+            let lost = locals
+                .iter()
+                .filter(|(id, _)| !used.contains(id))
+                .filter(|(id, _)| {
+                    local_infos
+                        .get(*id)
+                        .copied()
+                        .and_then(ordinal_space_of)
+                        .is_some()
+                })
+                .count();
+            if lost > 0 {
                 diagnostics.push(format!(
-                    "`{}` (`{}`) enclosed by `{owner}` matches no declared parameter and is \
-                     treated as a body-local binding",
-                    id.qualified(),
-                    info.display_name
+                    "`{owner}` reports {lost} parameter symbol(s) but no readable parameter \
+                     list, so none of them could be given a declared position"
                 ));
             }
         }
     }
+
+    // Pass 3: one synthesized node per package this repository declares.
+    //
+    // A package is a reviewable declaration in its own right — it is the first
+    // entry in the spec's reviewable-scope list, and a label binds to a node,
+    // not to a key fragment — but no indexer emits a `SymbolInformation` for it.
+    let manifests = source.package_summaries(&processed);
+    for name in &packages {
+        let key = SymbolKey::root(language).child(SymbolKind::Package, name, None);
+        let node = CanonicalNode {
+            language: language.to_string(),
+            key,
+            parent_key: None,
+            name: name.clone(),
+            kind: SymbolKind::Package,
+            disambiguator: None,
+            position_within_parent: None,
+            visibility: Visibility::Unspecified,
+            summary: manifests.get(name).filter(|d| !d.trim().is_empty()).cloned(),
+            shape: Shape { form: ShapeForm::Container, ..Shape::default() },
+            resolved_type_references: Vec::new(),
+            labels: Vec::new(),
+            origin: Origin::SourceAuthored,
+        }
+        .normalized();
+        collector.push_package(node)?;
+    }
+
+    // Pass 4: type references, attributed from the index's own occurrences.
+    attach_type_references(&documents, &spans, &resolver, &mut collector, language);
 
     let mut candidates = collector.finish()?;
     sort_candidates(&mut candidates);
@@ -438,6 +611,71 @@ pub fn convert_index(
         supports_generated_origin: false,
         diagnostics,
     })
+}
+
+/// A constructor's summary, unless the indexer handed it its class's prose.
+///
+/// scip-typescript attaches the enclosing class's documentation to a
+/// constructor — including when the source wrote a different doc comment on the
+/// constructor itself. Carrying it would make a summary the source never wrote
+/// for this declaration look present, which is exactly what the review gate must
+/// not do: a missing summary has to stay visible as missing.
+fn own_constructor_summary(
+    summary: Option<String>,
+    parsed: &ParsedSymbol,
+    resolver: &Resolver<'_>,
+) -> Option<String> {
+    let summary = summary?;
+    let owner_index = parsed.descriptors.len().checked_sub(1)?;
+    let owner_symbol = render_symbol(parsed, owner_index)?;
+    let owner = resolver.info(&owner_symbol)?;
+    let inherited = summary_from_documentation(&owner.documentation);
+    (inherited.as_deref() != Some(summary.as_str())).then_some(summary)
+}
+
+/// The ordinal of a declaration parameter among its same-kind siblings.
+///
+/// A fallback for an indexer that reports a type parameter as its own symbol but
+/// omits the generic list from the owner's declaration text: scip-typescript
+/// renders `class Cursor<T>` as `class Cursor`, leaving nothing to match `[T]`
+/// against. Declaration order is then the order the sibling descriptors are
+/// defined in, which is source order.
+fn sibling_ordinal(
+    raw: &ParsedSymbol,
+    definitions: &BTreeMap<String, DefinitionSite>,
+    space: OrdinalSpace,
+) -> Option<u32> {
+    let owner_index = raw.descriptors.len().checked_sub(1)?;
+    let owner = render_symbol(raw, owner_index)?;
+    let self_symbol = render_symbol(raw, raw.descriptors.len())?;
+
+    let mut siblings: Vec<(&DefinitionSite, &String)> = definitions
+        .iter()
+        .filter(|(symbol, _)| {
+            symbol.starts_with(&owner)
+                && parse_symbol(symbol).ok().is_some_and(|other| {
+                    other.descriptors.len() == raw.descriptors.len()
+                        && other
+                            .descriptors
+                            .last()
+                            .is_some_and(|d| descriptor_space(d) == Some(space))
+                })
+        })
+        .map(|(symbol, site)| (site, symbol))
+        .collect();
+    siblings.sort();
+    siblings
+        .iter()
+        .position(|(_, symbol)| *symbol == &self_symbol)
+        .map(|position| position as u32)
+}
+
+fn descriptor_space(descriptor: &Descriptor) -> Option<OrdinalSpace> {
+    match descriptor.suffix {
+        DescriptorSuffix::TypeParameter => Some(OrdinalSpace::Generic),
+        DescriptorSuffix::Parameter => Some(OrdinalSpace::Value),
+        _ => None,
+    }
 }
 
 /// The repository-relative documents a SCIP index reports processing.
@@ -717,6 +955,343 @@ fn take_name(symbol: &str, chars: &[char], at: &mut usize) -> Result<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Source access
+// ---------------------------------------------------------------------------
+
+/// Read-only access to the source tree the index was built from.
+///
+/// Three things the spec requires are expressed in source but dropped by
+/// `scip-typescript` before it reaches SCIP: a member's `private` / `public`
+/// modifier, the difference between `const` and `let` at module scope, and a
+/// file's leading TSDoc block. `SymbolInformation.documentation` renders each of
+/// those as TypeScript *hover* text (`(property) lastPlan: RelaySet`), which is
+/// the resolved type and nothing else. `Document.text` would carry the source,
+/// but neither first-party indexer populates it — measured at 0 bytes across all
+/// 14 fixture documents for both.
+///
+/// So the declaration line is re-read from the file the index names. Only the
+/// text *preceding* a declaration's own name is consulted, never a body, and
+/// only a manifest's `description` is read from a manifest. No path ever reaches
+/// a canonical node; a path is inspection metadata at most.
+///
+/// The root is supplied by the caller ([`convert_index_at`]) and otherwise falls
+/// back to the index's own `metadata.project_root`. With neither — a
+/// hand-constructed index in a test — every method here reports nothing and
+/// conversion stays hermetic.
+#[derive(Debug, Default)]
+struct SourceAccess {
+    root: Option<PathBuf>,
+    files: std::cell::RefCell<BTreeMap<String, Option<Vec<String>>>>,
+}
+
+impl SourceAccess {
+    fn new(explicit: Option<&Path>, project_root: &str) -> Self {
+        let root = explicit
+            .map(Path::to_path_buf)
+            .or_else(|| project_root_path(project_root))
+            .filter(|root| root.is_dir());
+        Self { root, files: std::cell::RefCell::new(BTreeMap::new()) }
+    }
+
+    /// Resolve a document-relative path inside the root, rejecting escapes.
+    fn resolve(&self, relative: &str) -> Option<PathBuf> {
+        let root = self.root.as_ref()?;
+        let candidate = Path::new(relative);
+        // A `..` or a rooted component would read outside the indexed tree.
+        if candidate.components().any(|c| !matches!(c, Component::Normal(_))) {
+            return None;
+        }
+        Some(root.join(candidate))
+    }
+
+    /// The lines of one indexed document, read at most once.
+    fn lines(&self, relative: &str) -> Option<Vec<String>> {
+        if let Some(cached) = self.files.borrow().get(relative) {
+            return cached.clone();
+        }
+        let loaded = self
+            .resolve(relative)
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|text| {
+                crate::canonical::normalize_text(&text)
+                    .split('\n')
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            });
+        self.files.borrow_mut().insert(relative.to_string(), loaded.clone());
+        loaded
+    }
+
+    /// The text on a declaration's own line, before the declared name starts.
+    ///
+    /// This is where a language writes its modifiers: `private`, `readonly`,
+    /// `export const`, `pub(crate)`. Never includes anything after the name, so
+    /// no body and no initializer can reach it.
+    fn declaration_prefix(&self, site: &DefinitionSite) -> Option<String> {
+        let lines = self.lines(&site.path)?;
+        let line = lines.get(site.line as usize)?;
+        let cut = line
+            .char_indices()
+            .nth(site.column as usize)
+            .map(|(at, _)| at)
+            .unwrap_or(line.len());
+        Some(line[..cut].to_string())
+    }
+
+    /// The first prose paragraph of a file's leading documentation comment.
+    ///
+    /// Recognizes the two forms a module-level doc takes in the languages the
+    /// presets cover: a `/** … */` block at the head of the file (TSDoc/JSDoc)
+    /// and a run of `//!` inner-doc lines (Rust). Anything else — a licence
+    /// header in `//` comments, code — yields nothing rather than a guess.
+    fn file_summary(&self, relative: &str) -> Option<String> {
+        let lines = self.lines(relative)?;
+        let mut prose: Vec<String> = Vec::new();
+        let mut iter = lines.iter().skip_while(|line| line.trim().is_empty());
+
+        let first = iter.next()?;
+        let first = first.trim();
+        if let Some(rest) = first.strip_prefix("/**") {
+            if first.starts_with("/***") {
+                return None;
+            }
+            let mut body = vec![rest.to_string()];
+            if !rest.contains("*/") {
+                for line in iter {
+                    body.push(line.to_string());
+                    if line.contains("*/") {
+                        break;
+                    }
+                }
+            }
+            for line in body {
+                let line = line.split("*/").next().unwrap_or("").trim();
+                let line = line.strip_prefix('*').unwrap_or(line).trim();
+                if line.is_empty() && !prose.is_empty() {
+                    break;
+                }
+                if !line.is_empty() {
+                    prose.push(line.to_string());
+                }
+            }
+        } else if let Some(rest) = first.strip_prefix("//!") {
+            prose.push(rest.trim().to_string());
+            for line in iter {
+                match line.trim().strip_prefix("//!") {
+                    Some(rest) if !rest.trim().is_empty() => prose.push(rest.trim().to_string()),
+                    _ => break,
+                }
+            }
+        } else {
+            return None;
+        }
+
+        let summary = crate::canonical::normalize_one_line(&prose.join(" "));
+        (!summary.is_empty()).then_some(summary)
+    }
+
+    /// The documentation comment written directly above a declaration.
+    ///
+    /// Recovers a summary the source wrote but the indexer did not forward —
+    /// scip-typescript replaces a constructor's own doc comment with its
+    /// class's, and attaches nothing at all to a module. Only true doc-comment
+    /// markers count (`///`, `//!`, `/** … */`); a plain `//` remark and a
+    /// licence header are not documentation and are never promoted to a summary.
+    fn doc_comment_above(&self, site: &DefinitionSite) -> Option<String> {
+        let lines = self.lines(&site.path)?;
+        let mut at = site.line as usize;
+        let mut collected: Vec<String> = Vec::new();
+
+        // A block comment closing on the line above opens the search.
+        let mut index = at.checked_sub(1)?;
+        let previous = lines.get(index)?.trim();
+        if previous.ends_with("*/") {
+            let mut block: Vec<String> = Vec::new();
+            loop {
+                let line = lines.get(index)?.trim().to_string();
+                let opens = line.starts_with("/**");
+                block.push(line);
+                if opens {
+                    break;
+                }
+                index = index.checked_sub(1)?;
+            }
+            block.reverse();
+            if !block.first().is_some_and(|line| line.starts_with("/**")) {
+                return None;
+            }
+            for line in block {
+                let line = line.trim_start_matches("/**").trim();
+                let line = line.split("*/").next().unwrap_or("").trim();
+                let line = line.strip_prefix('*').unwrap_or(line).trim();
+                if line.is_empty() && !collected.is_empty() {
+                    break;
+                }
+                if !line.is_empty() {
+                    collected.push(line.to_string());
+                }
+            }
+        } else {
+            // Otherwise a run of line doc comments immediately above.
+            let mut run: Vec<String> = Vec::new();
+            while at > 0 {
+                let line = lines.get(at - 1)?.trim();
+                let body = line
+                    .strip_prefix("///")
+                    .or_else(|| line.strip_prefix("//!"))
+                    .map(str::trim);
+                match body {
+                    Some(body) => {
+                        run.push(body.to_string());
+                        at -= 1;
+                    }
+                    None => break,
+                }
+            }
+            run.reverse();
+            for line in run {
+                if line.is_empty() && !collected.is_empty() {
+                    break;
+                }
+                if !line.is_empty() {
+                    collected.push(line);
+                }
+            }
+        }
+
+        let summary = crate::canonical::normalize_one_line(&collected.join(" "));
+        (!summary.is_empty()).then_some(summary)
+    }
+
+    /// Package name to manifest description, for every package the index defines.
+    ///
+    /// Walks up from each indexed document to the root looking for the manifest
+    /// that owns it. Only `name` and `description` are read.
+    fn package_summaries(&self, documents: &BTreeSet<String>) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        let Some(root) = self.root.as_ref() else {
+            return out;
+        };
+        let mut visited: BTreeSet<PathBuf> = BTreeSet::new();
+        for document in documents {
+            let Some(path) = self.resolve(document) else {
+                continue;
+            };
+            let mut dir = path.parent().map(Path::to_path_buf);
+            while let Some(current) = dir {
+                if !current.starts_with(root) || !visited.insert(current.clone()) {
+                    break;
+                }
+                if let Some((name, description)) = read_manifest(&current) {
+                    out.entry(name).or_insert(description);
+                    break;
+                }
+                if current == *root {
+                    break;
+                }
+                dir = current.parent().map(Path::to_path_buf);
+            }
+        }
+        out
+    }
+}
+
+/// Decode a `file://` project root into a filesystem path.
+fn project_root_path(raw: &str) -> Option<PathBuf> {
+    let rest = raw.strip_prefix("file://")?;
+    // `file:///path` — an empty authority, then an absolute path.
+    let rest = rest.strip_prefix('/').map(|r| format!("/{r}")).unwrap_or_else(|| rest.to_string());
+    Some(PathBuf::from(percent_decode(&rest)))
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(byte) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The declared name and description of the package a directory manifests.
+fn read_manifest(dir: &Path) -> Option<(String, String)> {
+    if let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) {
+        if let Ok(value) = toml::from_str::<toml::Value>(&text) {
+            let package = value.get("package")?;
+            let name = package.get("name")?.as_str()?.to_string();
+            let description = package
+                .get("description")
+                .and_then(|d| d.as_str())
+                .unwrap_or_default()
+                .to_string();
+            return Some((name, description));
+        }
+    }
+    if let Ok(text) = std::fs::read_to_string(dir.join("package.json")) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+            let name = value.get("name")?.as_str()?.to_string();
+            let description = value
+                .get("description")
+                .and_then(|d| d.as_str())
+                .unwrap_or_default()
+                .to_string();
+            return Some((name, description));
+        }
+    }
+    None
+}
+
+/// Visibility a declaration's own line states, where the language states it.
+///
+/// Applied only when the indexer's declaration text said nothing. The defaults
+/// are language rules, not guesses: a TypeScript class member with no modifier
+/// is public, and a module-scope declaration is reachable only through `export`.
+fn visibility_from_prefix(prefix: &str, inside_type: bool) -> Visibility {
+    let tokens: Vec<&str> = prefix.split_whitespace().collect();
+    for token in &tokens {
+        match *token {
+            "private" | "#private" => return Visibility::Private,
+            "protected" => return Visibility::Protected,
+            "public" | "export" => return Visibility::Public,
+            _ => {}
+        }
+    }
+    if inside_type {
+        Visibility::Public
+    } else if tokens.is_empty() {
+        Visibility::Unspecified
+    } else {
+        Visibility::Module
+    }
+}
+
+/// The binding keyword a declaration's own line uses, when it uses one.
+fn binding_keyword(prefix: &str) -> Option<&'static str> {
+    let mut found = None;
+    for token in prefix.split_whitespace() {
+        found = match token {
+            "const" => Some("const"),
+            "let" => Some("let"),
+            "var" => Some("var"),
+            "static" => Some("static"),
+            "readonly" => found,
+            _ => found,
+        };
+    }
+    found
+}
+
+// ---------------------------------------------------------------------------
 // Kind resolution
 // ---------------------------------------------------------------------------
 
@@ -736,6 +1311,8 @@ struct Resolver<'a> {
     external: &'a BTreeMap<String, &'a SymbolInformation>,
     /// Symbols this index reports a definition for.
     defined: &'a BTreeMap<String, DefinitionSite>,
+    /// The source tree, where a declaration's own line can still be read.
+    source: &'a SourceAccess,
 }
 
 impl<'a> Resolver<'a> {
@@ -747,16 +1324,32 @@ impl<'a> Resolver<'a> {
     ///
     /// Ancestors are resolved by re-rendering their own symbol string, so a
     /// parent node and its child always agree on the parent's key segment.
-    fn kind_chain(&self, parsed: &ParsedSymbol) -> Vec<SymbolKind> {
+    fn kind_chain(&self, parsed: &ParsedSymbol, site: &DefinitionSite) -> Vec<SymbolKind> {
+        self.chain(parsed, Some(site))
+    }
+
+    /// The kind chain of a symbol this index does not report a definition for.
+    fn kind_chain_unlocated(&self, parsed: &ParsedSymbol) -> Vec<SymbolKind> {
+        self.chain(parsed, None)
+    }
+
+    fn chain(&self, parsed: &ParsedSymbol, site: Option<&DefinitionSite>) -> Vec<SymbolKind> {
         let last = parsed.descriptors.len();
         let mut out = Vec::with_capacity(last);
         for end in 1..=last {
             let prefix = render_symbol(parsed, end);
             let descriptor = &parsed.descriptors[end - 1];
-            out.push(self.resolve(prefix.as_deref(), descriptor, end == last));
+            let innermost = end == last;
+            out.push(self.resolve(
+                prefix.as_deref(),
+                descriptor,
+                innermost,
+                if innermost { site } else { None },
+            ));
         }
         out
     }
+
 
     /// The kind of one descriptor position.
     ///
@@ -765,19 +1358,40 @@ impl<'a> Resolver<'a> {
     /// its `SymbolInformation` instead would make a child's key depend on
     /// whether the indexer happened to describe an enclosing `impl` block, and
     /// that varies between runs over near-identical source.
-    fn resolve(&self, symbol: Option<&str>, descriptor: &Descriptor, innermost: bool) -> SymbolKind {
+    fn resolve(
+        &self,
+        symbol: Option<&str>,
+        descriptor: &Descriptor,
+        innermost: bool,
+        site: Option<&DefinitionSite>,
+    ) -> SymbolKind {
         let info = symbol
             .filter(|s| innermost || self.defined.contains_key(*s))
             .and_then(|s| self.info(s));
+        let mut kind = None;
         if let Some(info) = info {
-            if let Some(kind) = kind_from_scip_kind(info.kind.enum_value_or_default()) {
-                return refine(kind, &descriptor.name);
-            }
-            if let Some(kind) = kind_from_declaration_text(&declaration_text(info), descriptor) {
-                return refine(kind, &descriptor.name);
+            kind = kind_from_scip_kind(info.kind.enum_value_or_default())
+                .or_else(|| kind_from_declaration_text(&declaration_text(info), descriptor));
+        }
+        // scip-typescript renders `export const X` as `var X`, losing the
+        // distinction the language draws. The declaration's own line still has
+        // it, so a binding keyword there settles a data member's kind.
+        if let Some(site) = site {
+            if matches!(kind, None | Some(SymbolKind::Static) | Some(SymbolKind::Constant)) {
+                if let Some(prefix) = self.source.declaration_prefix(site) {
+                    kind = match binding_keyword(&prefix) {
+                        Some("const") => Some(SymbolKind::Constant),
+                        Some("let") | Some("var") => Some(SymbolKind::Static),
+                        Some("static") => Some(SymbolKind::Static),
+                        _ => kind,
+                    };
+                }
             }
         }
-        kind_from_suffix(descriptor.suffix, &descriptor.name)
+        match kind {
+            Some(kind) => refine(kind, &descriptor.name),
+            None => kind_from_suffix(descriptor.suffix, &descriptor.name),
+        }
     }
 
     /// The kind of a `local` symbol, which has no descriptor of its own.
@@ -1070,6 +1684,54 @@ fn build_node(
 
     let position = positional_member_index(kind, &name);
 
+    // The indexer's own declaration text is authoritative where it keeps the
+    // modifier; only when it says nothing is the declaration's line re-read.
+    let mut visibility = signature.visibility(info.and_then(signature_language));
+    if visibility == Visibility::Unspecified && declares_visibility(kind) {
+        if let Some(prefix) = resolver.source.declaration_prefix(site) {
+            let inside_type = parsed
+                .descriptors
+                .len()
+                .checked_sub(2)
+                .and_then(|at| parsed.descriptors.get(at))
+                .is_some_and(|d| d.suffix == DescriptorSuffix::Type);
+            visibility = visibility_from_prefix(&prefix, inside_type);
+        }
+    }
+    // A trait implementation's member takes the trait's visibility, and the
+    // language gives it no syntax of its own; reading the bare `fn` as private
+    // would report a restriction the declaration does not make.
+    if disambiguator.is_some() && visibility == Visibility::Private {
+        visibility = Visibility::Unspecified;
+    }
+
+    let mut summary = summary_from_documentation(documentation);
+    if kind == SymbolKind::Constructor {
+        summary = own_constructor_summary(summary, parsed, resolver);
+    }
+    // A module's documentation is its file's leading doc comment, which
+    // scip-typescript does not attach. Modules are context-bearing, so a missing
+    // one would make every new module unapprovable on prose the source has.
+    if summary.is_none()
+        && matches!(kind, SymbolKind::Module | SymbolKind::Namespace)
+        && site.line == 0
+    {
+        summary = resolver.source.file_summary(&site.path);
+    }
+    // Any other declaration the indexer left undocumented may still have been
+    // documented in source. Reading it back keeps summaries source-owned; a
+    // declaration the source really did leave bare still reports none, so a
+    // missing summary stays visible as missing.
+    if summary.is_none() && !kind.is_parameter() {
+        summary = resolver.source.doc_comment_above(site);
+    }
+
+    // Relationship- and occurrence-derived references need the complete node
+    // set to resolve their targets, so they are attached in a later pass.
+    let references = info
+        .map(|info| signature_references(info, resolver, &signature, language))
+        .unwrap_or_default();
+
     CanonicalNode {
         language: language.to_string(),
         key,
@@ -1078,10 +1740,10 @@ fn build_node(
         kind,
         disambiguator,
         position_within_parent: position,
-        visibility: signature.visibility(info.and_then(signature_language)),
-        summary: summary_from_documentation(documentation),
+        visibility,
+        summary,
         shape: signature.shape(kind),
-        resolved_type_references: type_references(info, parsed, resolver, &signature, language),
+        resolved_type_references: references,
         labels: Vec::new(),
         origin: if site.generated {
             Origin::Generated { generator: None }
@@ -1103,6 +1765,23 @@ fn signature_language(info: &SymbolInformation) -> Option<&str> {
 ///
 /// Every other kind is left without a position so that reordering unordered
 /// members — struct fields, methods, enum variants — produces no review work.
+/// Whether a declaration of this kind can state a visibility of its own.
+///
+/// A parameter, a generic parameter, and an enum variant take the visibility of
+/// what declares them; scanning their line would only pick up their owner's
+/// modifiers and report a restriction the declaration never makes.
+fn declares_visibility(kind: SymbolKind) -> bool {
+    !matches!(
+        kind,
+        SymbolKind::Parameter
+            | SymbolKind::TypeParameter
+            | SymbolKind::LifetimeParameter
+            | SymbolKind::EnumVariant
+            | SymbolKind::Local
+            | SymbolKind::Other
+    )
+}
+
 fn positional_member_index(kind: SymbolKind, name: &str) -> Option<u32> {
     if matches!(kind, SymbolKind::Field | SymbolKind::Property | SymbolKind::EnumVariant) {
         return name.parse::<u32>().ok();
@@ -1167,7 +1846,7 @@ struct Collector<'a> {
     config: &'a ExtractorConfig,
     language: &'a str,
     by_key: BTreeMap<SymbolKey, (String, SymbolCandidate)>,
-    key_by_symbol: BTreeMap<String, SymbolKey>,
+    key_by_owner: BTreeMap<Owner, SymbolKey>,
     kind_by_symbol: BTreeMap<String, SymbolKind>,
 }
 
@@ -1177,46 +1856,92 @@ impl<'a> Collector<'a> {
             config,
             language,
             by_key: BTreeMap::new(),
-            key_by_symbol: BTreeMap::new(),
+            key_by_owner: BTreeMap::new(),
             kind_by_symbol: BTreeMap::new(),
         }
     }
 
     fn key_of(&self, symbol: &str) -> Option<SymbolKey> {
-        self.key_by_symbol.get(symbol).cloned()
+        self.key_of_owner(&Owner::Global(symbol.to_string()))
+    }
+
+    fn key_of_owner(&self, owner: &Owner) -> Option<SymbolKey> {
+        self.key_by_owner.get(owner).cloned()
     }
 
     fn kind_of(&self, symbol: &str) -> Option<SymbolKind> {
         self.kind_by_symbol.get(symbol).copied()
     }
 
+    /// The normalized shape of an already-collected declaration.
+    fn shape_of(&self, owner: &Owner) -> Option<&Shape> {
+        let key = self.key_by_owner.get(owner)?;
+        self.by_key.get(key).map(|(_, candidate)| &candidate.node.shape)
+    }
+
+    fn name_of_owner(&self, owner: &Owner) -> Option<String> {
+        let key = self.key_by_owner.get(owner)?;
+        self.by_key.get(key).map(|(_, candidate)| candidate.node.name.clone())
+    }
+
+    /// Attach one type reference to an already-collected declaration.
+    fn add_reference(&mut self, owner: &Owner, reference: TypeReference) {
+        let Some(key) = self.key_by_owner.get(owner).cloned() else {
+            return;
+        };
+        if let Some((_, candidate)) = self.by_key.get_mut(&key) {
+            candidate.node.resolved_type_references.push(reference);
+        }
+    }
+
     fn push(&mut self, symbol: String, node: CanonicalNode, site: &DefinitionSite) -> Result<()> {
+        let owner = Owner::Global(symbol.clone());
+        self.kind_by_symbol.insert(symbol, node.kind);
+        self.insert(owner, node, Some(site))
+    }
+
+    fn push_local(&mut self, id: LocalId, node: CanonicalNode, site: &DefinitionSite) -> Result<()> {
+        self.insert(Owner::Local(id), node, Some(site))
+    }
+
+    /// Add a synthesized package node, which no occurrence defines.
+    fn push_package(&mut self, node: CanonicalNode) -> Result<()> {
+        let owner = Owner::Global(format!("package {}", node.name));
+        self.insert(owner, node, None)
+    }
+
+    fn insert(
+        &mut self,
+        owner: Owner,
+        node: CanonicalNode,
+        site: Option<&DefinitionSite>,
+    ) -> Result<()> {
         let key = node.key.clone();
-        let candidate = SymbolCandidate { node, location: Some(site.location()) };
+        let label = owner.label();
+        let candidate = SymbolCandidate { node, location: site.map(DefinitionSite::location) };
         match self.by_key.get(&key) {
-            Some((existing_symbol, _)) if existing_symbol != &symbol => {
+            Some((existing, _)) if existing != &label => {
                 // Two declarations sharing a key would silently merge into one
                 // reviewable item, hiding whichever lost the tie.
                 return Err(Error::new(
                     ErrorCode::ExtractionIncomplete,
                     format!(
                         "extractor `{}` produced two distinct SCIP symbols for canonical key \
-                         `{key}`: `{existing_symbol}` and `{symbol}`",
+                         `{key}`: `{existing}` and `{label}`",
                         self.config.id
                     ),
                 )
                 .with_detail(ErrorDetail::Symbol(key.to_string()))
-                .with_detail(ErrorDetail::Symbol(existing_symbol.clone()))
-                .with_detail(ErrorDetail::Symbol(symbol)));
+                .with_detail(ErrorDetail::Symbol(existing.clone()))
+                .with_detail(ErrorDetail::Symbol(label)));
             }
             // The same symbol reported by two documents is a duplicate, not a
             // collision; the lower definition site already won upstream.
             Some(_) => return Ok(()),
             None => {}
         }
-        self.kind_by_symbol.insert(symbol.clone(), candidate.node.kind);
-        self.key_by_symbol.insert(symbol.clone(), key.clone());
-        self.by_key.insert(key, (symbol, candidate));
+        self.key_by_owner.insert(owner, key.clone());
+        self.by_key.insert(key, (label, candidate));
         Ok(())
     }
 
@@ -1233,9 +1958,22 @@ impl<'a> Collector<'a> {
                     .key
                     .parent()
                     .filter(|parent| present.contains(parent));
+                // References accumulated across passes are sorted and
+                // deduplicated exactly once, here.
+                candidate.node = candidate.node.normalized();
                 candidate
             })
             .collect())
+    }
+}
+
+impl Owner {
+    /// A display form unique across the index, for diagnostics and collisions.
+    fn label(&self) -> String {
+        match self {
+            Owner::Global(symbol) => symbol.clone(),
+            Owner::Local(id) => id.qualified(),
+        }
     }
 }
 
@@ -1243,80 +1981,406 @@ impl<'a> Collector<'a> {
 // Type references
 // ---------------------------------------------------------------------------
 
-fn type_references(
-    info: Option<&SymbolInformation>,
-    parsed: &ParsedSymbol,
-    resolver: &Resolver<'_>,
-    signature: &Signature,
-    language: &str,
-) -> Vec<TypeReference> {
-    let Some(info) = info else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
+/// A zero-based source position, ordered the way a reader scans a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Position {
+    line: u32,
+    column: u32,
+}
 
-    if let Some(doc) = info.signature_documentation.as_ref() {
-        let lines: Vec<&str> = doc.text.split('\n').collect();
-        for occurrence in &doc.occurrences {
-            if occurrence.symbol_roles & (SymbolRole::Definition as i32) != 0 {
+/// A source range, used only to attribute occurrences; never canonical content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Span {
+    start: Position,
+    end: Position,
+}
+
+impl Span {
+    /// Decode SCIP's packed range, which omits the end line when it equals the start.
+    fn from_range(range: &[i32]) -> Option<Span> {
+        let (start_line, start_char, end_line, end_char) = match range.len() {
+            3 => (range[0], range[1], range[0], range[2]),
+            n if n >= 4 => (range[0], range[1], range[2], range[3]),
+            _ => return None,
+        };
+        if start_line < 0 || start_char < 0 || end_line < 0 || end_char < 0 {
+            return None;
+        }
+        Some(Span {
+            start: Position { line: start_line as u32, column: start_char as u32 },
+            end: Position { line: end_line as u32, column: end_char as u32 },
+        })
+    }
+
+    fn contains(&self, at: Position) -> bool {
+        at >= self.start && at < self.end
+    }
+
+    /// A comparable extent, so the innermost of two nested spans can be chosen.
+    fn extent(&self) -> (u32, u32) {
+        (self.end.line.saturating_sub(self.start.line), self.end.column)
+    }
+}
+
+/// Which declaration a definition occurrence belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Owner {
+    Global(String),
+    Local(LocalId),
+}
+
+/// One declaration's footprint in a document.
+#[derive(Debug, Clone)]
+struct DefinitionSpan {
+    owner: Owner,
+    /// The declared name's own range.
+    name: Span,
+    /// The declaration's full extent, or the name again when the indexer omits it.
+    body: Span,
+    /// The region searched for this declaration's type occurrences.
+    ///
+    /// Usually [`Self::body`]. A declaration the indexer gives no extent — every
+    /// rust-analyzer parameter, every scip-typescript class member — would
+    /// otherwise span only its own name, and the type written right after that
+    /// name would fall outside it. Such a declaration searches its enclosing
+    /// declaration's extent instead, and the shape filter keeps it from claiming
+    /// anything the declaration does not itself name.
+    search: Span,
+}
+
+/// Give every declaration that has no extent of its own its parent's.
+fn widen_nameless_spans(definitions: &mut [DefinitionSpan]) {
+    let extents: Vec<(Span, Span)> =
+        definitions.iter().map(|d| (d.name, d.body)).collect();
+    for (index, definition) in definitions.iter_mut().enumerate() {
+        if definition.body != definition.name {
+            continue;
+        }
+        let mut best: Option<Span> = None;
+        for (other, (name, body)) in extents.iter().enumerate() {
+            if other == index || body == name || !body.contains(definition.name.start) {
                 continue;
             }
-            let Some(span) = occurrence_span(&lines, &occurrence.range) else {
-                continue;
-            };
-            let text: String = doc.text[span.clone()].to_string();
-            if text.trim().is_empty() {
-                continue;
+            if best.is_none_or_smaller(body) {
+                best = Some(*body);
             }
-            out.push(TypeReference {
-                role: signature.role_at(span.start),
-                text,
-                target: reference_target(&occurrence.symbol, parsed, resolver, language),
-            });
+        }
+        if let Some(enclosing) = best {
+            definition.search = enclosing;
+        }
+    }
+}
+
+/// Whether a candidate enclosing span is tighter than the one already chosen.
+trait TighterThan {
+    fn is_none_or_smaller(&self, candidate: &Span) -> bool;
+}
+
+impl TighterThan for Option<Span> {
+    fn is_none_or_smaller(&self, candidate: &Span) -> bool {
+        match self {
+            None => true,
+            Some(current) => candidate.extent() < current.extent(),
+        }
+    }
+}
+
+/// Attribute every resolvable occurrence in the index to the declaration it types.
+///
+/// # Why the index's occurrences and not `signature_documentation`
+///
+/// The SCIP field built for this — `Signature.occurrences` — is empty in both
+/// first-party presets: rust-analyzer emits a signature with zero occurrences,
+/// and scip-typescript emits no `Signature` message at all. Taking type
+/// references only from there yields none for Rust, which leaves the spec's
+/// "a parameter type refers to a known symbol" and the whole navigable-surface
+/// requirement unmet for the language V1 exists to prove.
+///
+/// Every `Document` does carry fully resolved `occurrences`, and a definition
+/// occurrence carries an `enclosing_range` giving that declaration's extent.
+/// Those are the same resolutions the indexer would have put in a signature.
+///
+/// # Why an occurrence inside a declaration is not automatically its reference
+///
+/// A declaration's extent includes its body, and the body's occurrences are not
+/// part of what it declares — `Math.min` and `this.limit` inside a method are
+/// implementation, and folding them in would make a method's canonical content
+/// change whenever its body changed. So the filter is the declaration's own
+/// normalized [`Shape`]: an occurrence counts only when the declaration's
+/// declared type, return type, payload, or bounds names it. A body reference
+/// either restates a type the shape already names — and deduplicates away — or
+/// is dropped.
+///
+/// # Attribution
+///
+/// Among the declarations whose extent spans an occurrence and whose shape names
+/// it, the winner is the one declared *nearest before* it. That resolves the two
+/// cases that matter: a field's type belongs to the field rather than to the
+/// struct that contains it, and in `f(a: Foo, b: Foo)` each `Foo` belongs to the
+/// parameter it follows.
+///
+/// # Limits
+///
+/// The role comes from which part of the shape named the occurrence, so it is
+/// exact for a declared type, a return type, and a variant payload. A bound
+/// reports [`TypeRefRole::Bound`]; `extends` and `implements` are not
+/// distinguished from a bound when they arrive through the signature text,
+/// because the shape merges them — a relationship the indexer marks
+/// `is_implementation` does report [`TypeRefRole::Implements`].
+///
+/// The reference text is the target declaration's own name rather than the
+/// source spelling of the occurrence, because neither preset populates
+/// `Document.text` and the source token is therefore not available at this
+/// point.
+fn attach_type_references(
+    documents: &[&scip::types::Document],
+    spans: &BTreeMap<String, Vec<DefinitionSpan>>,
+    resolver: &Resolver<'_>,
+    collector: &mut Collector<'_>,
+    language: &str,
+) {
+    // Contract relationships first: they name a target directly, so an
+    // occurrence that would restate one is skipped rather than duplicated under
+    // a vaguer role.
+    let mut stated: BTreeSet<(Owner, SymbolKey)> = BTreeSet::new();
+    for (symbol, info) in resolver.infos {
+        let owner = Owner::Global(symbol.clone());
+        if collector.key_of_owner(&owner).is_none() {
+            continue;
+        }
+        for reference in relationship_references(info, resolver, collector, language) {
+            if let TypeRefTarget::Resolved { symbol_key } = &reference.target {
+                stated.insert((owner.clone(), symbol_key.clone()));
+            }
+            collector.add_reference(&owner, reference);
         }
     }
 
-    // The only contract signal scip-typescript emits: the hover text it uses as
-    // a declaration drops `extends` and `implements` clauses entirely.
+    for document in documents {
+        let path = normalize_relative_path(&document.relative_path);
+        let Some(definitions) = spans.get(&path) else {
+            continue;
+        };
+        for occurrence in &document.occurrences {
+            if occurrence.symbol_roles & (SymbolRole::Definition as i32) != 0 {
+                continue;
+            }
+            let Some(at) = Span::from_range(&occurrence.range).map(|s| s.start) else {
+                continue;
+            };
+            let referenced = Owner::of(&occurrence.symbol, &path);
+            let Some(name) = referenced_name(&occurrence.symbol, &path, collector) else {
+                continue;
+            };
+
+            // The nearest preceding declaration whose own shape names this type.
+            let mut best: Option<(&DefinitionSpan, TypeRefRole)> = None;
+            for definition in definitions {
+                if definition.owner == referenced || !definition.search.contains(at) {
+                    continue;
+                }
+                if definition.name.start > at {
+                    continue;
+                }
+                let Some(shape) = collector.shape_of(&definition.owner) else {
+                    continue;
+                };
+                let Some(role) = shape_role_for(shape, &name) else {
+                    continue;
+                };
+                // Nearest preceding declaration wins; a tie goes to the tighter
+                // search region, so a member beats the type that contains it.
+                let better = match &best {
+                    None => true,
+                    Some((current, _)) => (definition.name.start, current.search.extent())
+                        > (current.name.start, definition.search.extent()),
+                };
+                if better {
+                    best = Some((definition, role));
+                }
+            }
+
+            let Some((definition, role)) = best else {
+                continue;
+            };
+            let target = collector
+                .key_of_owner(&referenced)
+                .map(|symbol_key| TypeRefTarget::Resolved { symbol_key })
+                .unwrap_or_else(|| reference_target(&occurrence.symbol, resolver, language));
+            if let TypeRefTarget::Resolved { symbol_key } = &target {
+                if stated.contains(&(definition.owner.clone(), symbol_key.clone())) {
+                    continue;
+                }
+            }
+            collector.add_reference(
+                &definition.owner,
+                TypeReference { role, text: name, target },
+            );
+        }
+    }
+}
+
+impl Owner {
+    fn of(symbol: &str, path: &str) -> Owner {
+        if is_local_symbol(symbol) {
+            Owner::Local(LocalId::new(path, symbol))
+        } else {
+            Owner::Global(symbol.to_string())
+        }
+    }
+}
+
+/// The declared name of the symbol an occurrence refers to.
+fn referenced_name(symbol: &str, path: &str, collector: &Collector<'_>) -> Option<String> {
+    if is_local_symbol(symbol) {
+        // A local has no descriptor of its own; its name is the one the adapter
+        // recorded when it admitted the local as a declaration parameter. A
+        // local it did not admit is a body binding and types nothing.
+        return collector.name_of_owner(&Owner::Local(LocalId::new(path, symbol)));
+    }
+    let parsed = parse_symbol(symbol).ok()?;
+    let name = parsed.descriptors.last()?.name.clone();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Which part of a declaration named this type, if any.
+///
+/// Checked in declaration order so that a name appearing in two parts reports
+/// the more specific one.
+fn shape_role_for(shape: &Shape, name: &str) -> Option<TypeRefRole> {
+    if shape.declared_type.as_deref().is_some_and(|t| mentions_identifier(t, name)) {
+        return Some(TypeRefRole::DeclaredType);
+    }
+    if shape.return_type.as_deref().is_some_and(|t| mentions_identifier(t, name)) {
+        return Some(TypeRefRole::ReturnType);
+    }
+    if shape.payload.as_deref().is_some_and(|t| mentions_identifier(t, name)) {
+        return Some(TypeRefRole::Payload);
+    }
+    if shape.bounds.iter().any(|b| mentions_identifier(b, name)) {
+        return Some(TypeRefRole::Bound);
+    }
+    None
+}
+
+/// Whether `text` contains `name` as a whole identifier rather than a substring.
+///
+/// `Vec<RelayUrl>` names `Vec` and `RelayUrl`; it does not name `Rel`.
+fn mentions_identifier(text: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let is_part = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut from = 0usize;
+    while let Some(found) = text[from..].find(name) {
+        let at = from + found;
+        let before_ok = text[..at].chars().next_back().map_or(true, |c| !is_part(c));
+        let after_ok =
+            text[at + name.len()..].chars().next().map_or(true, |c| !is_part(c));
+        if before_ok && after_ok {
+            return true;
+        }
+        from = at + name.len().max(1);
+        if from >= text.len() {
+            break;
+        }
+    }
+    false
+}
+
+/// Contract relationships the indexer states directly.
+///
+/// scip-typescript drops the `extends` and `implements` clauses from the hover
+/// text it uses as a declaration, so a relationship marked `is_implementation`
+/// is the only evidence that a class changed what it implements.
+fn relationship_references(
+    info: &SymbolInformation,
+    resolver: &Resolver<'_>,
+    collector: &Collector<'_>,
+    language: &str,
+) -> Vec<TypeReference> {
+    let mut out = Vec::new();
     for relationship in &info.relationships {
         if !relationship.is_implementation {
             continue;
         }
-        let text = display_text_for(&relationship.symbol);
+        let owner = Owner::Global(relationship.symbol.clone());
+        let target = collector
+            .key_of_owner(&owner)
+            .map(|symbol_key| TypeRefTarget::Resolved { symbol_key })
+            .unwrap_or_else(|| reference_target(&relationship.symbol, resolver, language));
         out.push(TypeReference {
             role: TypeRefRole::Implements,
-            text,
-            target: reference_target(&relationship.symbol, parsed, resolver, language),
+            text: display_text_for(&relationship.symbol),
+            target,
         });
     }
+    out
+}
 
+/// References an indexer put inside the declaration's own signature message.
+///
+/// Unused by both first-party presets, which populate no signature occurrences;
+/// kept because it is the field SCIP defines for this and indexers such as
+/// scip-java do populate it.
+fn signature_references(
+    info: &SymbolInformation,
+    resolver: &Resolver<'_>,
+    signature: &Signature,
+    language: &str,
+) -> Vec<TypeReference> {
+    let Some(doc) = info.signature_documentation.as_ref() else {
+        return Vec::new();
+    };
+    let lines: Vec<&str> = doc.text.split('\n').collect();
+    let mut out = Vec::new();
+    for occurrence in &doc.occurrences {
+        if occurrence.symbol_roles & (SymbolRole::Definition as i32) != 0 {
+            continue;
+        }
+        let Some(span) = occurrence_span(&lines, &occurrence.range) else {
+            continue;
+        };
+        let text = doc.text[span.clone()].to_string();
+        if text.trim().is_empty() {
+            continue;
+        }
+        out.push(TypeReference {
+            role: signature.role_at(span.start),
+            text,
+            target: reference_target(&occurrence.symbol, resolver, language),
+        });
+    }
     out
 }
 
 /// Resolve one type occurrence to a key, a foreign moniker, or nothing.
 ///
-/// Only the owning symbol's own package resolves to a key: a symbol from another
-/// package has no node in this surface, and a version-bearing moniker is the
-/// honest identity for it.
+/// Resolution is deliberately optimistic: any symbol that parses into a
+/// canonical key becomes [`TypeRefTarget::Resolved`], including one naming a
+/// different package. A sibling package in the same repository *is* a node in
+/// the same surface, and the spec requires navigation to reach it. A key that
+/// turns out not to be in the final surface — a dependency outside the
+/// repository — is downgraded to [`TypeRefTarget::External`] by
+/// `scan::build_surface`, which is the only place that knows the full node set.
 fn reference_target(
     symbol: &str,
-    owner: &ParsedSymbol,
     resolver: &Resolver<'_>,
     language: &str,
 ) -> TypeRefTarget {
-    let Ok(parsed) = parse_symbol(symbol) else {
+    let Ok(raw) = parse_symbol(symbol) else {
         return TypeRefTarget::Unresolved;
     };
-    if parsed.is_local || parsed.descriptors.is_empty() {
+    if raw.is_local || raw.descriptors.is_empty() {
         return TypeRefTarget::Unresolved;
     }
-    if !parsed.same_package_as(owner) {
-        return TypeRefTarget::External { moniker: symbol.to_string() };
-    }
-    let kinds = resolver.kind_chain(&parsed);
+    let Some(parsed) = raw.with_impl_collapsed() else {
+        return TypeRefTarget::Unresolved;
+    };
+    let kinds = resolver.kind_chain_unlocated(&parsed);
     match parsed.canonical_key(language, &kinds) {
         Some(symbol_key) => TypeRefTarget::Resolved { symbol_key },
-        None => TypeRefTarget::Unresolved,
+        None => TypeRefTarget::External { moniker: symbol.to_string() },
     }
 }
 
@@ -1669,7 +2733,6 @@ impl Signature {
         match form {
             ShapeForm::Callable => {
                 shape.return_type = self.slice(&self.ret);
-                shape.arity = Some(self.arity());
                 shape.bounds = self.bounds(kind);
             }
             ShapeForm::DataMember => {
@@ -1725,17 +2788,6 @@ impl Signature {
             })
     }
 
-    fn arity(&self) -> u32 {
-        let Some(text) = self.slice(&self.params) else {
-            return 0;
-        };
-        let entries = split_top_level(&text, ',');
-        entries
-            .iter()
-            .enumerate()
-            .filter(|(index, entry)| !(*index == 0 && is_receiver(entry)))
-            .count() as u32
-    }
 
     fn bounds(&self, kind: SymbolKind) -> Vec<String> {
         let mut out = Vec::new();
@@ -2459,14 +3511,13 @@ mod tests {
     }
 
     #[test]
-    fn a_generic_function_shape_splits_return_type_arity_and_bounds() {
+    fn a_generic_function_shape_splits_return_type_and_bounds() {
         let shape = shape_from_signature(
             SymbolKind::Function,
             "pub fn collect_from<T>(source: &ReadSource, count: usize) -> Vec<T>\nwhere\n    T: Default + Clone,",
         );
         assert_eq!(shape.form, ShapeForm::Callable);
         assert_eq!(shape.return_type.as_deref(), Some("Vec<T>"));
-        assert_eq!(shape.arity, Some(2));
         assert_eq!(shape.bounds, vec!["T: Default + Clone".to_string()]);
         assert_eq!(shape.declared_type, None);
     }
@@ -2477,7 +3528,6 @@ mod tests {
             SymbolKind::Method,
             "pub async unsafe fn new(&mut self, relay: String, limit: u32) -> Self",
         );
-        assert_eq!(shape.arity, Some(2));
         assert_eq!(shape.return_type.as_deref(), Some("Self"));
         // `&mut self` is a receiver, not a `mut` modifier on the declaration.
         assert_eq!(shape.modifiers, vec!["async".to_string(), "unsafe".to_string()]);
@@ -2505,7 +3555,6 @@ mod tests {
         );
         assert_eq!(shape.form, ShapeForm::Callable);
         assert_eq!(shape.return_type.as_deref(), Some("Promise<string>"));
-        assert_eq!(shape.arity, Some(2));
     }
 
     #[test]
@@ -2525,7 +3574,6 @@ mod tests {
             "pub fn f(x: u32) -> u32 { let y = x + 1; y }",
         );
         assert_eq!(callable.return_type.as_deref(), Some("u32"));
-        assert_eq!(callable.arity, Some(1));
 
         // A type's members are separate nodes; copying them in would make the
         // parent's canonical content depend on its children.
@@ -2551,14 +3599,12 @@ mod tests {
     fn a_return_type_group_is_not_mistaken_for_the_declaration_s_own() {
         // A second top-level `(...)` or `<...>` belongs to the return type.
         let tuple = shape_from_signature(SymbolKind::Function, "pub fn f(a: u32) -> (u32, u32)");
-        assert_eq!(tuple.arity, Some(1));
         assert_eq!(tuple.return_type.as_deref(), Some("(u32, u32)"));
 
         let generic = shape_from_signature(
             SymbolKind::Function,
             "pub fn write<P>(path: P, msg: impl Message) -> Result<(), Box<dyn Error>>\nwhere\n    P: AsRef<Path>,",
         );
-        assert_eq!(generic.arity, Some(2));
         assert_eq!(generic.return_type.as_deref(), Some("Result<(), Box<dyn Error>>"));
         assert_eq!(generic.bounds, vec!["P: AsRef<Path>".to_string()]);
 
@@ -2650,7 +3696,9 @@ mod tests {
         let outcome = convert(&raw.write_to_bytes().unwrap()).expect("converts");
 
         let keys: Vec<&str> = outcome.candidates.iter().map(|c| c.node.key.as_str()).collect();
-        assert_eq!(keys, vec!["rust::pkg:own/struct:Mine"]);
+        // The package node is synthesized for the one package that owns a
+        // definition here; the dependency's package gets none.
+        assert_eq!(keys, vec!["rust::pkg:own", "rust::pkg:own/struct:Mine"]);
     }
 
     #[test]
@@ -2689,13 +3737,22 @@ mod tests {
         assert_eq!(
             keys,
             vec![
+                "rust::pkg:pkg",
                 "rust::pkg:pkg/struct:A%23",
                 "rust::pkg:pkg/struct:A%2523",
                 "rust::pkg:pkg/struct:a%2FB",
             ]
         );
-        // A forged separator must not manufacture a parent.
-        assert_eq!(candidate(&outcome, "rust::pkg:pkg/struct:a%2FB").node.parent_key, None);
+        // A forged separator must not manufacture an intermediate parent: the
+        // struct hangs off the package, not off an invented `a` module.
+        assert_eq!(
+            candidate(&outcome, "rust::pkg:pkg/struct:a%2FB")
+                .node
+                .parent_key
+                .as_ref()
+                .map(|k| k.as_str()),
+            Some("rust::pkg:pkg")
+        );
     }
 
     #[test]
@@ -2706,9 +3763,13 @@ mod tests {
             document("src/a.rs", vec![symbol]),
         ]);
         let outcome = convert(&bytes).expect("converts");
-        assert_eq!(outcome.candidates.len(), 1);
+        let shared = candidate(&outcome, "rust::pkg:pkg/struct:Shared");
         // The lowest definition site wins, so the location is run-independent.
-        assert_eq!(outcome.candidates[0].location.as_ref().unwrap().path, "src/a.rs");
+        assert_eq!(shared.location.as_ref().unwrap().path, "src/a.rs");
+        assert_eq!(
+            outcome.candidates.iter().filter(|c| c.node.kind == SymbolKind::Struct).count(),
+            1
+        );
     }
 
     #[test]
@@ -2855,7 +3916,15 @@ mod tests {
             candidate(&outcome, "rust::pkg:pkg/method:alpha/param:self").node.position_within_parent,
             Some(0)
         );
-        assert!(outcome.diagnostics.iter().any(|d| d.contains("local 3")), "{:?}", outcome.diagnostics);
+        // The shadowing binding produces no node at all.
+        assert!(!outcome
+            .candidates
+            .iter()
+            .any(|c| c.node.position_within_parent == Some(2)));
+        // And no diagnostic names it: the owner's parameter list was readable,
+        // so a leftover local is an ordinary body binding. Naming it would make
+        // this list change whenever an implementation body changed.
+        assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
     }
 
     #[test]
@@ -2934,9 +4003,13 @@ mod tests {
         );
         assert_eq!(find("Local").role, TypeRefRole::DeclaredType);
 
+        // A symbol in another package still resolves to a key: a sibling package
+        // in the same repository is a node in the same surface, and
+        // `scan::build_surface` is the only place that can tell a sibling from a
+        // dependency, so it owns the downgrade to `External`.
         assert_eq!(
             find("Foreign").target,
-            TypeRefTarget::External { moniker: "s m dep 2 Foreign#".into() }
+            TypeRefTarget::Resolved { symbol_key: SymbolKey::new("rust::pkg:dep/other:Foreign") }
         );
         assert_eq!(find("Foreign").role, TypeRefRole::ReturnType);
 
@@ -3042,30 +4115,649 @@ mod tests {
 
         // A method and its named parameter, which rust-analyzer reports as a
         // `local` symbol rather than a descriptor.
-        let method = candidate(
-            &outcome,
-            "rust::pkg:sample/mod:relay/other:impl/tparam:ReadSource/method:read",
-        );
+        // The method is a child of the type that owns it, not of the impl block
+        // rust-analyzer keys it through.
+        let method =
+            candidate(&outcome, "rust::pkg:sample/mod:relay/struct:ReadSource/method:read");
         assert_eq!(method.node.kind, SymbolKind::Method);
+        assert_eq!(
+            method.node.parent_key.as_ref().unwrap().as_str(),
+            "rust::pkg:sample/mod:relay/struct:ReadSource"
+        );
         assert_eq!(method.node.shape.return_type.as_deref(), Some("Outcome"));
-        assert_eq!(method.node.shape.arity, Some(1));
 
         let parameter = candidate(
             &outcome,
-            "rust::pkg:sample/mod:relay/other:impl/tparam:ReadSource/method:read/param:limit",
+            "rust::pkg:sample/mod:relay/struct:ReadSource/method:read/param:limit",
         );
         assert_eq!(parameter.node.kind, SymbolKind::Parameter);
         assert_eq!(parameter.node.shape.declared_type.as_deref(), Some("u32"));
         assert_eq!(parameter.node.position_within_parent, Some(1));
         assert_eq!(parameter.node.parent_key.as_ref().unwrap(), &method.node.key);
 
-        // rust-analyzer populates no signature occurrences, so no first-party
-        // Rust surface carries type references. Asserted so that a future
-        // indexer that starts emitting them is noticed here first.
-        assert!(outcome
-            .candidates
+        // The package the crate declares is a node in its own right, and every
+        // top-level module hangs off it.
+        let package = candidate(&outcome, "rust::pkg:sample");
+        assert_eq!(package.node.kind, SymbolKind::Package);
+        assert_eq!(package.node.name, "sample");
+        assert_eq!(package.node.origin, Origin::SourceAuthored);
+        assert_eq!(module.node.parent_key.as_ref().unwrap(), &package.node.key);
+
+        // Type references come from the index's own occurrences, so the enum
+        // variant's payload resolves to the struct it carries.
+        let payload = variant
+            .node
+            .resolved_type_references
             .iter()
-            .all(|c| c.node.resolved_type_references.is_empty()));
+            .find(|r| r.text == "ReadSource")
+            .expect("the variant payload resolves");
+        assert_eq!(payload.role, TypeRefRole::Payload);
+        assert_eq!(
+            payload.target,
+            TypeRefTarget::Resolved {
+                symbol_key: SymbolKey::new("rust::pkg:sample/mod:relay/struct:ReadSource")
+            }
+        );
+
+        // The method's return type resolves to the enum it returns.
+        assert!(method.node.resolved_type_references.iter().any(|r| {
+            r.role == TypeRefRole::ReturnType
+                && r.target
+                    == TypeRefTarget::Resolved {
+                        symbol_key: SymbolKey::new(
+                            "rust::pkg:sample/mod:relay/enum:Outcome",
+                        ),
+                    }
+        }));
+    }
+
+    // ---- impl collapsing ---------------------------------------------------
+
+    #[test]
+    fn an_impl_block_resolves_to_the_type_it_implements() {
+        let inherent = parse_symbol("s m p 1 q/impl#[Read]new().").unwrap();
+        let collapsed = inherent.with_impl_collapsed().expect("a member collapses");
+        let rendered: Vec<(&str, DescriptorSuffix)> = collapsed
+            .descriptors
+            .iter()
+            .map(|d| (d.name.as_str(), d.suffix))
+            .collect();
+        assert_eq!(
+            rendered,
+            vec![
+                ("q", DescriptorSuffix::Namespace),
+                ("Read", DescriptorSuffix::Type),
+                ("new", DescriptorSuffix::Method),
+            ]
+        );
+        assert_eq!(collapsed.descriptors[2].disambiguator, None);
+    }
+
+    #[test]
+    fn a_trait_impl_keeps_the_type_as_parent_and_the_trait_as_disambiguator() {
+        let parsed = parse_symbol("s m p 1 q/impl#[Read][Planner]plan().").unwrap();
+        let collapsed = parsed.with_impl_collapsed().expect("a member collapses");
+        assert_eq!(collapsed.descriptors.len(), 3);
+        assert_eq!(collapsed.descriptors[1].name, "Read");
+        assert_eq!(collapsed.descriptors[2].name, "plan");
+        // A type may declare an inherent `plan` and implement a trait's `plan`;
+        // the trait keeps the two keys apart.
+        assert_eq!(collapsed.descriptors[2].disambiguator.as_deref(), Some("Planner"));
+
+        let inherent = parse_symbol("s m p 1 q/impl#[Read]plan().")
+            .unwrap()
+            .with_impl_collapsed()
+            .unwrap();
+        let kinds = [SymbolKind::Module, SymbolKind::Struct, SymbolKind::Method];
+        assert_ne!(
+            collapsed.canonical_key("rust", &kinds),
+            inherent.canonical_key("rust", &kinds)
+        );
+    }
+
+    #[test]
+    fn an_impl_block_itself_is_not_a_declaration() {
+        // Collapsing it would render the key of the type it implements.
+        assert!(parse_symbol("s m p 1 q/impl#[Read]").unwrap().with_impl_collapsed().is_none());
+        assert!(parse_symbol("s m p 1 q/impl#[Read][Planner]")
+            .unwrap()
+            .with_impl_collapsed()
+            .is_none());
+        // A symbol with no impl marker passes through unchanged.
+        let plain = parse_symbol("s m p 1 q/Read#").unwrap();
+        assert_eq!(plain.with_impl_collapsed().as_ref(), Some(&plain));
+    }
+
+    #[test]
+    fn a_method_becomes_a_child_of_its_type() {
+        let bytes = index(vec![document(
+            "src/lib.rs",
+            vec![
+                info("s m pkg 1 q/", ScipKind::Module, "q", "pub mod q"),
+                info("s m pkg 1 q/Read#", ScipKind::Struct, "Read", "pub struct Read"),
+                info(
+                    "s m pkg 1 q/impl#[Read]new().",
+                    ScipKind::StaticMethod,
+                    "new",
+                    "pub fn new() -> Self",
+                ),
+            ],
+        )]);
+        let outcome = convert(&bytes).expect("converts");
+        let method = candidate(&outcome, "rust::pkg:pkg/mod:q/struct:Read/method:new");
+        assert_eq!(
+            method.node.parent_key.as_ref().unwrap().as_str(),
+            "rust::pkg:pkg/mod:q/struct:Read"
+        );
+    }
+
+    // ---- package nodes -----------------------------------------------------
+
+    #[test]
+    fn every_repository_owned_package_becomes_a_node() {
+        let bytes = index(vec![document(
+            "src/lib.rs",
+            vec![
+                info("s m alpha 1 A#", ScipKind::Struct, "A", "pub struct A"),
+                info("s m beta 2 B#", ScipKind::Struct, "B", "pub struct B"),
+            ],
+        )]);
+        let outcome = convert(&bytes).expect("converts");
+        for (key, name) in [("rust::pkg:alpha", "alpha"), ("rust::pkg:beta", "beta")] {
+            let package = candidate(&outcome, key);
+            assert_eq!(package.node.kind, SymbolKind::Package);
+            assert_eq!(package.node.name, name);
+            assert_eq!(package.node.origin, Origin::SourceAuthored);
+            assert_eq!(package.node.parent_key, None);
+            // A version bump must not churn the surface, so no version appears.
+            assert!(!package.node.key.as_str().contains('1'));
+        }
+        assert_eq!(
+            candidate(&outcome, "rust::pkg:alpha/struct:A")
+                .node
+                .parent_key
+                .as_ref()
+                .map(|k| k.as_str()),
+            Some("rust::pkg:alpha")
+        );
+    }
+
+    #[test]
+    fn a_package_node_carries_its_manifest_description() {
+        let dir = tempfile::tempdir().expect("scratch");
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), "pub struct A;\n").unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"alpha\"\ndescription = \"Alpha does one thing.\"\n",
+        )
+        .unwrap();
+
+        let bytes = index(vec![document(
+            "src/lib.rs",
+            vec![info("s m alpha 1 A#", ScipKind::Struct, "A", "pub struct A")],
+        )]);
+        let outcome =
+            convert_index_at(&bytes, &config("rust"), "v1", Some(dir.path())).expect("converts");
+        assert_eq!(
+            candidate(&outcome, "rust::pkg:alpha").node.summary.as_deref(),
+            Some("Alpha does one thing.")
+        );
+
+        // With no root, nothing is read and the summary stays honestly absent.
+        assert_eq!(convert(&bytes).unwrap().candidates[0].node.summary, None);
+    }
+
+    #[test]
+    fn a_package_json_description_is_read_too() {
+        let dir = tempfile::tempdir().expect("scratch");
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/index.ts"), "export class A {}\n").unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"name":"@nmp/query","description":"Query planning."}"#,
+        )
+        .unwrap();
+
+        let bytes = index(vec![document(
+            "src/index.ts",
+            vec![info("s m @nmp/query 1 A#", ScipKind::Class, "A", "class A")],
+        )]);
+        let outcome =
+            convert_index_at(&bytes, &config("ts"), "v1", Some(dir.path())).expect("converts");
+        assert_eq!(
+            candidate(&outcome, "ts::pkg:@nmp%2Fquery").node.summary.as_deref(),
+            Some("Query planning.")
+        );
+    }
+
+    // ---- type references from document occurrences -------------------------
+
+    /// Build an index whose occurrences mirror a real declaration's layout.
+    fn document_with(path: &str, symbols: Vec<SymbolInformation>, occurrences: Vec<Occurrence>) -> Document {
+        let mut out = Document::new();
+        out.language = "rust".into();
+        out.relative_path = path.to_string();
+        out.symbols = symbols;
+        out.occurrences = occurrences;
+        out
+    }
+
+    fn definition_spanning(symbol: &str, name: [i32; 3], body: [i32; 4]) -> Occurrence {
+        let mut out = Occurrence::new();
+        out.symbol = symbol.to_string();
+        out.symbol_roles = SymbolRole::Definition as i32;
+        out.range = name.to_vec();
+        out.enclosing_range = body.to_vec();
+        out
+    }
+
+    fn reference_at(symbol: &str, range: [i32; 3]) -> Occurrence {
+        let mut out = Occurrence::new();
+        out.symbol = symbol.to_string();
+        out.range = range.to_vec();
+        out
+    }
+
+    #[test]
+    fn a_field_type_resolves_to_the_type_it_names() {
+        // `pub struct Read { pub group: GroupId }` laid out as rust-analyzer
+        // reports it: the struct spans the field, and the field spans its type.
+        let bytes = index(vec![document_with(
+            "src/lib.rs",
+            vec![
+                info("s m own 1 Read#", ScipKind::Struct, "Read", "pub struct Read"),
+                info("s m own 1 Read#group.", ScipKind::Field, "group", "pub group: GroupId"),
+                info("s m dep 1 GroupId#", ScipKind::Struct, "GroupId", "pub struct GroupId"),
+            ],
+            vec![
+                definition_spanning("s m own 1 Read#", [0, 11, 15], [0, 0, 3, 1]),
+                definition_spanning("s m own 1 Read#group.", [1, 8, 13], [1, 4, 1, 24]),
+                reference_at("s m dep 1 GroupId#", [1, 15, 22]),
+            ],
+        )]);
+        let outcome = convert(&bytes).expect("converts");
+
+        // The field owns its type, not the struct that contains it: a parent's
+        // canonical content must never depend on a child's declaration.
+        let field = candidate(&outcome, "rust::pkg:own/struct:Read/field:group");
+        assert_eq!(
+            field.node.resolved_type_references,
+            vec![TypeReference {
+                role: TypeRefRole::DeclaredType,
+                text: "GroupId".into(),
+                target: TypeRefTarget::Resolved {
+                    symbol_key: SymbolKey::new("rust::pkg:dep/struct:GroupId")
+                },
+            }]
+        );
+        assert!(candidate(&outcome, "rust::pkg:own/struct:Read")
+            .node
+            .resolved_type_references
+            .is_empty());
+    }
+
+    #[test]
+    fn a_parameter_owns_the_type_written_after_its_name() {
+        // `pub fn plan(relays: Vec<Relay>) -> Outcome`
+        let bytes = index(vec![document_with(
+            "src/lib.rs",
+            vec![
+                info(
+                    "s m own 1 plan().",
+                    ScipKind::Function,
+                    "plan",
+                    "pub fn plan(relays: Vec<Relay>) -> Outcome",
+                ),
+                info("s m own 1 plan().(relays)", ScipKind::Parameter, "relays", "relays: Vec<Relay>"),
+                info("s m own 1 Relay#", ScipKind::Struct, "Relay", "pub struct Relay"),
+                info("s m own 1 Outcome#", ScipKind::Enum, "Outcome", "pub enum Outcome"),
+            ],
+            vec![
+                definition_spanning("s m own 1 plan().", [0, 7, 11], [0, 0, 0, 41]),
+                // A parameter's own extent is just its name, so it searches the
+                // callable that declares it.
+                definition_spanning("s m own 1 plan().(relays)", [0, 12, 18], [0, 12, 0, 18]),
+                reference_at("s m own 1 Relay#", [0, 24, 29]),
+                reference_at("s m own 1 Outcome#", [0, 34, 41]),
+                definition_spanning("s m own 1 Relay#", [3, 11, 16], [3, 0, 3, 17]),
+                definition_spanning("s m own 1 Outcome#", [5, 9, 16], [5, 0, 5, 17]),
+            ],
+        )]);
+        let outcome = convert(&bytes).expect("converts");
+
+        let parameter = candidate(&outcome, "rust::pkg:own/fn:plan/param:relays");
+        assert_eq!(
+            parameter.node.resolved_type_references,
+            vec![TypeReference {
+                role: TypeRefRole::DeclaredType,
+                text: "Relay".into(),
+                target: TypeRefTarget::Resolved {
+                    symbol_key: SymbolKey::new("rust::pkg:own/struct:Relay")
+                },
+            }]
+        );
+        // The return type belongs to the callable, not to the last parameter.
+        assert_eq!(
+            candidate(&outcome, "rust::pkg:own/fn:plan").node.resolved_type_references,
+            vec![TypeReference {
+                role: TypeRefRole::ReturnType,
+                text: "Outcome".into(),
+                target: TypeRefTarget::Resolved {
+                    symbol_key: SymbolKey::new("rust::pkg:own/enum:Outcome")
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn an_implementation_body_contributes_no_type_reference() {
+        // The body mentions a type the declaration does not, and calls a
+        // function. Neither may become part of what the function declares, or a
+        // body-only edit would reopen review.
+        let bytes = index(vec![document_with(
+            "src/lib.rs",
+            vec![
+                info("s m own 1 plan().", ScipKind::Function, "plan", "pub fn plan() -> Outcome"),
+                info("s m own 1 Outcome#", ScipKind::Enum, "Outcome", "pub enum Outcome"),
+                info("s m own 1 Helper#", ScipKind::Struct, "Helper", "pub struct Helper"),
+                info("s m own 1 assist().", ScipKind::Function, "assist", "pub fn assist()"),
+            ],
+            vec![
+                definition_spanning("s m own 1 plan().", [0, 7, 11], [0, 0, 4, 1]),
+                reference_at("s m own 1 Outcome#", [0, 18, 25]),
+                // Body occurrences, inside the function's extent.
+                reference_at("s m own 1 Helper#", [1, 13, 19]),
+                reference_at("s m own 1 assist().", [2, 4, 10]),
+                definition_spanning("s m own 1 Outcome#", [6, 9, 16], [6, 0, 6, 17]),
+                definition_spanning("s m own 1 Helper#", [8, 11, 17], [8, 0, 8, 18]),
+                definition_spanning("s m own 1 assist().", [10, 7, 13], [10, 0, 10, 16]),
+            ],
+        )]);
+        let outcome = convert(&bytes).expect("converts");
+        let references = &candidate(&outcome, "rust::pkg:own/fn:plan").node.resolved_type_references;
+        assert_eq!(references.len(), 1, "{references:?}");
+        assert_eq!(references[0].text, "Outcome");
+    }
+
+    #[test]
+    fn each_of_two_parameters_of_one_type_owns_its_own_occurrence() {
+        // `pub fn pair(a: Relay, b: Relay)` — the nearest preceding declaration
+        // wins, so neither parameter claims the other's occurrence.
+        let bytes = index(vec![document_with(
+            "src/lib.rs",
+            vec![
+                info("s m own 1 pair().", ScipKind::Function, "pair", "pub fn pair(a: Relay, b: Relay)"),
+                info("s m own 1 pair().(a)", ScipKind::Parameter, "a", "a: Relay"),
+                info("s m own 1 pair().(b)", ScipKind::Parameter, "b", "b: Relay"),
+                info("s m own 1 Relay#", ScipKind::Struct, "Relay", "pub struct Relay"),
+            ],
+            vec![
+                definition_spanning("s m own 1 pair().", [0, 7, 11], [0, 0, 0, 31]),
+                definition_spanning("s m own 1 pair().(a)", [0, 12, 13], [0, 12, 0, 13]),
+                reference_at("s m own 1 Relay#", [0, 15, 20]),
+                definition_spanning("s m own 1 pair().(b)", [0, 22, 23], [0, 22, 0, 23]),
+                reference_at("s m own 1 Relay#", [0, 25, 30]),
+                definition_spanning("s m own 1 Relay#", [3, 11, 16], [3, 0, 3, 17]),
+            ],
+        )]);
+        let outcome = convert(&bytes).expect("converts");
+        for name in ["a", "b"] {
+            let parameter =
+                candidate(&outcome, &format!("rust::pkg:own/fn:pair/param:{name}"));
+            assert_eq!(parameter.node.resolved_type_references.len(), 1, "for `{name}`");
+            assert_eq!(parameter.node.resolved_type_references[0].text, "Relay");
+        }
+    }
+
+    #[test]
+    fn a_contract_relationship_reports_implements() {
+        let mut class = info("s m own 1 Reader#", ScipKind::Class, "Reader", "class Reader");
+        let mut relationship = Relationship::new();
+        relationship.symbol = "s m own 1 Source#".into();
+        relationship.is_implementation = true;
+        class.relationships = vec![relationship];
+
+        let bytes = index(vec![document(
+            "src/index.ts",
+            vec![
+                class,
+                info("s m own 1 Source#", ScipKind::Interface, "Source", "interface Source"),
+            ],
+        )]);
+        let outcome = convert_index(&bytes, &config("ts"), "v1").expect("converts");
+        assert_eq!(
+            candidate(&outcome, "ts::pkg:own/class:Reader").node.resolved_type_references,
+            vec![TypeReference {
+                role: TypeRefRole::Implements,
+                text: "Source".into(),
+                target: TypeRefTarget::Resolved {
+                    symbol_key: SymbolKey::new("ts::pkg:own/iface:Source")
+                },
+            }]
+        );
+    }
+
+    // ---- what only the source still states ---------------------------------
+
+    #[test]
+    fn typescript_visibility_comes_from_the_declaration_line() {
+        let dir = tempfile::tempdir().expect("scratch");
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(
+            dir.path().join("src/index.ts"),
+            "export class Reader {\n  private cache: string = \"\";\n  public name: string = \"\";\n  readonly size: number = 0;\n}\nconst HIDDEN: number = 1;\n",
+        )
+        .unwrap();
+
+        // scip-typescript renders every one of these as `(property) x: T`,
+        // dropping the modifier the source wrote.
+        let hover = |symbol: &str, text: &str| {
+            let mut out = info(symbol, ScipKind::UnspecifiedKind, "", "");
+            out.documentation = vec![format!("```ts\n{text}\n```")];
+            out
+        };
+        let bytes = index(vec![document_with(
+            "src/index.ts",
+            vec![
+                hover("s m own 1 Reader#", "class Reader"),
+                hover("s m own 1 Reader#cache.", "(property) cache: string"),
+                hover("s m own 1 Reader#name.", "(property) name: string"),
+                hover("s m own 1 Reader#size.", "(property) size: number"),
+                hover("s m own 1 HIDDEN.", "var HIDDEN: number"),
+            ],
+            vec![
+                definition("s m own 1 Reader#", 0, 13),
+                definition("s m own 1 Reader#cache.", 1, 10),
+                definition("s m own 1 Reader#name.", 2, 9),
+                definition("s m own 1 Reader#size.", 3, 11),
+                definition("s m own 1 HIDDEN.", 5, 6),
+            ],
+        )]);
+        let outcome =
+            convert_index_at(&bytes, &config("ts"), "v1", Some(dir.path())).expect("converts");
+        let visibility = |key: &str| candidate(&outcome, key).node.visibility;
+        assert_eq!(visibility("ts::pkg:own/class:Reader/prop:cache"), Visibility::Private);
+        assert_eq!(visibility("ts::pkg:own/class:Reader/prop:name"), Visibility::Public);
+        // No modifier inside a class body is public in TypeScript; that is the
+        // language's rule, not a guess.
+        assert_eq!(visibility("ts::pkg:own/class:Reader/prop:size"), Visibility::Public);
+        // At module scope, reachable only through `export`.
+        assert_eq!(visibility("ts::pkg:own/const:HIDDEN"), Visibility::Module);
+    }
+
+    #[test]
+    fn a_typescript_const_is_not_reported_as_a_static() {
+        let dir = tempfile::tempdir().expect("scratch");
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(
+            dir.path().join("src/index.ts"),
+            "export const LIMIT: number = 8;\nexport let counter: number = 0;\n",
+        )
+        .unwrap();
+
+        // scip-typescript reports both as `var`, losing the distinction.
+        let hover = |symbol: &str, text: &str| {
+            let mut out = info(symbol, ScipKind::UnspecifiedKind, "", "");
+            out.documentation = vec![format!("```ts\n{text}\n```")];
+            out
+        };
+        let bytes = index(vec![document_with(
+            "src/index.ts",
+            vec![
+                hover("s m own 1 LIMIT.", "var LIMIT: number"),
+                hover("s m own 1 counter.", "var counter: number"),
+            ],
+            vec![
+                // Column 13 is where `LIMIT` starts on `export const LIMIT…`.
+                definition("s m own 1 LIMIT.", 0, 13),
+                definition("s m own 1 counter.", 1, 11),
+            ],
+        )]);
+        let outcome =
+            convert_index_at(&bytes, &config("ts"), "v1", Some(dir.path())).expect("converts");
+        assert_eq!(candidate(&outcome, "ts::pkg:own/const:LIMIT").node.kind, SymbolKind::Constant);
+        assert_eq!(candidate(&outcome, "ts::pkg:own/static:counter").node.kind, SymbolKind::Static);
+    }
+
+    #[test]
+    fn a_module_summary_comes_from_the_file_s_leading_doc_comment() {
+        let dir = tempfile::tempdir().expect("scratch");
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(
+            dir.path().join("src/index.ts"),
+            "/**\n * Read requests and cursors.\n *\n * Not the summary.\n */\n\nexport class A {}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("src/bare.ts"), "// just a remark\nexport class B {}\n")
+            .unwrap();
+
+        let module = |symbol: &str| {
+            info(symbol, ScipKind::UnspecifiedKind, "", "```ts\nmodule \"x\"\n```")
+        };
+        let bytes = index(vec![
+            document("src/index.ts", vec![module("s m own 1 src/`index.ts`/")]),
+            document("src/bare.ts", vec![module("s m own 1 src/`bare.ts`/")]),
+        ]);
+        let outcome =
+            convert_index_at(&bytes, &config("ts"), "v1", Some(dir.path())).expect("converts");
+        assert_eq!(
+            candidate(&outcome, "ts::pkg:own/mod:src/mod:index.ts").node.summary.as_deref(),
+            Some("Read requests and cursors.")
+        );
+        // A plain `//` remark is not documentation and never becomes a summary.
+        assert_eq!(candidate(&outcome, "ts::pkg:own/mod:src/mod:bare.ts").node.summary, None);
+    }
+
+    #[test]
+    fn a_constructor_never_borrows_its_class_s_summary() {
+        let dir = tempfile::tempdir().expect("scratch");
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(
+            dir.path().join("src/index.ts"),
+            "export class Reader {\n  /** Build one. */\n  constructor() {}\n}\nexport class Bare {\n\n  constructor() {}\n}\n",
+        )
+        .unwrap();
+
+        let class_doc = |symbol: &str, prose: &str| {
+            let mut out = info(symbol, ScipKind::UnspecifiedKind, "", "");
+            out.documentation =
+                vec!["```ts\nclass X\n```".to_string(), prose.to_string()];
+            out
+        };
+        let ctor = |symbol: &str, prose: &str| {
+            let mut out = info(symbol, ScipKind::UnspecifiedKind, "", "");
+            out.documentation = vec![
+                "```ts\nconstructor(): X\n```".to_string(),
+                prose.to_string(),
+            ];
+            out
+        };
+        let mut doc = Document::new();
+        doc.relative_path = "src/index.ts".into();
+        doc.symbols = vec![
+            class_doc("s m own 1 Reader#", "A reader."),
+            ctor("s m own 1 Reader#`<constructor>`().", "A reader."),
+            class_doc("s m own 1 Bare#", "A bare class."),
+            ctor("s m own 1 Bare#`<constructor>`().", "A bare class."),
+        ];
+        doc.occurrences = vec![
+            definition("s m own 1 Reader#", 0, 13),
+            definition("s m own 1 Reader#`<constructor>`().", 2, 2),
+            definition("s m own 1 Bare#", 4, 13),
+            definition("s m own 1 Bare#`<constructor>`().", 6, 2),
+        ];
+        let mut raw = Index::new();
+        raw.documents = vec![doc];
+        let outcome =
+            convert_index_at(&raw.write_to_bytes().unwrap(), &config("ts"), "v1", Some(dir.path()))
+                .expect("converts");
+
+        // The class's prose is dropped, and the constructor's own doc comment —
+        // which scip-typescript discarded — is read back from source.
+        assert_eq!(
+            candidate(&outcome, "ts::pkg:own/class:Reader/ctor:<constructor>")
+                .node
+                .summary
+                .as_deref(),
+            Some("Build one.")
+        );
+        // A constructor the source left undocumented stays visibly undocumented
+        // rather than borrowing its class's description.
+        assert_eq!(
+            candidate(&outcome, "ts::pkg:own/class:Bare/ctor:<constructor>").node.summary,
+            None
+        );
+    }
+
+    #[test]
+    fn a_generic_parameter_gets_an_ordinal_even_with_no_declared_generic_list() {
+        // scip-typescript renders `class Cursor<T, U>` as `class Cursor`,
+        // leaving nothing to match the `[T]` descriptor against.
+        let bytes = index(vec![document(
+            "src/index.ts",
+            vec![
+                info("s m own 1 Cursor#", ScipKind::Class, "Cursor", "class Cursor"),
+                info("s m own 1 Cursor#[T]", ScipKind::TypeParameter, "T", "T: T"),
+                info("s m own 1 Cursor#[U]", ScipKind::TypeParameter, "U", "U: U"),
+            ],
+        )]);
+        let outcome = convert_index(&bytes, &config("ts"), "v1").expect("converts");
+        assert_eq!(
+            candidate(&outcome, "ts::pkg:own/class:Cursor/tparam:T").node.position_within_parent,
+            Some(0)
+        );
+        assert_eq!(
+            candidate(&outcome, "ts::pkg:own/class:Cursor/tparam:U").node.position_within_parent,
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_hand_built_index_never_touches_the_filesystem() {
+        // Every source-derived refinement is inert without a root, so a
+        // synthetic index converts identically wherever it runs.
+        let bytes = index(vec![document(
+            "src/lib.rs",
+            vec![info("s m pkg 1 A#", ScipKind::Struct, "A", "pub struct A")],
+        )]);
+        assert_eq!(
+            crate::canonical::to_canonical_bytes(&convert(&bytes).unwrap()).unwrap(),
+            crate::canonical::to_canonical_bytes(
+                &convert_index_at(&bytes, &config("rust"), "v1", None).unwrap()
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_source_path_never_escapes_the_root() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let access = SourceAccess::new(Some(dir.path()), "");
+        assert!(access.resolve("../outside.rs").is_none());
+        assert!(access.resolve("/etc/hosts").is_none());
+        assert!(access.resolve("a/../../b.rs").is_none());
+        assert!(access.resolve("src/lib.rs").is_some());
     }
 
     #[test]

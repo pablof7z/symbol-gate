@@ -75,6 +75,32 @@ This proves key possession, not that any particular person or account reviewed t
 /// `.symbol-gate/policy.toml` or any other repository file: the repository is
 /// exactly what is under review, so anything it names about trust is worthless.
 ///
+/// Two further conditions on `trusted` are enforced here rather than left to the
+/// loader, so that no caller can reach this function having skipped them:
+///
+/// * the trust source must have been **named by the operator**, never picked up
+///   by default from the user-local store — see
+///   [`crate::signing::TrustedKeys::from_user_store`]; and
+/// * the trust source must resolve **outside the repository under review** — see
+///   [`crate::signing::TrustedKeys::ensure_outside_repository`].
+///
+/// Both are checked before the policy is read and long before any extractor
+/// runs, so a repository can never spend our time, or run its own code, on
+/// evidence we would have had no authority to believe.
+///
+/// # What this does not defend against
+///
+/// Symbol Gate does not sandbox extractors. Running [`crate::scan::scan`] — which
+/// `verify` does, and which `scan`, `status`, `review start`, and `review sign`
+/// also do — executes the repository's configured extractor commands as the
+/// invoking user, with that user's full access to their own files. A hostile
+/// repository can therefore rewrite user-local state: the trust store, the signer
+/// configuration, and the review session. The checks above keep that from
+/// deciding *this* verification, and the signature is checked before any
+/// extractor starts, so nothing a repository runs can change the verdict of the
+/// run it is part of. Nothing here protects the user's other state from a
+/// repository they chose to scan.
+///
 /// # Freshness
 ///
 /// The surface compared against the signature is always rebuilt by
@@ -94,11 +120,23 @@ pub fn verify(
         return Err(Error::new(
             ErrorCode::TrustedKeyMissing,
             "no trusted key was supplied from outside repository authority; \
-             pass --trusted-key <path> or populate the user trust store. \
+             pass --trusted-key <path>. \
              A key named by repository files carries no authority, because the \
              repository under review controls those files.",
         ));
     }
+
+    // 1a. The operator must have named the trust source. Falling back to the
+    //     user-local store would let a repository that was merely *scanned* once
+    //     append its own key there and be believed forever after.
+    trusted.ensure_named()?;
+
+    // 1b. And that source must not live inside the repository under review.
+    //     Naming a path is not the same as the path being outside our subject:
+    //     `--trusted-key .symbol-gate/reviewer.pub`, or a SYMBOL_GATE_HOME
+    //     relocated into the checkout, are both the repository choosing its own
+    //     auditor. Checked before the policy is read, so it costs nothing.
+    trusted.ensure_outside_repository(&paths.root)?;
 
     // 2. Policy. Absence is "not initialized", not an unclassified I/O failure.
     let policy_path = paths.policy();
@@ -124,11 +162,32 @@ pub fn verify(
 
     // 4. Signature before anything expensive: an unsigned or untrusted statement
     //    must not be able to make us run extractors on its behalf.
-    let signature = crate::signing::verify_detached(
-        &state.statement_bytes,
-        &state.signature,
-        trusted,
-    )?;
+    let event = crate::nostr::Event::parse(&state.signature)?;
+    let signature = crate::signing::verify_event(&event, trusted)?;
+
+    // The event's `content` must be the exact statement bytes the rest of this
+    // function reasons about. Without this, a signer could sign one statement
+    // while a different one sat in `statement.json`.
+    if event.content.as_bytes() != state.statement_bytes.as_slice() {
+        return Err(Error::new(
+            ErrorCode::ApprovalEvidenceInvalid,
+            "the signed event's content is not the stored approval statement",
+        ));
+    }
+
+    // Cross-repository replay, checked against the event's own `d` tag as well
+    // as the statement below: both are covered by the signature, and agreeing
+    // twice costs nothing.
+    if event.tag("d") != Some(policy.repository_id.as_str()) {
+        return Err(Error::new(
+            ErrorCode::RepositoryMismatch,
+            format!(
+                "the approval event was signed for repository {:?}, not {:?}",
+                event.tag("d").unwrap_or("<none>"),
+                policy.repository_id
+            ),
+        ));
+    }
 
     // 5. Cross-repository replay: evidence signed by the trusted key for a
     //    *different* repository is valid cryptography and still not evidence
@@ -330,16 +389,33 @@ pub fn mismatch_report(diff: &SurfaceDiff) -> MismatchReport {
 
 /// Load the trusted keys verification will accept approvals from.
 ///
-/// Uses `explicit` when the caller passed one, otherwise the user-local trust
-/// store. Either source is outside the repository's control.
+/// `explicit` is the path the operator named on this invocation. When there is
+/// none, `use_user_store` decides: `true` reads the user-local trust store
+/// because the operator asked for it by other means, and `false` — the default a
+/// caller should prefer — refuses rather than picking a trust root on the
+/// operator's behalf.
+///
+/// Every source is checked against `paths` before it is returned, so a key file
+/// inside the repository under review is refused here as well as in
+/// [`verify`].
 ///
 /// # Trust boundary
 ///
-/// Repository files are never consulted. There is deliberately no policy field,
-/// environment variable, or convention by which `.symbol-gate/` can name the key
-/// that will be used to check it: a repository that could choose its own auditor
-/// is not audited.
-pub fn load_trusted_keys(explicit: Option<&Path>, user: &UserPaths) -> Result<TrustedKeys> {
+/// Repository *files* are never consulted: there is deliberately no policy field
+/// or convention by which `.symbol-gate/` can name the key that will be used to
+/// check it. That alone is not enough, because a repository does not have to
+/// name the key — it can name, or relocate, the *directory the key is read
+/// from*. `SYMBOL_GATE_HOME` is an ordinary environment variable, and whoever
+/// writes the CI configuration sets it; a checkout can carry its own
+/// `trusted_keys` and point Symbol Gate at it without ever mentioning a key.
+/// So the containment check is on the resolved path, not on where the path came
+/// from. A repository that could choose its own auditor is not audited.
+pub fn load_trusted_keys(
+    paths: &RepoPaths,
+    explicit: Option<&Path>,
+    user: &UserPaths,
+    use_user_store: bool,
+) -> Result<TrustedKeys> {
     let keys = match explicit {
         Some(path) => {
             if !path.exists() {
@@ -351,30 +427,48 @@ pub fn load_trusted_keys(explicit: Option<&Path>, user: &UserPaths) -> Result<Tr
             }
             TrustedKeys::from_path(path)?
         }
-        None => {
+        None if use_user_store => {
             let store = user.trust_store();
             if !store.exists() {
                 return Err(Error::new(
                     ErrorCode::TrustedKeyMissing,
                     format!(
-                        "no trusted key was supplied and the user trust store {} does not exist; \
-                         pass --trusted-key <path> or populate the trust store",
+                        "the user trust store {} was requested but does not exist; \
+                         add a key with `symbol-gate trust add` or pass --trusted-key <path>",
                         store.display()
                     ),
                 )
                 .with_detail(ErrorDetail::File(store.display().to_string())));
             }
-            TrustedKeys::from_user_store(user)?
+            // Named, because the operator asked for this store rather than
+            // Symbol Gate reaching for it unprompted.
+            TrustedKeys::from_named_user_store(user)?
+        }
+        None => {
+            return Err(Error::new(
+                ErrorCode::TrustedKeyMissing,
+                format!(
+                    "no trusted key was named. The user-local trust store at {} is not consulted \
+                     by default: running any Symbol Gate command on a repository executes that \
+                     repository's configured extractors as you, so a repository you have scanned \
+                     could have added a key to it. Pass `--trusted-key <path>` to name the key \
+                     you mean.",
+                    user.trust_store().display()
+                ),
+            )
+            .with_detail(ErrorDetail::File(user.trust_store().display().to_string())));
         }
     };
 
     if keys.is_empty() {
         return Err(Error::new(
             ErrorCode::TrustedKeyMissing,
-            "the configured trust source contains no usable public keys; \
-             pass --trusted-key <path> or populate the user trust store",
+            "the named trust source contains no usable public keys; \
+             pass --trusted-key <path> naming a file that holds one",
         ));
     }
+    keys.ensure_named()?;
+    keys.ensure_outside_repository(&paths.root)?;
     Ok(keys)
 }
 
@@ -406,12 +500,16 @@ mod tests {
 
     use crate::canonical::NORMALIZATION_VERSION;
     use crate::diff::{DiffItem, SurfaceDiff};
+    use crate::extractor::native::NativeExtractorDocument;
+    use crate::extractor::{SymbolCandidate, EXTRACTOR_CONTRACT_VERSION};
     use crate::policy::{
         default_exclude_globs, default_source_globs, ExtractorConfig, ExtractorProtocol,
         GeneratedCodePolicy, SymbolKindPolicy, UnindexedFilePolicy, POLICY_FORMAT_VERSION,
     };
-    use crate::signing::TrustedKey;
-    use crate::symbol::SymbolKey;
+    use crate::signing::{TrustSource, TrustedKey};
+    use crate::symbol::{
+        CanonicalNode, Origin, Shape, ShapeForm, SymbolKey, SymbolKind, Visibility,
+    };
 
     fn item(operation: DiffOp, key: &str, fields: &[&str]) -> DiffItem {
         DiffItem {
@@ -453,11 +551,50 @@ mod tests {
         }
     }
 
+    /// A deterministic BIP-340 signing key, so the suite needs no external tool.
+    fn test_key(seed: u8) -> k256::schnorr::SigningKey {
+        let mut bytes = [seed; 32];
+        // Keep the scalar in range and non-zero whatever the seed byte is.
+        bytes[0] = 0x01;
+        k256::schnorr::SigningKey::from_bytes(&bytes.into()).expect("valid scalar")
+    }
+
+    fn public_hex(key: &k256::schnorr::SigningKey) -> String {
+        hex::encode(key.verifying_key().to_bytes())
+    }
+
+    /// Sign an unsigned event exactly as a NIP-07 extension would.
+    fn sign_event(key: &k256::schnorr::SigningKey, unsigned: &crate::nostr::UnsignedEvent) -> crate::nostr::Event {
+        let pubkey = public_hex(key);
+        let id = unsigned.id_for(&pubkey);
+        let sig = key
+            .sign_raw(&hex::decode(&id).expect("hex"), &[0u8; 32])
+            .expect("BIP-340 signing succeeds");
+        crate::nostr::Event {
+            id,
+            pubkey,
+            created_at: unsigned.created_at,
+            kind: unsigned.kind,
+            tags: unsigned.tags.clone(),
+            content: unsigned.content.clone(),
+            sig: hex::encode(sig.to_bytes()),
+        }
+    }
+
+    /// A trusted set built by the caller, for tests that never exercise a loader.
+    ///
+    /// `TrustSource::Caller` is deliberate: an embedder that constructs this is
+    /// vouching for provenance itself, so `ensure_named` and
+    /// `ensure_outside_repository` have nothing to resolve and pass. The tests
+    /// that exercise those two guards build a real file instead.
     fn one_trusted_key() -> TrustedKeys {
+        let key = crate::nostr::PublicKey::parse(&public_hex(&test_key(0x11)))
+            .expect("valid x-only key");
         TrustedKeys {
+            source: TrustSource::Caller,
             keys: vec![TrustedKey {
-                openssh: "ssh-ed25519 AAAA test@example".into(),
-                fingerprint: "SHA256:test".into(),
+                fingerprint: key.to_npub(),
+                key,
                 source: "test".into(),
             }],
         }
@@ -607,11 +744,437 @@ mod tests {
         assert!(err.message.contains("symbol-gate review sign"));
     }
 
+    // -----------------------------------------------------------------------
+    // Trust-source containment and provenance (findings E2 and E3).
+    //
+    // These use a whole working repository, because the point of both checks is
+    // what `verify` does end to end: it must refuse before it reads a policy or
+    // runs a line of repository-configured code, and it must refuse evidence
+    // whose cryptography is otherwise perfect.
+    // -----------------------------------------------------------------------
+
+    /// The extractor identity the containment fixture pins.
+    const CONTAINMENT_PINNED: &str = "sg-containment-test 1.0.0";
+
+    /// A repository whose only extractor is a `/bin/sh` script, so the whole
+    /// path runs with no language indexer installed — and so a test can prove
+    /// the script never ran by looking for the marker it would have left.
+    struct TrustFixture {
+        _dir: tempfile::TempDir,
+        /// Everything outside the repository: keys, the marker, the harness.
+        outside: PathBuf,
+        root: PathBuf,
+        paths: RepoPaths,
+        document: PathBuf,
+        script: PathBuf,
+        marker: PathBuf,
+    }
+
+    impl TrustFixture {
+        fn new() -> TrustFixture {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let root = dir.path().join("repo");
+            std::fs::create_dir_all(root.join("src")).expect("src dir");
+            std::fs::write(root.join("src/lib.rs"), b"pub struct Widget;\n").expect("source");
+            // Canonicalized on both sides of every later comparison: on macOS the
+            // temp dir is reached through /var -> /private/var, and a textual
+            // check would disagree with itself.
+            let root = root.canonicalize().expect("canonical root");
+
+            let outside = dir.path().join("outside");
+            std::fs::create_dir_all(&outside).expect("outside dir");
+            let outside = outside.canonicalize().expect("canonical outside");
+
+            let fixture = TrustFixture {
+                paths: RepoPaths::new(&root),
+                document: outside.join("document.json"),
+                script: outside.join("extract.sh"),
+                marker: outside.join("extractor-ran"),
+                _dir: dir,
+                outside,
+                root,
+            };
+            // The marker is what proves whether the extractor ran at all.
+            std::fs::write(
+                &fixture.script,
+                format!(
+                    "#!/bin/sh\ntouch '{}'\ncat '{}'\n",
+                    fixture.marker.display(),
+                    fixture.document.display()
+                ),
+            )
+            .expect("extractor script");
+            fixture.declare();
+            fixture.policy().save(&fixture.paths.policy()).expect("policy saves");
+            fixture
+        }
+
+        fn policy(&self) -> Policy {
+            let mut policy = policy("src");
+            policy.repository_id = "sg-containment-test".into();
+            policy.extractors = vec![ExtractorConfig {
+                id: "native".into(),
+                language: "rust".into(),
+                preset: None,
+                protocol: ExtractorProtocol::Native,
+                command: vec!["/bin/sh".into(), self.script.display().to_string()],
+                version_command: Vec::new(),
+                pinned_version: CONTAINMENT_PINNED.into(),
+                output_path: None,
+                claims: vec!["**/*.rs".into()],
+                timeout_secs: 30,
+                unindexed_files: UnindexedFilePolicy::Fail,
+                env: Vec::new(),
+            }];
+            policy
+        }
+
+        fn declare(&self) {
+            let key = SymbolKey::new("rust::pkg:demo/struct:Widget");
+            let document = NativeExtractorDocument {
+                contract_version: EXTRACTOR_CONTRACT_VERSION,
+                tool_version: CONTAINMENT_PINNED.into(),
+                processed_files: vec!["src/lib.rs".into()],
+                candidates: vec![SymbolCandidate {
+                    node: CanonicalNode {
+                        language: "rust".into(),
+                        parent_key: None,
+                        key,
+                        name: "Widget".into(),
+                        kind: SymbolKind::Struct,
+                        disambiguator: None,
+                        position_within_parent: None,
+                        visibility: Visibility::Public,
+                        summary: Some("The Widget declaration.".into()),
+                        shape: Shape { form: ShapeForm::TypeDecl, ..Shape::default() },
+                        resolved_type_references: Vec::new(),
+                        labels: Vec::new(),
+                        origin: Origin::SourceAuthored,
+                    },
+                    location: None,
+                }],
+                diagnostics: Vec::new(),
+                supports_generated_origin: false,
+                fatal_errors: Vec::new(),
+            };
+            std::fs::write(
+                &self.document,
+                serde_json::to_vec(&document).expect("document serializes"),
+            )
+            .expect("write document");
+        }
+
+        /// Generate an ed25519 key pair at `dir/name`, returning (private, public).
+        ///
+        /// `None` when this machine has no usable `ssh-keygen`, which skips the
+        /// test rather than failing it.
+        /// A signing key plus a trust file naming its public half at `dir`.
+        ///
+        /// Unlike the OpenSSH scheme this replaces, nothing external is needed,
+        /// so these tests no longer skip on any machine.
+        fn keypair(&self, dir: &Path, name: &str) -> (k256::schnorr::SigningKey, PathBuf) {
+            std::fs::create_dir_all(dir).expect("key dir");
+            let key = test_key(name.len() as u8 + 0x20);
+            let npub = crate::nostr::PublicKey::parse(&public_hex(&key))
+                .expect("valid x-only key")
+                .to_npub();
+            let public = dir.join(format!("{name}.npub"));
+            std::fs::write(&public, format!("{npub}\n")).expect("write trust file");
+            (key, public)
+        }
+
+        /// Sign the current surface as this repository's baseline.
+        ///
+        /// Deliberately not `Workspace::sign`: the attacker in finding E2 never
+        /// reviews anything, and this is the shape of evidence they produce.
+        fn sign_baseline(&self, key: &k256::schnorr::SigningKey) {
+            let policy = Policy::load(&self.paths.policy()).expect("policy loads");
+            let scan = crate::scan::scan(&self.paths, &policy).expect("scan succeeds");
+            let statement = crate::approval::build_statement(
+                &policy.repository_id,
+                &scan.policy_digest,
+                &scan.surface_digest,
+                None,
+                None,
+            );
+            let statement_bytes = statement.signing_bytes().expect("statement canonicalizes");
+            let unsigned = crate::nostr::UnsignedEvent::approval(
+                &policy.repository_id,
+                std::str::from_utf8(&statement_bytes).expect("canonical JSON is UTF-8"),
+                1_735_689_600,
+            );
+            let event = sign_event(key, &unsigned).to_json().expect("event serializes");
+            crate::approval::ApprovedState::store(
+                &self.paths,
+                &scan.surface_bytes,
+                &statement_bytes,
+                &event,
+            )
+            .expect("evidence stores");
+            // The scan above ran the extractor; forget that so a later assertion
+            // about the marker is about the verification, not the setup.
+            let _ = std::fs::remove_file(&self.marker);
+        }
+
+        fn verify_with(&self, trusted: &TrustedKeys) -> Result<VerificationOutcome> {
+            verify(&self.paths, trusted, &VerifyOptions::default())
+        }
+
+        fn extractor_ran(&self) -> bool {
+            self.marker.exists()
+        }
+
+        /// A user-local root outside the repository, for tests that never read it.
+        fn user_stub(&self) -> UserPaths {
+            UserPaths { root: self.outside.join("unused-home") }
+        }
+    }
+
+    /// The full sequence from the trust review's finding E2.
+    ///
+    /// An attacker who controls the repository and the CI configuration commits
+    /// their own public key inside the checkout and signs the surface with the
+    /// matching private key. Every cryptographic check passes — asserted below,
+    /// so this test fails loudly if it ever stops reproducing the attack rather
+    /// than quietly testing nothing — and `verify` must still refuse, because
+    /// the key came from inside the repository under review.
+    #[test]
+    fn a_key_committed_inside_the_repository_cannot_approve_it() {
+        let fixture = TrustFixture::new();
+        let in_repo = fixture.root.join(".symbol-gate/ci-trust");
+        let (signing_key, public) = fixture.keypair(&in_repo, "attacker");
+        fixture.sign_baseline(&signing_key);
+
+        // The attacker's "trust root": a file in the tree, exactly as a
+        // committed `.ci-home/trusted_keys` would be.
+        let store = in_repo.join("trusted_keys");
+        std::fs::copy(&public, &store).expect("attacker publishes their key");
+        let trusted = TrustedKeys::from_path(&store).expect("it is a real key file");
+
+        // The cryptography is genuinely sound: this is a valid signature by that
+        // key over those exact statement bytes.
+        let state = crate::approval::ApprovedState::load(&fixture.paths)
+            .expect("evidence loads")
+            .expect("evidence exists");
+        let event = crate::nostr::Event::parse(&state.signature).expect("event parses");
+        crate::signing::verify_event(&event, &trusted)
+            .expect("the attacker's signature really does verify against their key");
+
+        let err = fixture.verify_with(&trusted).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
+        assert!(err.message.contains("inside the repository under review"), "{}", err.message);
+        assert!(err.message.contains("carries no authority"), "{}", err.message);
+        assert!(!fixture.extractor_ran(), "refused before running the extractor");
+    }
+
+    /// The same repository verifies when the key is genuinely outside it.
+    #[test]
+    fn a_key_outside_the_repository_verifies_the_same_evidence() {
+        let fixture = TrustFixture::new();
+        let (signing_key, public) = fixture.keypair(&fixture.outside.join("keys"), "approver");
+        fixture.sign_baseline(&signing_key);
+
+        let trusted = TrustedKeys::from_path(&public).expect("public key loads");
+        let outcome = fixture.verify_with(&trusted).expect("verifies");
+        assert_eq!(outcome.sequence, 1);
+        assert_eq!(outcome.repository_id, "sg-containment-test");
+        assert!(fixture.extractor_ran(), "a real verification reruns the extractor");
+    }
+
+    /// `SYMBOL_GATE_HOME` relocated into the checkout is the same circularity.
+    ///
+    /// Constructs the `UserPaths` that `UserPaths::resolve()` would build from
+    /// that variable rather than setting it, because the environment is
+    /// process-global and these tests run in parallel.
+    #[test]
+    fn a_user_store_relocated_into_the_repository_is_refused() {
+        let fixture = TrustFixture::new();
+        let ci_home = fixture.root.join(".ci-home");
+        let (_private, public) = fixture.keypair(&ci_home, "attacker");
+        let user = UserPaths { root: ci_home.clone() };
+        std::fs::copy(&public, user.trust_store()).expect("attacker publishes their key");
+
+        // Even with the user store explicitly opted into, it is inside the
+        // repository and therefore not authority.
+        let err = load_trusted_keys(&fixture.paths, None, &user, true).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
+        assert!(err.message.contains("inside the repository under review"), "{}", err.message);
+
+        // And `verify` refuses it too, so a caller that skipped the loader gains
+        // nothing.
+        let trusted = TrustedKeys::from_named_user_store(&user).expect("keys parse");
+        let err = fixture.verify_with(&trusted).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
+        assert!(!fixture.extractor_ran(), "refused before running the extractor");
+    }
+
+    /// A symlink from outside the repository to a file inside it is refused.
+    ///
+    /// This is the case a textual prefix comparison walks straight past.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_from_outside_to_inside_the_repository_is_refused() {
+        let fixture = TrustFixture::new();
+        let in_repo = fixture.root.join(".symbol-gate/ci-trust");
+        let (_private, public) = fixture.keypair(&in_repo, "attacker");
+
+        let decoy = fixture.outside.join("trusted_keys");
+        std::os::unix::fs::symlink(&public, &decoy).expect("symlink");
+        // The link itself is outside the repository; only resolving it tells the
+        // truth about where the bytes live.
+        assert!(!decoy.starts_with(&fixture.root));
+
+        let trusted = TrustedKeys::from_path(&decoy).expect("keys parse through the link");
+        let err = fixture.verify_with(&trusted).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
+        assert!(err.message.contains("inside the repository under review"), "{}", err.message);
+        assert!(!fixture.extractor_ran(), "refused before running the extractor");
+    }
+
+    /// A repository root reached through a symlink still contains its own files.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_repository_root_canonicalizes_to_the_same_repository() {
+        let fixture = TrustFixture::new();
+        let in_repo = fixture.root.join(".symbol-gate/ci-trust");
+        let (_private, public) = fixture.keypair(&in_repo, "attacker");
+
+        let alias = fixture.outside.join("repo-alias");
+        std::os::unix::fs::symlink(&fixture.root, &alias).expect("symlink");
+        let aliased = RepoPaths::new(&alias);
+
+        let trusted = TrustedKeys::from_path(&public).expect("keys parse");
+        // Textually, `<outside>/repo-alias` is not a prefix of `<root>/...`;
+        // only canonicalizing both sides gets this right.
+        let err = trusted.ensure_outside_repository(&aliased.root).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
+    }
+
+    /// `verify` refuses an unnamed user store before running any extractor.
+    #[test]
+    fn an_unnamed_user_store_is_refused_before_the_extractor_runs() {
+        let fixture = TrustFixture::new();
+        let home = fixture.outside.join("home");
+        let (_private, public) = fixture.keypair(&home, "approver");
+        let user = UserPaths { root: home.clone() };
+        std::fs::copy(&public, user.trust_store()).expect("store the key");
+
+        // Genuinely outside the repository, and a real key — the only thing
+        // wrong with it is that nobody named it.
+        let trusted = TrustedKeys::from_user_store(&user).expect("keys parse");
+        assert!(!trusted.is_empty());
+        assert!(trusted.source.path().is_some());
+
+        let err = fixture.verify_with(&trusted).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
+        assert!(err.message.contains("not consulted by default"), "{}", err.message);
+        assert!(err.message.contains("--trusted-key"), "{}", err.message);
+        assert!(
+            !fixture.extractor_ran(),
+            "an unnamed trust source must not buy the repository a chance to run its own code"
+        );
+
+        // Naming the same store makes it acceptable, which proves the refusal is
+        // about provenance and not about the keys.
+        let named = TrustedKeys::from_named_user_store(&user).expect("keys parse");
+        let err = fixture.verify_with(&named).unwrap_err();
+        assert_eq!(err.code, ErrorCode::NoBaseline, "past the trust checks");
+    }
+
+    /// `load_trusted_keys` will not reach for the user store on its own.
+    #[test]
+    fn load_trusted_keys_refuses_to_choose_a_trust_root() {
+        let fixture = TrustFixture::new();
+        let home = fixture.outside.join("home");
+        let (_private, public) = fixture.keypair(&home, "approver");
+        let user = UserPaths { root: home.clone() };
+        std::fs::copy(&public, user.trust_store()).expect("store the key");
+
+        let err = load_trusted_keys(&fixture.paths, None, &user, false).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
+        assert!(err.message.contains("not consulted by default"), "{}", err.message);
+
+        // Opted into, the same store loads and is named.
+        let keys = load_trusted_keys(&fixture.paths, None, &user, true).expect("opted in");
+        assert!(keys.source.is_named());
+        assert_eq!(keys.source.path(), Some(user.trust_store().as_path()));
+    }
+
+    /// An explicit `--trusted-key` pointing into the checkout is refused.
+    #[test]
+    fn an_explicit_key_path_inside_the_repository_is_refused() {
+        let fixture = TrustFixture::new();
+        let in_repo = fixture.root.join(".symbol-gate");
+        let (_private, public) = fixture.keypair(&in_repo, "reviewer");
+
+        let err = load_trusted_keys(&fixture.paths, Some(&public), &fixture.user_stub(), false)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
+        assert!(err.message.contains("inside the repository under review"), "{}", err.message);
+    }
+
+    /// A trust source that cannot be resolved is an error, never a pass.
+    #[test]
+    fn an_unresolvable_trust_source_is_refused_rather_than_assumed_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let trusted = TrustedKeys {
+            keys: one_trusted_key().keys,
+            source: TrustSource::Named { path: root.join("vanished/keys.npub") },
+        };
+        let err = trusted.ensure_outside_repository(&root).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
+        assert!(err.message.contains("cannot resolve"), "{}", err.message);
+
+        // And an unresolvable *repository root* is refused for the same reason.
+        let real = dir.path().join("keys.npub");
+        std::fs::write(&real, format!("{}\n", one_trusted_key().keys[0].fingerprint)).unwrap();
+        let outside = TrustedKeys {
+            keys: trusted.keys.clone(),
+            source: TrustSource::Named { path: real },
+        };
+        let err = outside
+            .ensure_outside_repository(Path::new("/nonexistent-symbol-gate-root"))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
+    }
+
+    /// A sibling directory whose name merely starts with the root is outside it.
+    #[test]
+    fn containment_compares_path_components_not_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("repo");
+        let sibling = base.join("repo-elsewhere");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        let key = sibling.join("keys.pub");
+        std::fs::write(&key, b"# no keys\n").unwrap();
+
+        let trusted = TrustedKeys {
+            keys: Vec::new(),
+            source: TrustSource::Named { path: key },
+        };
+        trusted.ensure_outside_repository(&root).expect("`repo-elsewhere` is not inside `repo`");
+    }
+
+    /// A caller-built set has no path, so containment has nothing to check.
+    #[test]
+    fn a_caller_built_set_is_named_and_uncheckable() {
+        let keys = one_trusted_key();
+        assert!(keys.source.is_named());
+        assert_eq!(keys.source.path(), None);
+        keys.ensure_named().expect("a caller vouches for its own keys");
+        keys.ensure_outside_repository(Path::new("/nonexistent"))
+            .expect("no path means nothing to resolve");
+    }
+
     #[test]
     fn load_trusted_keys_with_neither_source_is_trusted_key_missing() {
         let dir = tempfile::tempdir().unwrap();
         let user = UserPaths { root: dir.path().join("symbol-gate") };
-        let err = load_trusted_keys(None, &user).unwrap_err();
+        let paths = RepoPaths::new(dir.path());
+        let err = load_trusted_keys(&paths, None, &user, true).unwrap_err();
         assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
         assert!(err.message.contains("--trusted-key"));
     }
@@ -621,7 +1184,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let user = UserPaths { root: dir.path().join("symbol-gate") };
         let missing = dir.path().join("absent.pub");
-        let err = load_trusted_keys(Some(&missing), &user).unwrap_err();
+        let paths = RepoPaths::new(dir.path());
+        let err = load_trusted_keys(&paths, Some(&missing), &user, false).unwrap_err();
         assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
         assert!(err.message.contains("absent.pub"));
     }

@@ -25,9 +25,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { ApiError, StaleWriteError } from "@/api/errors";
-import { isStaleWriteError, toApiError } from "@/api/errors";
+import type { ApiError } from "@/api/errors";
+import { StaleWriteError, isStaleWriteError, toApiError } from "@/api/errors";
 import type { ItemMutation, MutationResult, ReviewItemView } from "@/api/types";
+import type { MutationOutcome } from "@/state/session";
+
+import type { DecisionsApi } from "./decisionModel";
 
 /** What the host wants to hear about. */
 export interface DecisionCallbacks {
@@ -96,8 +99,12 @@ export function useItemMutation(
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
 
+  // Refreshed after every render so `run` can stay stable while the host passes
+  // fresh closures. Every read happens in an event handler, after paint.
   const latestCallbacks = useRef(callbacks);
-  latestCallbacks.current = callbacks;
+  useEffect(() => {
+    latestCallbacks.current = callbacks;
+  });
 
   const mounted = useRef(true);
   useEffect(() => {
@@ -155,4 +162,82 @@ export function useItemMutation(
   }, []);
 
   return { run, pending, failure, resetFailure };
+}
+
+// ---------------------------------------------------------------------------
+// Wiring the components to F-CLIENT's session store
+// ---------------------------------------------------------------------------
+
+/**
+ * The item half of `SessionActions` in `@/state/session`.
+ *
+ * Declared structurally so this module depends on four method signatures rather
+ * than on the whole store interface.
+ */
+export interface ItemDecisionActions {
+  approveItem(itemId: string): Promise<MutationOutcome>;
+  unapproveItem(itemId: string): Promise<MutationOutcome>;
+  requestFeedback(itemId: string, message: string): Promise<MutationOutcome>;
+  clearFeedback(itemId: string): Promise<MutationOutcome>;
+}
+
+/**
+ * Drive the decision controls from the session store instead of the raw client.
+ *
+ * Pass the result as the `api` prop and the store keeps ownership of the
+ * authoritative session: it looks the digest and the revision up in the session
+ * it currently holds — stricter than trusting a component's copy — and it
+ * applies the reply, refetches on `session_replaced`, and records the stale
+ * notice itself.
+ *
+ * The component still submits one item and only one item. This adapter takes an
+ * item id and returns a single-item result; like everything else in this
+ * module, it has nowhere to put a second one.
+ *
+ * `session_replaced` arrives with no row and no revision the caller can trust,
+ * so the translated result carries the revision the caller sent and a `null`
+ * item. That is the honest reading: the store has already refetched, and the
+ * component must not advance selection against an index that no longer means
+ * anything.
+ */
+export function decisionsApiFromActions(actions: ItemDecisionActions): DecisionsApi {
+  function translate(outcome: MutationOutcome, sentRevision: number): MutationResult {
+    switch (outcome.kind) {
+      case "applied":
+        return {
+          schema_version: 1,
+          api_version: 1,
+          revision: outcome.revision,
+          item: outcome.item,
+          session_replaced: false,
+        };
+      case "session_replaced":
+        return {
+          schema_version: 1,
+          api_version: 1,
+          revision: sentRevision,
+          item: null,
+          session_replaced: true,
+        };
+      case "stale":
+        // Rethrown rather than returned: the component's own stale path is what
+        // clears the in-flight state and shows the one-line notice.
+        throw new StaleWriteError("session_stale", outcome.message);
+      case "failed":
+        throw outcome.error;
+    }
+  }
+
+  return {
+    approveItem: (target) =>
+      actions.approveItem(target.item_id).then((o) => translate(o, target.session_revision)),
+    unapproveItem: (target) =>
+      actions.unapproveItem(target.item_id).then((o) => translate(o, target.session_revision)),
+    requestFeedback: (target, message) =>
+      actions
+        .requestFeedback(target.item_id, message)
+        .then((o) => translate(o, target.session_revision)),
+    clearFeedback: (target) =>
+      actions.clearFeedback(target.item_id).then((o) => translate(o, target.session_revision)),
+  };
 }

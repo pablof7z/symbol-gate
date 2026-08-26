@@ -192,6 +192,27 @@
   }
 }
 
+@layer base {
+  /*
+   * Radix's ScrollArea renders these four declarations itself, in a <style>
+   * element it mounts with every viewport. Our CSP has no 'unsafe-inline', so
+   * that element is dropped and the native scrollbars would stay visible
+   * alongside Radix's own. The selectors are plain attribute selectors, so they
+   * behave identically from this stylesheet; the primitive's inert copy is
+   * harmless. Removing these re-breaks every ScrollArea in production only —
+   * tests will not catch it.
+   */
+  [data-radix-scroll-area-viewport] {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  [data-radix-scroll-area-viewport]::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 @layer components {
   /*
    * State markers. Each of these carries its glyph through `content`, so a

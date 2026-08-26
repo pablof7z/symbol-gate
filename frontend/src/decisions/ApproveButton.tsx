@@ -125,7 +125,7 @@ export function ApproveButton({
       {affordance.kind === "undo" ? (
         <>
           {/* Decision state is spelled out, never carried by colour alone. */}
-          <p className="text-sm text-muted-foreground">Approved in this review session.</p>
+          <p className="text-sm text-muted-foreground">Approved.</p>
           <Button
             type="button"
             variant="outline"

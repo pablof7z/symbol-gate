@@ -154,8 +154,12 @@ function handlerFor(key: string, handlers: ShortcutHandlers): (() => void) | und
 export function useShortcuts(options: UseShortcutsOptions): void {
   const { enabled = true, eventTarget } = options;
 
+  // Handlers are read through a ref that is refreshed after every render, so a
+  // caller may pass fresh closures without rebinding the document listener.
   const latest = useRef(options);
-  latest.current = options;
+  useEffect(() => {
+    latest.current = options;
+  });
 
   useEffect(() => {
     if (!enabled) return;

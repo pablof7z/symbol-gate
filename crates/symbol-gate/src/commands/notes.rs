@@ -21,6 +21,9 @@ pub fn run(ctx: &Ctx, command: &NotesCommand) -> Result<Outcome> {
         NotesCommand::Edit { symbol_key, body_file, if_unchanged } => {
             edit(ctx, symbol_key, body_file, if_unchanged.as_deref())
         }
+        NotesCommand::Migrate { from_symbol_key, to_symbol_key } => {
+            migrate(ctx, from_symbol_key, to_symbol_key)
+        }
     }
 }
 
@@ -144,6 +147,54 @@ fn edit(
             body_bytes: body.len(),
         },
         vec![location.path],
+    )
+}
+
+/// What copying a note to another symbol did.
+#[derive(Debug, Serialize)]
+struct NoteMigrateResult {
+    /// The symbol whose note was copied.
+    from_symbol_key: SymbolKey,
+    /// The symbol that received the copy.
+    to_symbol_key: SymbolKey,
+    /// Repository-relative path of the new note.
+    path: String,
+    /// SHA-256 of the new note's exact bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_digest: Option<String>,
+    /// Always true: the original note stays on disk as history.
+    source_preserved: bool,
+    /// What migrating does and does not assert.
+    note: &'static str,
+}
+
+/// What a migration asserts, stated wherever one happens.
+const MIGRATE_NOTE: &str = "the original note is preserved as history rather than moved. Migrating records the reviewer's assertion that two symbols are connected; it is not a claim by Symbol Gate that they are the same declaration, because a rename is a removal plus an addition and nothing here detects renames.";
+
+/// Copy one symbol's note to another symbol key.
+fn migrate(ctx: &Ctx, from: &SymbolKey, to: &SymbolKey) -> Result<Outcome> {
+    let workspace = workspace()?;
+    // An existing destination note is refused rather than overwritten, and a
+    // missing source is refused rather than silently creating an empty note.
+    let location = notes::migrate(workspace.paths(), from, to)?;
+    ctx.progress(format!("wrote {}", location.path));
+
+    let source = notes::locate(workspace.paths(), from)?;
+    Outcome::lines(
+        &NoteMigrateResult {
+            from_symbol_key: from.clone(),
+            to_symbol_key: to.clone(),
+            path: location.path.clone(),
+            content_digest: location.content_digest,
+            source_preserved: source.exists,
+            note: MIGRATE_NOTE,
+        },
+        vec![
+            format!("copied {from} note to {to}"),
+            location.path,
+            format!("{} still has its own note", from),
+            "this records your assertion that the two are connected, not a rename".to_string(),
+        ],
     )
 }
 

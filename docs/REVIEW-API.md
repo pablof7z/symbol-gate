@@ -330,19 +330,130 @@ Every mutation returns the authoritative replacement state.
 the client must refetch `GET /session`. Otherwise `item` carries the single
 authoritative row that changed.
 
+### Signing is two-phase, and the browser signs
+
+Approval evidence is a **Nostr signature produced through NIP-07**. It is the only
+signature scheme; there is no other, and no fallback.
+
+The reviewer's key lives in their NIP-07 browser extension. The page calls
+`window.nostr.signEvent()`; the extension holds the private key and returns a
+signed event. **The private key never enters page JavaScript, the frontend
+bundle, an API payload, or the repository** — which is the same guarantee as
+before, reached a different way.
+
+That makes signing two round trips instead of one:
+
+1. `POST /sign/prepare` — the server rescans, revalidates readiness, and returns
+   the **exact unsigned event** to sign. It signs nothing itself.
+2. The page calls `window.nostr.signEvent(unsigned_event)`.
+3. `POST /sign/complete` — the server verifies the returned event's signature,
+   checks the signing pubkey is trusted, checks the event's content is byte-identical
+   to what it issued, and only then stores the approval.
+
+The server **must not** accept a `/sign/complete` whose content it did not issue
+in a `/sign/prepare` for the same session revision. A browser that can choose the
+bytes being signed can approve a surface nobody reviewed.
+
+### `UnsignedEvent`
+
+A NIP-01 event awaiting a signature:
+
+```ts
+{ kind: 29999,
+  created_at: number,
+  tags: string[][],     // [["d", "<repository_id>"], ["symbol-gate", "v1"]]
+  content: string }     // the canonical ApprovalStatement JSON, verbatim
+```
+
+Kind **29999** plus the `["symbol-gate", "v1"]` tag are the cross-protocol-reuse
+defense: a Nostr note the reviewer signed for any other purpose must never verify
+as an approval. Both are enforced on signing and on verification.
+
+The page passes this object to `window.nostr.signEvent()` **unmodified** — it must
+not add, drop, reorder, or reserialize a field. The event id is
+`sha256` of the NIP-01 serialization of exactly these values, so a single
+re-serialization of `content` breaks the signature by design, and the server
+refuses content it did not issue.
+
+### The pre-sign confirmation is the last human checkpoint
+
+The extension prompt shows `content`, which is a repository id, two 64-character
+digests, and a sequence number. **Nobody can look at `surface_sha256: a3f2…` and
+tell whether it means what they just reviewed.** The extension dialog is
+therefore not a review step, and nothing may be built as though it were.
+
+The meaningful check happens on the page, immediately before `signEvent()` is
+called. That screen states in human terms what is about to be approved — the
+counts, a sample of the symbols, and whether the policy changed — and it is the
+same screen the baseline and policy-change confirmations live on.
+
+This is also why carried approvals must render distinctly. Signing is one click
+further from the review than it was, so "you approved this" versus "this was
+already approved when you got here" is carrying more weight.
+
+### `SignedEvent`
+
+What the extension returns, sent back verbatim:
+
+```ts
+{ id: string, pubkey: string, kind: number, created_at: number,
+  tags: string[][], content: string, sig: string }
+```
+
+### `PrepareResult`
+
+```ts
+{ state: "ready", unsigned_event: UnsignedEvent, session_revision: number }
+| { state: "blocked", readiness: Readiness, message: string }
+| { state: "stale", revision: number, message: string }
+```
+
 ### `SignResult`
 
 ```ts
 { state: "signed", surface_digest: string, sequence: number,
-  signer_hint: string | null, revision: number }
+  signer_pubkey: string, revision: number }
 | { state: "blocked", readiness: Readiness, message: string }
 | { state: "stale", revision: number, message: string }
-| { state: "signer_failed", message: string }
+| { state: "signer_untrusted", message: string }
+| { state: "signature_invalid", message: string }
 ```
 
-`signer_failed` covers signer failure, unavailability, and user cancellation. Its
-`message` is a sanitized one-line reason — never raw signer output, never a path.
-On `signer_failed` and `stale`, every review decision survives untouched.
+`signer_pubkey` is the signing key as an `npub1…` — public information, and the
+only key identity the browser ever handles.
+
+**Never render an npub as an identity claim.** A valid signature proves
+possession of a key, not that any named person reviewed anything. An npub looks
+like a person in a way an SSH fingerprint did not, which makes this easier to get
+wrong and no less wrong.
+
+**No field anywhere in the application may accept an `nsec1…`.** There is no
+input that wants one. If one is ever pasted into a text field, treat it as the
+leaked bearer secret it is: refuse it, say the key should be rotated, and do not
+transmit it.
+
+`signer_untrusted` means the signature verified but the key is not among the
+trusted keys, which come from user-local configuration or a CLI path — **never
+from anywhere under the repository, and never from the browser.** A key named by
+repository contents has no authority.
+
+On every non-`signed` state, and on the reviewer declining the extension prompt,
+**every review decision survives untouched** and no approval evidence is claimed.
+
+### NIP-07 failure states the frontend owns
+
+These never reach the server, so they are the page's to render:
+
+- **No extension.** `window.nostr` is undefined. Say plainly that signing needs a
+  NIP-07 extension; do not offer another scheme, because there is not one.
+- **The reviewer declines the prompt.** Not an error — the ordinary way to
+  abandon a signature. Return to the review surface with every decision intact
+  and no alarm.
+- **The extension throws or never resolves.** A concrete message, decisions
+  intact, and the reviewer can try again.
+
+The page must never hold, log, or render a private key, and must never ask for
+one. NIP-07 exposes `getPublicKey()` and `signEvent()`; nothing else is used.
 
 ## Endpoints
 
@@ -363,7 +474,8 @@ and `Cache-Control: no-store`.
 | GET | `/presets` | — | `{presets: {id, text}[]}` |
 | POST | `/presets/save` | `{presets: {id, text}[]}` | `{presets: {id, text}[]}` |
 | POST | `/rescan` | `{}` | `MutationResult` (`session_replaced: true`) |
-| POST | `/sign` | `{session_revision, accept_baseline, accept_policy_change}` | `SignResult` |
+| POST | `/sign/prepare` | `{session_revision, accept_baseline, accept_policy_change}` | `PrepareResult` |
+| POST | `/sign/complete` | `{session_revision, event}` | `SignResult` |
 | GET | `/events` | — | `text/event-stream` |
 
 Notes:
@@ -376,8 +488,11 @@ Notes:
   calls.
 - `/labels/set` regenerates the surface, so the response never claims the old
   revision is still current.
-- `/sign` **always** rescans before invoking the signer. If the rescan changes the
-  item set, it returns `stale` and does not sign.
+- `/sign/prepare` **always** rescans before issuing an unsigned event. If the
+  rescan changes the item set, it returns `stale` and issues nothing.
+- `/sign/complete` verifies the returned event's signature, that the signing
+  pubkey is trusted, and that the content is byte-identical to what
+  `/sign/prepare` issued for this session revision. Any mismatch stores nothing.
 - `accept_baseline` must be `true` when `mode === "baseline"`; otherwise `/sign`
   returns `blocked`. This is the single baseline grandfathering confirmation.
 - `accept_policy_change` must be `true` when `policy.changed_since_signed` is

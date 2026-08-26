@@ -2,6 +2,11 @@
 //!
 //! Operates on the user-local trust store only. Repository contents never name a
 //! trusted key.
+//!
+//! Keys are Nostr x-only public keys, written as `npub1...` or 64 lowercase hex.
+//! Nothing here accepts a private key: an `nsec1...` is refused loudly, because
+//! unlike a private key file it is a bearer secret that travels as text and
+//! lands in shell history the moment it is mistyped.
 
 use serde::Serialize;
 use symbol_gate_core::signing::{self, TrustedKeys};
@@ -24,7 +29,7 @@ pub fn run(ctx: &Ctx, command: &TrustCommand) -> Result<Outcome> {
 /// One key in the user-local trust store.
 #[derive(Debug, Serialize)]
 struct TrustedKeyRow {
-    /// The key's OpenSSH SHA-256 fingerprint.
+    /// The key's `npub`, which is the form a human recognizes.
     fingerprint: String,
     /// Where the key was loaded from.
     source: String,
@@ -35,9 +40,9 @@ struct TrustedKeyRow {
 struct TrustAddResult {
     /// Absolute path of the user-local trust store.
     trust_store: String,
-    /// Fingerprints newly added by this invocation.
+    /// Keys newly added by this invocation, as `npub`s.
     added: Vec<String>,
-    /// Fingerprints already present, which were left alone.
+    /// Keys already present, as `npub`s, which were left alone.
     already_trusted: Vec<String>,
 }
 
@@ -50,6 +55,34 @@ struct TrustListResult {
     keys: Vec<TrustedKeyRow>,
 }
 
+/// The refusal for a Nostr private key where a public key belongs.
+///
+/// Worth its own message rather than a parse failure: an `nsec` is a bearer
+/// secret in plain text, so by the time it reaches this function it has already
+/// been on a command line and is very likely in a shell history file. Telling
+/// the user only that the key was rejected would leave a live secret exposed.
+fn private_key_pasted(line: &str, source: &str, line_number: usize) -> Option<Error> {
+    if !line.starts_with("nsec1") {
+        return None;
+    }
+    Some(
+        Error::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "{source}:{line_number} is an nsec — a Nostr *private* key — where a public key \
+                 (npub1... or 64 hex) belongs. Symbol Gate never stores or transmits a private \
+                 key, and it was not stored here. Treat that key as compromised: it has been in \
+                 a file you named on a command line, so it is probably in your shell history \
+                 too. Rotate it, and give the new npub to whoever trusts your approvals."
+            ),
+        )
+        .with_detail(ErrorDetail::File(source.to_string()))
+        // The key itself is deliberately absent from every detail: this error is
+        // rendered to a terminal and may be captured into a log.
+        .with_detail(ErrorDetail::Note("the key itself is not repeated here".to_string())),
+    )
+}
+
 /// Add a public key to the user-local trust store.
 fn add(ctx: &Ctx, user: &UserPaths, pubkey_path: &std::path::Path) -> Result<Outcome> {
     let text = std::fs::read_to_string(pubkey_path).map_err(|e| Error::io(pubkey_path, e))?;
@@ -57,7 +90,7 @@ fn add(ctx: &Ctx, user: &UserPaths, pubkey_path: &std::path::Path) -> Result<Out
     if incoming.is_empty() {
         return Err(Error::new(
             ErrorCode::InvalidArgument,
-            format!("no OpenSSH public key in {}", pubkey_path.display()),
+            format!("no Nostr public key in {}", pubkey_path.display()),
         )
         .with_detail(ErrorDetail::File(pubkey_path.display().to_string())));
     }
@@ -141,7 +174,7 @@ fn list(user: &UserPaths) -> Result<Outcome> {
     )
 }
 
-/// Parse `authorized_keys`-style text into (line, fingerprint) pairs.
+/// Parse a trusted-key file into (line, npub) pairs.
 ///
 /// A line that is not a usable public key fails the whole read rather than being
 /// skipped: a trust store nobody can fully parse must not be believed.
@@ -152,13 +185,18 @@ fn parse_key_lines(text: &str, source: &str) -> Result<Vec<(String, String)>> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let fingerprint = signing::fingerprint(line).map_err(|err| {
+        if let Some(secret) = private_key_pasted(line, source, index + 1) {
+            return Err(secret);
+        }
+        let fingerprint = symbol_gate_core::nostr::PublicKey::parse(line)
+            .map(|key| key.to_npub())
+            .map_err(|err| {
             Error::new(
                 err.code,
                 format!("{source}:{}: {}", index + 1, err.message),
             )
             .with_detail(ErrorDetail::File(source.to_string()))
-        })?;
+            })?;
         keys.push((line.to_string(), fingerprint));
     }
     Ok(keys)

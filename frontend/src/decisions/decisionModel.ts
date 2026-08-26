@@ -315,6 +315,22 @@ export function normalizeFeedbackMessage(draft: string): string {
   return draft.trim();
 }
 
+/**
+ * A stable id for a saved preset, derived from its own text (FNV-1a, 32-bit).
+ *
+ * Content-derived rather than random so that saving the same sentence twice
+ * produces the same id and is recognisable as a duplicate, and so that the
+ * user-local file this ends up in is byte-stable for identical input.
+ */
+export function presetId(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `p${hash.toString(16).padStart(8, "0")}`;
+}
+
 /** The composer's starting text for an item: its current feedback, or empty. */
 export function feedbackDraftFor(item: ReviewItemView | null | undefined): string {
   return item?.feedback?.message ?? "";

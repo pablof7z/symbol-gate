@@ -15,7 +15,7 @@
  */
 
 import type { CSSProperties } from "react";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -23,11 +23,13 @@ import {
   CHANGE_GLYPH,
   DECISION_GLYPH,
   HIDDEN_WORK_GLYPH,
+  formatRow,
   rowAccessibleName,
 } from "./rowFormat";
-import type { RowContent, ShapeSlot } from "./rowFormat";
+import type { ShapeSlot } from "./rowFormat";
 import type { TreeRow } from "./rowModel";
 import { TypeLink } from "./TypeLink";
+import type { ReviewItemView } from "./types";
 
 /** Left padding of the first level, in pixels. */
 const GUTTER = 6;
@@ -36,7 +38,8 @@ const INDENT = 14;
 
 export interface SymbolRowProps {
   row: TreeRow;
-  content: RowContent;
+  /** The review item this row decides, undefined for unchanged context. */
+  item: ReviewItemView | undefined;
   /** Position among the visible rows; the tree's focus target. */
   index: number;
   /** DOM id, stable per visible position. */
@@ -83,7 +86,7 @@ function slotSegments(slot: ShapeSlot, slotAt: number, ctx: SlotContext) {
 function SymbolRowImpl(props: SymbolRowProps) {
   const {
     row,
-    content,
+    item,
     index,
     rowId,
     selected,
@@ -94,6 +97,10 @@ function SymbolRowImpl(props: SymbolRowProps) {
     onToggle,
   } = props;
   const { node } = row;
+
+  // Formatting lives inside the memoized row so approving one item reformats
+  // exactly one row, not the whole projection.
+  const content = useMemo(() => formatRow(node, item), [node, item]);
 
   const style: CSSProperties = {
     height: rowHeight,

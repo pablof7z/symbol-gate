@@ -351,9 +351,12 @@ pub struct Shape {
     /// Normalized default value text, when the language declares one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_value: Option<String>,
-    /// Declared parameter count for callables.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub arity: Option<u32>,
+    // A callable deliberately carries no parameter count. Any parent field
+    // derived from its children would make adding one parameter produce two
+    // review items — the parameter, and the callable — which is the redundant
+    // parent approval the child-independent design exists to prevent. The
+    // parameter nodes themselves are the record, and they carry their own
+    // positions.
     /// Sorted, deduplicated declaration modifiers such as `async` or `readonly`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modifiers: Vec<String>,

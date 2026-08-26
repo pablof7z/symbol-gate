@@ -1,6 +1,6 @@
 //! The canonical symbol surface: a deterministic tree of real declarations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -66,8 +66,17 @@ impl Surface {
     /// one id. Neither is caught anywhere else, so every deserialization site
     /// must call this.
     ///
-    /// Deliberately not a repair: re-sorting here would turn a tampered file
-    /// into a valid one, which is the opposite of what evidence is for.
+    /// It also checks that every `parent_key` resolves to a node in this same
+    /// surface. That holds by construction on the produce side — `build_surface`
+    /// reparents every orphan through `nearest_surviving` — so it costs nothing
+    /// on well-formed input and fires only on a tampered file or an adapter bug.
+    /// A dangling parent would make `ancestors_of` return a chain that stops
+    /// short without saying so, and the reviewer would approve an item believing
+    /// it sits somewhere it does not.
+    ///
+    /// Deliberately not a repair: re-sorting here, or dropping an unresolvable
+    /// parent, would turn a tampered file into a valid one, which is the
+    /// opposite of what evidence is for.
     pub fn validate(&self) -> Result<()> {
         if self.schema_version != SURFACE_SCHEMA_VERSION {
             return Err(Error::new(
@@ -100,6 +109,33 @@ impl Surface {
                 ]));
             }
         }
+
+        // A dangling `parent_key` is not a hang risk: nothing in core walks
+        // `parent_key` transitively. `ancestors_of` goes through
+        // `SymbolKey::ancestors`, which shortens the key string on every step
+        // and therefore always terminates, even on a parent cycle. This check is
+        // about the *correctness of review context*, not about termination.
+        let keys: BTreeSet<&SymbolKey> = self.nodes.iter().map(|node| &node.key).collect();
+        for node in &self.nodes {
+            if let Some(parent) = &node.parent_key {
+                if !keys.contains(parent) {
+                    return Err(Error::new(
+                        ErrorCode::ApprovalEvidenceInvalid,
+                        format!(
+                            "surface document says `{}` has parent `{parent}`, which is not a \
+                             node in the same surface; the item would be reviewed under an \
+                             ancestor chain that silently stops short of where it claims to sit",
+                            node.key
+                        ),
+                    )
+                    .with_details([
+                        ErrorDetail::Symbol(node.key.to_string()),
+                        ErrorDetail::Symbol(parent.to_string()),
+                    ]));
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -162,7 +198,9 @@ mod tests {
         let key = SymbolKey::new(key);
         CanonicalNode {
             language: "rust".into(),
-            parent_key: key.parent(),
+            // A language root is not a declared node, so a top-level symbol has
+            // no parent in the surface - which is what `validate` requires.
+            parent_key: key.parent().filter(|p| !p.as_str().ends_with("::")),
             key,
             name: name.into(),
             kind: SymbolKind::Struct,
@@ -219,6 +257,43 @@ mod tests {
         let err = surface.validate().unwrap_err();
         assert_eq!(err.code, ErrorCode::ApprovalEvidenceInvalid);
         assert!(err.message.contains("more than once"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_real_ancestor_chain_validates() {
+        let mut child = node("rust::pkg:a/struct:B", "B");
+        child.parent_key = Some(SymbolKey::new("rust::pkg:a"));
+        let surface = Surface::new(1, vec![node("rust::pkg:a", "a"), child]);
+        surface.validate().unwrap();
+        assert_eq!(surface.ancestors_of(&SymbolKey::new("rust::pkg:a/struct:B")).len(), 1);
+    }
+
+    #[test]
+    fn a_parent_key_naming_no_node_in_the_surface_is_rejected() {
+        // `ancestors_of` would return a chain that stops short without saying
+        // so, and the item would be reviewed under context it does not have.
+        let mut orphan = node("rust::pkg:a/struct:B", "B");
+        orphan.parent_key = Some(SymbolKey::new("rust::pkg:a"));
+        let surface = Surface::new(1, vec![orphan]);
+        let err = surface.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCode::ApprovalEvidenceInvalid);
+        assert!(err.message.contains("rust::pkg:a/struct:B"), "{}", err.message);
+        assert!(err.message.contains("not a node in the same surface"), "{}", err.message);
+        assert!(err.details.contains(&ErrorDetail::Symbol("rust::pkg:a".into())));
+    }
+
+    #[test]
+    fn a_parent_cycle_is_rejected_without_hanging() {
+        // Nothing in core walks `parent_key` transitively, so a cycle cannot
+        // hang the walk; it is caught here as ordinary unresolvable context.
+        let mut a = node("rust::struct:A", "A");
+        let mut b = node("rust::struct:B", "B");
+        a.parent_key = Some(SymbolKey::new("rust::struct:B"));
+        b.parent_key = Some(SymbolKey::new("rust::struct:Missing"));
+        let surface = Surface::new(1, vec![a, b]);
+        assert_eq!(surface.validate().unwrap_err().code, ErrorCode::ApprovalEvidenceInvalid);
+        // The ancestor walk itself terminates regardless.
+        assert!(surface.ancestors_of(&SymbolKey::new("rust::struct:A")).is_empty());
     }
 
     #[test]

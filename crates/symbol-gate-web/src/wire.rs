@@ -20,7 +20,9 @@ use symbol_gate_core::error::{Error, ErrorDetail};
 use symbol_gate_core::review::{ReviewItem, SigningReadiness};
 use symbol_gate_core::symbol::{CanonicalNode, Origin};
 
-use crate::engine::{EngineNote, EngineSignOutcome, FeedbackPreset, RepositoryIdentity};
+use crate::engine::{
+    EngineNote, EngineSignOutcome, FeedbackPreset, RepositoryIdentity, SignedEvent, UnsignedEvent,
+};
 use crate::{API_VERSION, SCHEMA_VERSION};
 
 pub use symbol_gate_core::diff::DiffOp;
@@ -64,10 +66,8 @@ pub struct Shape {
     /// Normalized default value text, absent when the declaration has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_value: Option<String>,
-    /// Declared parameter count, absent for non-callables.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub arity: Option<u32>,
     /// Sorted declaration modifiers.
+    #[serde(default)]
     pub modifiers: Vec<String>,
     /// Sorted declared bounds, supertraits, or extends clauses.
     pub bounds: Vec<String>,
@@ -82,7 +82,6 @@ impl Shape {
             return_type: shape.return_type.clone(),
             payload: shape.payload.clone(),
             default_value: shape.default_value.clone(),
-            arity: shape.arity,
             modifiers: shape.modifiers.clone(),
             bounds: shape.bounds.clone(),
         }
@@ -651,8 +650,13 @@ pub enum SignResult {
         surface_digest: String,
         /// The approval sequence this signature advanced to.
         sequence: u64,
-        /// Informational signer identity, `null` when the signer reported none.
-        signer_hint: Option<String>,
+        /// The `npub` that signed.
+        ///
+        /// Public information, and the only key identity that reaches the
+        /// browser. Never rendered as an identity claim: a valid signature
+        /// proves possession of a key, not that a named person reviewed
+        /// anything — which an `npub` invites in a way a fingerprint did not.
+        signer_pubkey: String,
         /// The session revision after signing.
         revision: u64,
     },
@@ -670,8 +674,17 @@ pub enum SignResult {
         /// One sanitized line explaining that the work changed underfoot.
         message: String,
     },
-    /// The signer failed, was unavailable, or the user cancelled it.
-    SignerFailed {
+    /// The signature verified, but its key is not trusted.
+    ///
+    /// Distinct from an invalid signature: the cryptography was fine and the
+    /// key is the problem, and a reviewer who cannot tell those apart cannot
+    /// tell "add this key" from "something is wrong".
+    SignerUntrusted {
+        /// One sanitized line naming the untrusted key.
+        message: String,
+    },
+    /// The event did not verify, or was not the one this session issued.
+    SignatureInvalid {
         /// One sanitized line. Never raw signer output and never a path.
         message: String,
     },
@@ -683,9 +696,10 @@ impl SignResult {
         SignResult::Signed {
             surface_digest: outcome.surface_digest.clone(),
             sequence: outcome.sequence,
-            // Sanitized because a signer hint is signer-supplied text: it can
-            // carry a key path, and it carries no authority worth the risk.
-            signer_hint: outcome.signer_hint.as_deref().map(sanitize_message),
+            // Not sanitized: a pubkey is 64 hex characters or an `npub`, both
+            // produced by this process from a verified signature rather than
+            // copied out of signer-supplied text.
+            signer_pubkey: outcome.signer_pubkey.clone(),
             revision,
         }
     }
@@ -700,10 +714,148 @@ impl SignResult {
         SignResult::Stale { revision, message: sanitize_message(message) }
     }
 
-    /// A signer failure, unavailability, or cancellation.
-    pub fn signer_failed(message: &str) -> SignResult {
-        SignResult::SignerFailed { message: sanitize_message(message) }
+    /// A signature that verified under a key nobody trusts.
+    pub fn signer_untrusted(message: &str) -> SignResult {
+        SignResult::SignerUntrusted { message: sanitize_message(message) }
     }
+
+    /// A signature that did not verify, or an event this session never issued.
+    pub fn signature_invalid(message: &str) -> SignResult {
+        SignResult::SignatureInvalid { message: sanitize_message(message) }
+    }
+}
+
+/// A Nostr event awaiting the reviewer's NIP-07 signature.
+///
+/// Handed to the page and passed to `window.nostr.signEvent()` **unmodified**.
+/// The event id is the SHA-256 of the NIP-01 serialization of exactly these
+/// values, so a field the page adds, drops, reorders, or re-serializes produces
+/// a signature over something this process never issued — and `complete_sign`
+/// refuses exactly that.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsignedEventView {
+    /// The Nostr event kind. Always 29999 for a Symbol Gate approval.
+    ///
+    /// The kind and the `["symbol-gate", "v1"]` tag together are what stop a
+    /// note the reviewer signed for some other purpose from ever verifying as
+    /// an approval.
+    pub kind: u32,
+    /// Seconds since the Unix epoch, chosen by this process.
+    pub created_at: i64,
+    /// Indexable tags: `[["d", <repository_id>], ["symbol-gate", "v1"]]`.
+    pub tags: Vec<Vec<String>>,
+    /// The canonical approval statement, verbatim.
+    pub content: String,
+}
+
+impl UnsignedEventView {
+    /// Project the engine's event onto the wire.
+    ///
+    /// A field-by-field copy, deliberately: the browser must receive precisely
+    /// what the engine will later compare against.
+    pub fn from_engine(event: &UnsignedEvent) -> UnsignedEventView {
+        UnsignedEventView {
+            kind: event.kind,
+            created_at: event.created_at,
+            tags: event.tags.clone(),
+            content: event.content.clone(),
+        }
+    }
+}
+
+/// A signed Nostr event as a NIP-07 extension returned it.
+///
+/// Every field is caller-supplied and none of it is believed: the engine
+/// recomputes the id, verifies the signature, checks the key against the
+/// trusted set, and refuses an event this process did not issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedEventView {
+    /// Lowercase hex event id, recomputed rather than trusted.
+    pub id: String,
+    /// Lowercase hex x-only public key of the signer.
+    pub pubkey: String,
+    /// The Nostr event kind.
+    pub kind: u32,
+    /// Seconds since the Unix epoch.
+    pub created_at: i64,
+    /// Indexable tags.
+    pub tags: Vec<Vec<String>>,
+    /// The canonical approval statement.
+    pub content: String,
+    /// Lowercase hex BIP-340 Schnorr signature.
+    pub sig: String,
+}
+
+impl SignedEventView {
+    /// Convert the caller's event into the engine's form for verification.
+    pub fn into_engine(self) -> SignedEvent {
+        SignedEvent {
+            id: self.id,
+            pubkey: self.pubkey,
+            kind: self.kind,
+            created_at: self.created_at,
+            tags: self.tags,
+            content: self.content,
+            sig: self.sig,
+        }
+    }
+}
+
+/// What `POST /sign/prepare` produced.
+///
+/// Signing is two round trips because the signature is made in the browser by
+/// the reviewer's NIP-07 extension. This is the first: it states what must be
+/// signed, and signs nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PrepareResult {
+    /// The session is ready and this is the exact event to sign.
+    Ready {
+        /// The event to hand `window.nostr.signEvent()` unmodified.
+        unsigned_event: UnsignedEventView,
+        /// The session revision the event was built from.
+        session_revision: u64,
+    },
+    /// Readiness or a missing confirmation refused the attempt.
+    Blocked {
+        /// Why the session is not ready.
+        readiness: Readiness,
+        /// One sanitized line naming the blocker.
+        message: String,
+    },
+    /// The pre-sign rescan changed the work; every decision survives.
+    Stale {
+        /// The session revision after the rescan.
+        revision: u64,
+        /// One sanitized line explaining that the work changed underfoot.
+        message: String,
+    },
+}
+
+impl PrepareResult {
+    /// An event ready for the reviewer's extension.
+    pub fn ready(unsigned_event: UnsignedEventView, session_revision: u64) -> PrepareResult {
+        PrepareResult::Ready { unsigned_event, session_revision }
+    }
+
+    /// A refusal on readiness or a missing confirmation.
+    pub fn blocked(readiness: Readiness, message: &str) -> PrepareResult {
+        PrepareResult::Blocked { readiness, message: sanitize_message(message) }
+    }
+
+    /// A refusal because the pre-sign rescan moved the work.
+    pub fn stale(revision: u64, message: &str) -> PrepareResult {
+        PrepareResult::Stale { revision, message: sanitize_message(message) }
+    }
+}
+
+/// The body of `POST /sign/complete`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignCompleteRequest {
+    /// The session revision the reviewer believes is current.
+    pub session_revision: u64,
+    /// The signed event exactly as the extension returned it.
+    pub event: SignedEventView,
 }
 
 /// One reusable feedback message the reviewer saved.
@@ -1113,7 +1265,6 @@ fn render_field(node: &CanonicalNode, field: &str) -> Option<Option<String>> {
         "shape.return_type" => node.shape.return_type.clone(),
         "shape.payload" => node.shape.payload.clone(),
         "shape.default_value" => node.shape.default_value.clone(),
-        "shape.arity" => node.shape.arity.map(|a| a.to_string()),
         "shape.modifiers" => render_list(&node.shape.modifiers),
         "shape.bounds" => render_list(&node.shape.bounds),
         "resolved_type_references" => render_type_references(&node.resolved_type_references),
@@ -1366,13 +1517,12 @@ mod tests {
             return_type: Some("u32".into()),
             payload: None,
             default_value: None,
-            arity: Some(2),
             modifiers: vec!["async".into()],
             bounds: vec![],
         };
         assert_eq!(
             serde_json::to_string(&shape).unwrap(),
-            r#"{"form":"callable","return_type":"u32","arity":2,"modifiers":["async"],"bounds":[]}"#
+            r#"{"form":"callable","return_type":"u32","modifiers":["async"],"bounds":[]}"#
         );
     }
 
@@ -1609,22 +1759,22 @@ mod tests {
             &EngineSignOutcome {
                 surface_digest: "aaa".into(),
                 sequence: 3,
-                signer_hint: None,
+                signer_pubkey: "npub1fake".to_string(),
             },
             11,
         );
         assert_eq!(
             serde_json::to_string(&signed).unwrap(),
-            r#"{"state":"signed","surface_digest":"aaa","sequence":3,"signer_hint":null,"revision":11}"#
+            r#"{"state":"signed","surface_digest":"aaa","sequence":3,"signer_pubkey":"npub1fake","revision":11}"#
         );
         assert_eq!(
             serde_json::to_string(&SignResult::stale(12, "the work changed")).unwrap(),
             r#"{"state":"stale","revision":12,"message":"the work changed"}"#
         );
         assert_eq!(
-            serde_json::to_string(&SignResult::signer_failed("the signer was cancelled"))
+            serde_json::to_string(&SignResult::signature_invalid("the event did not verify"))
                 .unwrap(),
-            r#"{"state":"signer_failed","message":"the signer was cancelled"}"#
+            r#"{"state":"signature_invalid","message":"the event did not verify"}"#
         );
         assert_eq!(
             serde_json::to_string(&SignResult::blocked(

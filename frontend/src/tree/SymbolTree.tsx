@@ -16,8 +16,6 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 
 import { cn } from "@/lib/utils";
 
-import { formatRow } from "./rowFormat";
-import type { RowContent } from "./rowFormat";
 import {
   ancestorsOf,
   buildIndex,
@@ -133,23 +131,6 @@ export function SymbolTree({
     [controlledExpansion, onToggleCollapsed],
   );
 
-  const reveal = useCallback(
-    (key: string) => {
-      const hidden = ancestorsOf(index, key).filter((k) => collapsed.has(k));
-      if (hidden.length === 0) return;
-      if (controlledExpansion) {
-        for (const k of hidden) onToggleCollapsed?.(k);
-        return;
-      }
-      setExpansion((prev) => {
-        const next = new Set(prev.collapsed);
-        for (const k of hidden) next.delete(k);
-        return { collapsed: next, forIndex: prev.forIndex };
-      });
-    },
-    [index, collapsed, controlledExpansion, onToggleCollapsed],
-  );
-
   // --- rows --------------------------------------------------------------
 
   const rows = useMemo(
@@ -162,48 +143,74 @@ export function SymbolTree({
     [index, itemsById],
   );
 
-  // Per-node content cache. Approving one item changes one item object, so
-  // exactly one row's content is rebuilt and exactly one memoized row repaints.
-  const contentCache = useRef(
-    new Map<
-      string,
-      { node: TreeNode; item: ReviewItemView | undefined; content: RowContent }
-    >(),
-  );
-  const contentOf = useCallback(
-    (node: TreeNode): RowContent => {
-      const item = node.item_id !== null ? itemsById.get(node.item_id) : undefined;
-      const hit = contentCache.current.get(node.key);
-      if (hit && hit.node === node && hit.item === item) return hit.content;
-      const content = formatRow(node, item);
-      contentCache.current.set(node.key, { node, item, content });
-      return content;
-    },
-    [itemsById],
-  );
-  useEffect(() => {
-    for (const key of contentCache.current.keys()) {
-      if (!index.byKey.has(key)) contentCache.current.delete(key);
-    }
-  }, [index]);
-
   // --- selection and focus -----------------------------------------------
 
   const controlledSelection = selectedKey !== undefined;
   const [ownSelected, setOwnSelected] = useState<string | null>(null);
   const selected = controlledSelection ? selectedKey : ownSelected;
 
-  const [rawFocusIndex, setFocusIndex] = useState(0);
+  // Focus follows selection by derivation rather than by an effect that copies
+  // one into the other. A selection made anywhere — a click, an arrow key,
+  // search, J/K, an activated type link — lands the tree on that row, and
+  // `ownFocusIndex` only matters while the selected symbol is not a visible row.
+  const [ownFocusIndex, setFocusIndex] = useState(0);
+  const selectedRowIndex = selected === null ? undefined : rowIndex.get(selected);
   const focusIndex =
-    rows.length === 0 ? 0 : Math.max(0, Math.min(rawFocusIndex, rows.length - 1));
+    rows.length === 0
+      ? 0
+      : Math.max(
+          0,
+          Math.min(selectedRowIndex ?? ownFocusIndex, rows.length - 1),
+        );
 
   const virtual = useVirtualRows({
     count: rows.length,
     containerRef,
+    focusIndex,
     overscan,
     rowHeight,
   });
-  const { scrollToIndex } = virtual;
+
+  // A symbol selected elsewhere may sit inside a branch the reviewer closed.
+  // Revealing it is presentation only: it changes no decision and no item.
+  const [revealedFor, setRevealedFor] = useState<string | null>(null);
+  if (
+    selected !== null &&
+    selected !== undefined &&
+    selected !== revealedFor &&
+    selectedRowIndex === undefined &&
+    index.byKey.has(selected)
+  ) {
+    setRevealedFor(selected);
+    if (!controlledExpansion) {
+      const hidden = ancestorsOf(index, selected).filter((k) =>
+        collapsed.has(k),
+      );
+      if (hidden.length > 0) {
+        setExpansion((prev) => {
+          const next = new Set(prev.collapsed);
+          for (const k of hidden) next.delete(k);
+          return { collapsed: next, forIndex: prev.forIndex };
+        });
+      }
+    }
+  }
+  // With expansion controlled, revealing is the owner's decision to make; the
+  // tree asks for it rather than diverging from the set it was handed.
+  useEffect(() => {
+    if (!controlledExpansion || selected === null || selected === undefined) return;
+    if (rowIndex.has(selected) || !index.byKey.has(selected)) return;
+    for (const key of ancestorsOf(index, selected)) {
+      if (collapsed.has(key)) onToggleCollapsed?.(key);
+    }
+  }, [
+    controlledExpansion,
+    selected,
+    rowIndex,
+    index,
+    collapsed,
+    onToggleCollapsed,
+  ]);
 
   const select = useCallback(
     (key: string) => {
@@ -214,11 +221,10 @@ export function SymbolTree({
   );
 
   /**
-   * Move tree focus.
+   * Move tree focus, and with it selection.
    *
-   * Scrolling happens in the same update as the focus change on purpose: the
-   * rendered window is derived from scroll position, so a focus move that did
-   * not also move the scroll position would target a row that is not mounted.
+   * `select: false` is for returning focus to a row the reviewer never left,
+   * such as pressing Escape inside a type link.
    */
   const moveFocusTo = useCallback(
     (next: number, options?: { select?: boolean }) => {
@@ -228,29 +234,10 @@ export function SymbolTree({
       if (!row) return;
       shouldFocusRef.current = true;
       setFocusIndex(clamped);
-      scrollToIndex(clamped);
       if (options?.select !== false) select(row.node.key);
     },
-    [rows, scrollToIndex, select],
+    [rows, select],
   );
-
-  // A selection made elsewhere — search, J/K, type navigation — moves the tree
-  // to that symbol, revealing it if a collapsed ancestor is in the way.
-  useEffect(() => {
-    if (selected === null || selected === undefined) return;
-    const at = rowIndex.get(selected);
-    if (at === undefined) {
-      // Not visible. Reveal it if it is in the projection at all; a symbol
-      // outside the projection is the inspector's read-only view, not a row.
-      if (index.byKey.has(selected)) reveal(selected);
-      return;
-    }
-    setFocusIndex((current) => {
-      if (current === at) return current;
-      scrollToIndex(at);
-      return at;
-    });
-  }, [selected, rowIndex, index, reveal, scrollToIndex]);
 
   // Runs after every commit so a focus move that needed the window to shift
   // lands once the target row is actually mounted.
@@ -276,15 +263,26 @@ export function SymbolTree({
       // it; asking for the row to take focus keeps the reviewer on the tree.
       shouldFocusRef.current = true;
       const at = rowIndex.get(symbolKey);
+      // A projected target moves the tree. One that is projected but hidden is
+      // selected here and revealed by derivation. One outside the projection
+      // entirely is the inspector's read-only view, never an invented row.
       if (at !== undefined) moveFocusTo(at);
-      else if (index.byKey.has(symbolKey)) reveal(symbolKey);
+      else if (index.byKey.has(symbolKey)) select(symbolKey);
       onNavigateToType?.(symbolKey);
     },
-    [rowIndex, index, moveFocusTo, reveal, onNavigateToType],
+    [rowIndex, index, moveFocusTo, select, onNavigateToType],
   );
 
   const handleEscapeFromLink = useCallback(
-    (at: number) => moveFocusTo(at, { select: false }),
+    (at: number) => {
+      // The row is mounted — the link that raised this is inside it — and it is
+      // usually already the focused row, so there may be no re-render to hang a
+      // focus effect on. Hand focus back directly.
+      containerRef.current
+        ?.querySelector<HTMLElement>(`[data-index="${at}"]`)
+        ?.focus();
+      moveFocusTo(at, { select: false });
+    },
     [moveFocusTo],
   );
 
@@ -376,6 +374,8 @@ export function SymbolTree({
           {slice.map((row, at) => {
             const position = virtual.startIndex + at;
             const children = index.childrenOf.get(row.node.key);
+            // Only a *hidden* descendant needs announcing; a node's own
+            // unresolved state is already on its own row.
             const hiddenWork =
               row.expandable &&
               !row.expanded &&
@@ -384,7 +384,11 @@ export function SymbolTree({
               <SymbolRow
                 key={row.node.key}
                 row={row}
-                content={contentOf(row.node)}
+                item={
+                  row.node.item_id !== null
+                    ? itemsById.get(row.node.item_id)
+                    : undefined
+                }
                 index={position}
                 rowId={`${treeId}-r${position}`}
                 selected={selected === row.node.key}

@@ -59,6 +59,20 @@ export default tseslint.config(
     },
   },
   {
+    // Playwright specs run in Node and contain no React. Two of its core idioms
+    // trip React rules that cannot apply here: a fixture's second argument is
+    // conventionally named `use`, which `rules-of-hooks` reads as React's `use`,
+    // and a fixture with no dependencies is declared `async ({}, use) => …`.
+    files: ["e2e/**/*.{ts,tsx}", "playwright.config.ts"],
+    languageOptions: { globals: globals.node },
+    rules: {
+      "react-hooks/rules-of-hooks": "off",
+      "react-refresh/only-export-components": "off",
+      "no-empty-pattern": "off",
+      "no-restricted-globals": "off",
+    },
+  },
+  {
     // The API client is the one module that is allowed to reach the network.
     files: ["src/api/**/*.ts"],
     rules: {

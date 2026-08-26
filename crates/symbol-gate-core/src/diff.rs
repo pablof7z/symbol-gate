@@ -238,9 +238,6 @@ fn changed_shape_fields(before: &Shape, after: &Shape) -> Vec<String> {
     if before.default_value != after.default_value {
         names.push("shape.default_value".into());
     }
-    if before.arity != after.arity {
-        names.push("shape.arity".into());
-    }
     if before.modifiers != after.modifiers {
         names.push("shape.modifiers".into());
     }
@@ -453,7 +450,6 @@ mod tests {
 
     #[test]
     fn adding_a_parameter_leaves_the_method_alone() {
-        // The method's own `shape.arity` is held constant on both sides: this
         // asserts the diff never derives a parent change from a new child, not
         // that a real arity change would go unreported.
         let method = node("rust::struct:S/method:go", "go", SymbolKind::Method);
@@ -566,7 +562,6 @@ mod tests {
             return_type: Some("R".into()),
             payload: Some("P".into()),
             default_value: Some("V".into()),
-            arity: Some(2),
             modifiers: vec!["async".into()],
             bounds: vec!["Send".into()],
         };
@@ -574,7 +569,6 @@ mod tests {
             changed_fields(&before, &after),
             vec![
                 "shape".to_string(),
-                "shape.arity".to_string(),
                 "shape.bounds".to_string(),
                 "shape.declared_type".to_string(),
                 "shape.default_value".to_string(),

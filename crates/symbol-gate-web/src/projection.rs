@@ -468,6 +468,9 @@ mod tests {
         let current = Surface::new(1, current);
         let approved = approved.map(|nodes| Surface::new(1, nodes));
         EngineSnapshot {
+            // Irrelevant to projection: the tree is built from the two surfaces
+            // and the session, and a policy digest is neither.
+            policy: crate::engine::PolicyStatus::default(),
             session: ReviewSession {
                 schema_version: 1,
                 repository_id: "repo".into(),

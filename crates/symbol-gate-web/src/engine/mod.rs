@@ -7,9 +7,16 @@
 //!
 //! Only [`workspace`] may name `symbol_gate_core::workspace::Workspace`.
 
+pub mod blocked;
 pub mod workspace;
 
-#[cfg(test)]
+// Deliberately not `#[cfg(test)]`: that is true only while compiling this
+// crate's own unit tests, so an integration test in `tests/` — which links the
+// crate as an ordinary dependency — could not reach it. The contract suite is
+// the one place the complete HTTP surface is exercised end to end, and it needs
+// a real engine seam. Compiled into the binary and never referenced by it; the
+// linker discards it.
+#[doc(hidden)]
 pub mod fake;
 
 use symbol_gate_core::review::ReviewSession;
@@ -42,6 +49,34 @@ pub struct EngineSnapshot {
     pub current: Surface,
     /// The signed surface, absent before a baseline exists.
     pub approved: Option<Surface>,
+    /// How the extraction policy stands against the last signature.
+    pub policy: PolicyStatus,
+}
+
+/// How the current extraction policy compares to the one last signed.
+///
+/// A signature binds the policy digest as well as the surface digest, and a
+/// policy edit can be consequential while producing **no symbol change at all**
+/// — turning a coverage failure into silence, or injecting environment into the
+/// process that runs on every verification. A reviewer shown an empty diff must
+/// still be told the policy moved, so this travels beside the surfaces rather
+/// than being inferred from them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PolicyStatus {
+    /// Digest of the canonical policy projection now in force.
+    pub digest: String,
+    /// Whether a baseline exists and the current policy differs from the signed one.
+    ///
+    /// False before a baseline exists: there is nothing to differ from.
+    pub changed_since_signed: bool,
+    /// Canonical dotted field names that differ, sorted.
+    ///
+    /// Empty when nothing changed. Names follow the core's convention — serde
+    /// field names, dotted for nesting, `[n]` for array position, as in
+    /// `extractors[0].env` or `symbol_kinds.included`. A name this build does
+    /// not recognize is rendered as itself rather than dropped: a change that
+    /// cannot be labelled is still a change the reviewer must see.
+    pub changed_fields: Vec<String>,
 }
 
 /// A symbol note as the browser sees it.
@@ -62,6 +97,43 @@ pub struct EngineNote {
     pub body: String,
 }
 
+/// A Nostr event awaiting a NIP-07 signature.
+///
+/// Handed to the browser verbatim and passed to `window.nostr.signEvent()`
+/// unmodified. The event id the extension computes covers exactly these values,
+/// so a field the page adds, drops, reorders, or reserializes produces a
+/// signature over something other than what this process issued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsignedEvent {
+    /// The Nostr event kind.
+    pub kind: u32,
+    /// Seconds since the Unix epoch, chosen by this process.
+    pub created_at: i64,
+    /// Indexable tags.
+    pub tags: Vec<Vec<String>>,
+    /// The canonical approval statement.
+    pub content: String,
+}
+
+/// A signed Nostr event as a NIP-07 extension returned it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedEvent {
+    /// Lowercase hex event id.
+    pub id: String,
+    /// Lowercase hex public key of the signer.
+    pub pubkey: String,
+    /// The Nostr event kind.
+    pub kind: u32,
+    /// Seconds since the Unix epoch.
+    pub created_at: i64,
+    /// Indexable tags.
+    pub tags: Vec<Vec<String>>,
+    /// The canonical approval statement.
+    pub content: String,
+    /// Lowercase hex Schnorr signature.
+    pub sig: String,
+}
+
 /// What a successful signing produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineSignOutcome {
@@ -69,8 +141,11 @@ pub struct EngineSignOutcome {
     pub surface_digest: String,
     /// The approval sequence this signature advanced to.
     pub sequence: u64,
-    /// Informational signer identity. Carries no authority.
-    pub signer_hint: Option<String>,
+    /// Lowercase hex public key that signed.
+    ///
+    /// Public information, and the only key identity that ever reaches the
+    /// browser.
+    pub signer_pubkey: String,
 }
 
 /// Everything the review server needs from the Symbol Gate engine.
@@ -141,10 +216,36 @@ pub trait Engine: Send + Sync {
 
     /// Rescan, revalidate readiness, and invoke the configured external signer.
     ///
+    /// Rescan, revalidate readiness, and produce the exact event to be signed.
+    ///
+    /// Signs nothing: approval evidence is a Nostr signature made by the
+    /// reviewer's NIP-07 extension, so the signing act happens in the browser
+    /// and this process only states what must be signed and later checks what
+    /// came back.
+    ///
     /// `allow_baseline` must be true to adopt a repository's first surface.
-    /// The signer runs in this process, never in the browser, and no key
-    /// material crosses this boundary in either direction.
-    fn sign(&self, allow_baseline: bool) -> Result<EngineSignOutcome>;
+    /// `allow_policy_change` must be true to bind a policy digest that moved
+    /// since the last signature. The two are deliberately asymmetric: a baseline
+    /// can happen only once, so allowing it when one already exists is an error,
+    /// whereas a policy change recurs and the flag is a confirmation.
+    fn prepare_sign(
+        &self,
+        allow_baseline: bool,
+        allow_policy_change: bool,
+    ) -> Result<UnsignedEvent>;
+
+    /// Verify a signed event and store the approval it evidences.
+    ///
+    /// Fails closed on every way the event could be wrong: an invalid Schnorr
+    /// signature, an id that does not match the event's own fields, a signing
+    /// key outside the trusted set, or content that is not byte-identical to
+    /// what [`Engine::prepare_sign`] issued. A browser that could choose the
+    /// bytes being signed could approve a surface nobody reviewed, so the
+    /// content check is not optional.
+    ///
+    /// Trusted keys come from user-local configuration or an explicit path,
+    /// never from the repository and never from the browser.
+    fn complete_sign(&self, event: &SignedEvent) -> Result<EngineSignOutcome>;
 }
 
 /// One reusable feedback message the reviewer saved.

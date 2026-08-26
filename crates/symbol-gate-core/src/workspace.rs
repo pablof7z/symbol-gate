@@ -44,8 +44,31 @@ pub struct SignOptions {
     /// Adopting an existing repository is never implicit: without this, a
     /// repository with no previous approved surface refuses to sign.
     pub allow_baseline: bool,
+    /// Permit signing an extraction-policy change that no review item covers.
+    ///
+    /// A policy change is invisible to review: `SurfaceDiff` compares surfaces,
+    /// so a policy edit that leaves the surface alone produces zero review
+    /// items and a vacuously ready session. Without this, signing such a change
+    /// is refused; see [`Workspace::policy_change`].
+    pub allow_policy_change: bool,
     /// Informational signer identity recorded in the statement. Carries no authority.
     pub signer_hint: Option<String>,
+}
+
+/// An extraction-policy change that stored approval evidence does not cover.
+///
+/// Field-level detail is deliberately absent: Symbol Gate does not store the
+/// approved policy *document*, only its digest, so nothing on disk can say which
+/// fields moved. A caller that can obtain the previous policy from elsewhere —
+/// version control, a backup — can name them with [`changed_policy_fields`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyChange {
+    /// The policy digest the stored approval statement binds.
+    pub approved_policy_digest: String,
+    /// The digest of the policy currently on disk.
+    pub current_policy_digest: String,
+    /// The approval sequence whose policy digest no longer matches.
+    pub approved_sequence: u64,
 }
 
 /// The result of a successful signature.
@@ -182,9 +205,13 @@ impl Workspace {
     /// key supplied from outside repository authority, decides whether that
     /// evidence is authorized.
     pub fn status(&self) -> Result<Status> {
+        // Before the scan: the extractors it runs are repository-configured
+        // commands that can write the session file, and a status that reported
+        // their forgery as the reviewer's own progress would be the first half
+        // of the same attack `refresh` documents.
+        let session = self.session()?;
         let scan = self.scan()?;
         let approved = self.approved()?;
-        let session = self.session()?;
 
         let empty = Surface::empty(self.policy.normalization_version);
         let signed = approved.as_ref().map_or(&empty, |state| &state.surface);
@@ -218,9 +245,40 @@ impl Workspace {
         })
     }
 
+    /// The unreviewed policy change a signature would bind, when there is one.
+    ///
+    /// A policy edit that leaves the surface unchanged produces **zero review
+    /// items**: [`crate::diff::SurfaceDiff`] compares surfaces, and a policy is
+    /// not a surface. `readiness()` is then vacuously ready and `sign` would
+    /// bind a new `policy_sha256` that nothing was shown for. `extractors.*.env`
+    /// and `extractors.*.unindexed_files` are the sharp cases — the first
+    /// injects environment into a process that runs on every `verify`, the
+    /// second downgrades a coverage failure to silence — and both can be
+    /// approved by a reviewer looking at "0 items to review".
+    ///
+    /// Clients should render this before asking for
+    /// [`SignOptions::allow_policy_change`]. The policy read here is the one on
+    /// disk, not this handle's cached copy.
+    pub fn policy_change(&self) -> Result<Option<PolicyChange>> {
+        let Some(approved) = self.approved()? else {
+            return Ok(None);
+        };
+        let current = Policy::load(&self.paths.policy())?.digest()?;
+        if current == approved.statement.policy_sha256 {
+            return Ok(None);
+        }
+        Ok(Some(PolicyChange {
+            approved_policy_digest: approved.statement.policy_sha256,
+            current_policy_digest: current,
+            approved_sequence: approved.statement.sequence,
+        }))
+    }
+
     /// Rescan, re-derive the review session, and persist it.
     pub fn refresh_session(&self) -> Result<ReviewSession> {
-        Ok(self.refresh()?.1)
+        // Read the session before any extractor runs; see `refresh`.
+        let previous = self.session()?;
+        Ok(self.refresh(previous.as_ref())?.1)
     }
 
     /// Rescan and re-derive, keeping the scan the session was derived from.
@@ -229,13 +287,35 @@ impl Workspace {
     /// session it is about to sign. Scanning a second time to obtain them would
     /// leave a window in which the second scan disagrees with the reviewed one,
     /// and the signature would then cover a surface nobody looked at.
-    fn refresh(&self) -> Result<(ScanResult, ReviewSession)> {
+    ///
+    /// # Why `previous` is a parameter
+    ///
+    /// The caller must read the session **before** this runs, because this runs
+    /// the extractors — repository-configured commands executing as the user,
+    /// with write access to the user-local session file. Reading the session
+    /// afterwards would let an extractor plant a session in which every item is
+    /// already approved, for exactly the item digests it is about to produce.
+    /// `derive` would then carry those decisions forward, `sign`'s staleness
+    /// gate would see identical digest sets (poisoning changes `decision`, not
+    /// `digest`), and the reviewer would be shown a fully approved review of a
+    /// surface nobody read.
+    ///
+    /// Taking the snapshot as a parameter closes that window completely: no
+    /// decision in the result can come from a file written after this
+    /// invocation began.
+    ///
+    /// It does **not** close the cross-invocation window. A session poisoned
+    /// during run N is the legitimate persisted session at run N+1, and nothing
+    /// here can tell it from one the reviewer wrote. That residual is a real
+    /// limit of user-local review state, and the reason review state carries no
+    /// authority: only the signature over the canonical surface does, and
+    /// producing one still requires a key this process cannot reach.
+    fn refresh(&self, previous: Option<&ReviewSession>) -> Result<(ScanResult, ReviewSession)> {
         let scan = self.scan()?;
         let approved = self.approved()?;
         let empty = Surface::empty(self.policy.normalization_version);
         let signed = approved.as_ref().map(|state| &state.surface);
         let diff = SurfaceDiff::compute(signed.unwrap_or(&empty), &scan.surface)?;
-        let previous = self.session()?;
 
         let mut session = ReviewSession::derive(
             &self.policy.repository_id,
@@ -243,7 +323,7 @@ impl Workspace {
             signed,
             &scan.surface,
             &diff,
-            previous.as_ref(),
+            previous,
             &self.paths,
             // Only the very first approval may grandfather a pre-existing
             // missing summary. Once a baseline exists, every new or changed
@@ -415,6 +495,23 @@ impl Workspace {
         crate::notes::write_body_if_unchanged(&self.paths, key, body, expect_digest)
     }
 
+    /// Copy one symbol's note onto another symbol key, keeping the original.
+    ///
+    /// The reviewer's door for the removal-plus-addition pair a rename produces:
+    /// the prose they wrote about the old declaration is usually the prose they
+    /// want against the new one.
+    ///
+    /// Explicitly **not** a claim that the two symbols are the same
+    /// declaration. Symbol Gate does not do rename detection, and this does not
+    /// add one: the removal and the addition remain two separate review items,
+    /// each needing its own decision, and no approval moves with the note. The
+    /// old note stays on disk as history, and a destination that already has a
+    /// note is refused rather than overwritten — losing prose the reviewer
+    /// already wrote is worse than refusing the copy.
+    pub fn migrate_note(&self, from: &SymbolKey, to: &SymbolKey) -> Result<NoteLocation> {
+        crate::notes::migrate(&self.paths, from, to)
+    }
+
     /// Replace the signed labels attached to exactly one symbol.
     ///
     /// Labels live in [`Policy::labels`] and are therefore covered by the policy
@@ -444,6 +541,9 @@ impl Workspace {
     /// [`Policy::labels_for`], which matches an exact canonical key and nothing
     /// else.
     pub fn set_labels(&self, key: &SymbolKey, values: &[String]) -> Result<ReviewSession> {
+        // Before the validation scan below runs any extractor; see `refresh`.
+        let previous = self.session()?;
+
         // The policy on disk is the authority, not the cached field: this method
         // rewrites `policy.toml`, so a caller that already set a label through
         // this handle holds a stale copy, and editing that copy would silently
@@ -491,7 +591,7 @@ impl Workspace {
             user: self.user.clone(),
             policy: Policy::load(&self.paths.policy())?,
         };
-        refreshed.refresh_session()
+        Ok(refreshed.refresh(previous.as_ref())?.1)
     }
 
     /// Rescan, recheck readiness, sign the exact statement, and store evidence.
@@ -511,13 +611,16 @@ impl Workspace {
     /// and compares are one and the same — a signature can never come to cover
     /// something other than what was displayed.
     pub fn sign(&self, signer: &dyn Signer, options: &SignOptions) -> Result<SignOutcome> {
-        // 1. What was reviewed, captured before the refresh overwrites it.
+        // 1. What was reviewed, captured before the refresh overwrites it — and,
+        //    just as importantly, before any extractor runs and could rewrite
+        //    it. This one pre-scan read serves both the staleness gate below and
+        //    the re-derivation.
         let reviewed = self.session()?;
 
         // 2. A fresh scan and a re-derived session. Never sign what was last
         //    persisted: between the last mutation and now, the source may have
         //    changed under the reviewer.
-        let (scan, session) = self.refresh()?;
+        let (scan, session) = self.refresh(reviewed.as_ref())?;
 
         // 3. The reviewed item set must be the current one. Decisions carry over
         //    only on byte-identical items, so a difference here means the
@@ -569,7 +672,34 @@ impl Workspace {
             _ => {}
         }
 
-        // 6. The statement binds this exact policy and this exact surface.
+        // 6. A policy change is signed but never reviewed. `SurfaceDiff`
+        //    compares surfaces, so an edit that leaves the surface alone
+        //    produces no review item at all and readiness above was vacuously
+        //    ready. Binding a new policy digest therefore has to be a separate,
+        //    explicit act.
+        if let Some(state) = &approved {
+            if scan.policy_digest != state.statement.policy_sha256 && !options.allow_policy_change {
+                return Err(Error::new(
+                    ErrorCode::NotReadyToSign,
+                    format!(
+                        "the extraction policy changed since approval #{} (approved {}…, current \
+                         {}…) and no review item covers it: review compares surfaces, so a policy \
+                         edit that leaves the surface unchanged is shown to nobody. Fields such as \
+                         `env`, `unindexed_files`, `timeout_secs`, `output_path`, and \
+                         `version_command` move this digest without moving the surface. Read the \
+                         policy diff, then sign again acknowledging the policy change.",
+                        state.statement.sequence,
+                        &state.statement.policy_sha256[..12],
+                        &scan.policy_digest[..12],
+                    ),
+                )
+                .with_detail(ErrorDetail::File(
+                    self.paths.relativize(&self.paths.policy()).unwrap_or_default(),
+                )));
+            }
+        }
+
+        // 7. The statement binds this exact policy and this exact surface.
         let hint = options.signer_hint.clone().or_else(|| signer.hint());
         let statement = crate::approval::build_statement(
             &self.policy.repository_id,
@@ -579,15 +709,27 @@ impl Workspace {
             hint.as_deref(),
         );
 
-        // 7. Sign the canonical bytes, and store those same bytes.
+        // 8. Sign the canonical bytes, and store those same bytes.
+        //
+        // The statement JSON becomes the event's `content` verbatim, so the
+        // bytes shown to the signer, the bytes stored, and the bytes verified
+        // are one object rather than three serializations of one value.
         let statement_bytes = statement.signing_bytes()?;
-        let signature = signer.sign(&statement_bytes)?;
-        ApprovedState::store(&self.paths, &scan.surface_bytes, &statement_bytes, &signature)?;
+        let statement_json = String::from_utf8(statement_bytes.clone())
+            .expect("canonical JSON is UTF-8");
+        let unsigned = crate::nostr::UnsignedEvent::approval(
+            &self.policy.repository_id,
+            &statement_json,
+            created_at_now(),
+        );
+        let event = signer.sign(&unsigned)?;
+        let event_bytes = event.to_json()?;
+        ApprovedState::store(&self.paths, &scan.surface_bytes, &statement_bytes, &event_bytes)?;
 
         Ok(SignOutcome {
             surface_digest: statement.surface_sha256.clone(),
             sequence: statement.sequence,
-            signer_fingerprint: signer.hint().filter(|hint| is_fingerprint(hint)),
+            signer_fingerprint: Some(event.public_key()?.to_npub()),
             statement,
         })
     }
@@ -607,12 +749,105 @@ impl Workspace {
     }
 }
 
+/// Names of the policy fields that differ between two policies, sorted.
+///
+/// Symbol Gate stores only the *digest* of the approved policy, never the
+/// document, so this cannot be derived from stored evidence — it is for callers
+/// that hold both policies (a client about to write an edit, or one that
+/// recovered the previous document from version control) and want to show a
+/// reviewer what a [`PolicyChange`] actually consists of.
+///
+/// Extractor fields are reported as `extractors.<id>.<field>`, because an
+/// extractor's environment and timeout are the fields a reviewer most needs
+/// named: they move the digest without moving the surface.
+pub fn changed_policy_fields(before: &Policy, after: &Policy) -> Vec<String> {
+    let before = before.clone().normalized();
+    let after = after.clone().normalized();
+    let mut names: Vec<String> = Vec::new();
+
+    if before.format_version != after.format_version {
+        names.push("format_version".into());
+    }
+    if before.repository_id != after.repository_id {
+        names.push("repository_id".into());
+    }
+    if before.normalization_version != after.normalization_version {
+        names.push("normalization_version".into());
+    }
+    if before.roots != after.roots {
+        names.push("roots".into());
+    }
+    if before.exclude != after.exclude {
+        names.push("exclude".into());
+    }
+    if before.source_globs != after.source_globs {
+        names.push("source_globs".into());
+    }
+    if before.symbol_kinds != after.symbol_kinds {
+        names.push("symbol_kinds".into());
+    }
+    if before.generated_code != after.generated_code {
+        names.push("generated_code".into());
+    }
+    if before.labels != after.labels {
+        names.push("labels".into());
+    }
+
+    let ids: BTreeSet<&str> = before
+        .extractors
+        .iter()
+        .chain(after.extractors.iter())
+        .map(|extractor| extractor.id.as_str())
+        .collect();
+    for id in ids {
+        let find = |policy: &Policy| {
+            policy.extractors.iter().find(|extractor| extractor.id == id).cloned()
+        };
+        match (find(&before), find(&after)) {
+            (None, Some(_)) => names.push(format!("extractors.{id} (added)")),
+            (Some(_), None) => names.push(format!("extractors.{id} (removed)")),
+            (Some(before), Some(after)) => {
+                for (field, differs) in [
+                    ("language", before.language != after.language),
+                    ("preset", before.preset != after.preset),
+                    ("protocol", before.protocol != after.protocol),
+                    ("command", before.command != after.command),
+                    ("version_command", before.version_command != after.version_command),
+                    ("pinned_version", before.pinned_version != after.pinned_version),
+                    ("output_path", before.output_path != after.output_path),
+                    ("claims", before.claims != after.claims),
+                    ("timeout_secs", before.timeout_secs != after.timeout_secs),
+                    ("unindexed_files", before.unindexed_files != after.unindexed_files),
+                    ("env", before.env != after.env),
+                ] {
+                    if differs {
+                        names.push(format!("extractors.{id}.{field}"));
+                    }
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Whether a signer hint is a key fingerprint rather than a free-form identity.
 ///
 /// An external signer's hint is its command name, which would be a lie in a
 /// field the CLI and the web application render as a key identity.
-fn is_fingerprint(hint: &str) -> bool {
-    hint.starts_with("SHA256:") || hint.starts_with("MD5:")
+/// The event's `created_at`, in seconds since the Unix epoch.
+///
+/// Envelope metadata only: it never enters the statement, the surface, or any
+/// digest, so it cannot make a scan non-deterministic. A clock that is wrong
+/// produces an odd timestamp on the event and changes nothing that is verified.
+fn created_at_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Name every item that blocks signing, grouped by why it blocks.
@@ -673,6 +908,7 @@ mod tests {
         root: PathBuf,
         user: UserPaths,
         document: PathBuf,
+        script: PathBuf,
         keys: PathBuf,
     }
 
@@ -691,22 +927,27 @@ mod tests {
             std::fs::create_dir_all(&harness).expect("harness dir");
             let document = harness.join("document.json");
             let script = harness.join("extract.sh");
-            std::fs::write(&script, format!("#!/bin/sh\ncat '{}'\n", document.display()))
-                .expect("extractor script");
 
             let user = UserPaths { root: dir.path().join("home") };
             let keys = dir.path().join("keys");
 
-            let fixture = Fixture { _dir: dir, root, user, document, keys };
+            let fixture = Fixture { _dir: dir, root, user, document, script, keys };
+            fixture.write_script(&format!("cat '{}'\n", fixture.document.display()));
             fixture.declare(&["Widget"]);
             fixture
-                .policy(&script)
+                .policy()
                 .save(&RepoPaths::new(&fixture.root).policy())
                 .expect("policy saves");
             fixture
         }
 
-        fn policy(&self, script: &Path) -> Policy {
+        /// Replace the extractor's behavior. The policy pins the script path,
+        /// so rewriting the body does not move the policy digest.
+        fn write_script(&self, body: &str) {
+            std::fs::write(&self.script, format!("#!/bin/sh\n{body}")).expect("extractor script");
+        }
+
+        fn policy(&self) -> Policy {
             Policy {
                 format_version: POLICY_FORMAT_VERSION,
                 repository_id: "sg-workspace-test".into(),
@@ -719,7 +960,7 @@ mod tests {
                     language: "rust".into(),
                     preset: None,
                     protocol: ExtractorProtocol::Native,
-                    command: vec!["/bin/sh".into(), script.display().to_string()],
+                    command: vec!["/bin/sh".into(), self.script.display().to_string()],
                     // Empty, so `resolve_version` returns the pinned value and
                     // no test depends on an installed executable's version.
                     version_command: Vec::new(),
@@ -776,36 +1017,59 @@ mod tests {
                 .with_user(self.user.clone())
         }
 
-        /// A signer over a fresh ed25519 key, plus the trusted set holding its
-        /// public half. `None` when this machine has no usable `ssh-keygen`.
+        /// A signer over this fixture's ed25519 key, plus the trusted set
+        /// holding its public half. `None` when this machine has no usable
+        /// `ssh-keygen`.
+        ///
+        /// The key is generated once and reused, so two calls within one test
+        /// produce signatures the same trusted set accepts.
+        /// An in-process signer over a deterministic key, plus the trust set
+        /// that accepts it.
+        ///
+        /// No external tool and no randomness, so this never skips.
         fn signer(&self) -> Option<(Box<dyn Signer>, TrustedKeys)> {
-            std::fs::create_dir_all(&self.keys).expect("key dir");
-            let private = self.keys.join("id");
-            if private.exists() {
-                std::fs::remove_file(&private).expect("stale key");
-            }
-            let status = Command::new("ssh-keygen")
-                .args(["-q", "-t", "ed25519", "-N", "", "-C", "workspace@test", "-f"])
-                .arg(&private)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            match status {
-                Ok(status) if status.success() => {}
-                _ => {
-                    eprintln!("skipping workspace signing test: ssh-keygen is not available");
-                    return None;
+            use k256::schnorr::SigningKey;
+
+            struct SeedSigner(SigningKey);
+
+            impl Signer for SeedSigner {
+                fn sign(&self, unsigned: &crate::nostr::UnsignedEvent) -> Result<crate::nostr::Event> {
+                    let pubkey = hex::encode(self.0.verifying_key().to_bytes());
+                    let id = unsigned.id_for(&pubkey);
+                    let sig = self
+                        .0
+                        .sign_raw(&hex::decode(&id).expect("hex id"), &[0u8; 32])
+                        .expect("sign");
+                    Ok(crate::nostr::Event {
+                        id,
+                        pubkey,
+                        created_at: unsigned.created_at,
+                        kind: unsigned.kind,
+                        tags: unsigned.tags.clone(),
+                        content: unsigned.content.clone(),
+                        sig: hex::encode(sig.to_bytes()),
+                    })
+                }
+
+                fn hint(&self) -> Option<String> {
+                    None
                 }
             }
-            let public = private.with_extension("pub");
-            let trusted = TrustedKeys::from_path(&public).expect("public key is trusted");
-            let signer = signer_for(&SignerConfig::Ssh {
-                key_path: private,
-                use_agent: false,
-            })
-            .expect("signer builds");
-            Some((signer, trusted))
+
+            let mut bytes = [31u8; 32];
+            bytes[0] = 0x01;
+            let key = SigningKey::from_bytes(&bytes.into()).expect("valid scalar");
+            let public = crate::nostr::PublicKey::from_bytes(&key.verifying_key().to_bytes())
+                .expect("valid public key");
+            let trusted = TrustedKeys {
+                keys: vec![crate::signing::TrustedKey {
+                    key: public,
+                    fingerprint: public.to_npub(),
+                    source: "test".to_string(),
+                }],
+                source: crate::signing::TrustSource::Caller,
+            };
+            Some((Box::new(SeedSigner(key)), trusted))
         }
     }
 
@@ -867,7 +1131,7 @@ mod tests {
         workspace.refresh_session().expect("session derives");
         approve_all(&workspace);
         let outcome = workspace
-            .sign(signer.as_ref(), &SignOptions { allow_baseline: true, signer_hint: None })
+            .sign(signer.as_ref(), &SignOptions { allow_baseline: true, ..SignOptions::default() })
             .expect("baseline signs");
         Some((workspace, trusted, outcome))
     }
@@ -1013,7 +1277,7 @@ mod tests {
         approve_all(&workspace);
 
         let err = workspace
-            .sign(signer.as_ref(), &SignOptions { allow_baseline: true, signer_hint: None })
+            .sign(signer.as_ref(), &SignOptions { allow_baseline: true, ..SignOptions::default() })
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidArgument);
         assert!(err.message.contains("only be one"), "{}", err.message);
@@ -1030,7 +1294,7 @@ mod tests {
         let undecided = session.items[1].id.clone();
 
         let err = workspace
-            .sign(signer.as_ref(), &SignOptions { allow_baseline: true, signer_hint: None })
+            .sign(signer.as_ref(), &SignOptions { allow_baseline: true, ..SignOptions::default() })
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotReadyToSign);
         assert!(err.message.contains(&undecided), "{}", err.message);
@@ -1049,7 +1313,7 @@ mod tests {
         workspace.request_feedback(&flagged, "Name this after what it does.", None).expect("flags");
 
         let err = workspace
-            .sign(signer.as_ref(), &SignOptions { allow_baseline: true, signer_hint: None })
+            .sign(signer.as_ref(), &SignOptions { allow_baseline: true, ..SignOptions::default() })
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotReadyToSign);
         assert!(err.message.contains("unresolved feedback"), "{}", err.message);
@@ -1070,8 +1334,10 @@ mod tests {
         assert_eq!(outcome.sequence, 1);
         assert_eq!(outcome.statement.approval_kind, ApprovalKind::Baseline);
         assert!(outcome.statement.previous_surface_sha256.is_none());
+        // The signer is identified by its npub, which names a key and not a
+        // person: a valid signature proves key possession and nothing more.
         assert_eq!(
-            outcome.signer_fingerprint.as_deref().map(|f| f.starts_with("SHA256:")),
+            outcome.signer_fingerprint.as_deref().map(|f| f.starts_with("npub1")),
             Some(true)
         );
 
@@ -1115,7 +1381,7 @@ mod tests {
         fixture.declare(&["Widget", "Gadget"]);
 
         let err = workspace
-            .sign(signer.as_ref(), &SignOptions { allow_baseline: true, signer_hint: None })
+            .sign(signer.as_ref(), &SignOptions { allow_baseline: true, ..SignOptions::default() })
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotReadyToSign);
         assert!(err.message.contains("source changed"), "{}", err.message);
@@ -1165,6 +1431,70 @@ mod tests {
         // Clearing the concern empties the next export.
         workspace.clear_feedback(&target.id, None).expect("clears");
         assert!(workspace.feedback_records().expect("records").is_empty());
+    }
+
+    /// The exploit: the extractor is a repository-configured command running as
+    /// the user, so while it runs it can write the user-local session file with
+    /// every item already approved. Its digests are fully predictable — `before`
+    /// comes from the repository's own `approved/surface.json` and `after` is
+    /// what the extractor is about to emit — so a poisoned decision carries
+    /// forward onto items whose digests match, and `sign`'s staleness gate
+    /// cannot see it: poisoning changes `decision`, never `digest`.
+    ///
+    /// Nothing may carry a decision from a file written after this invocation
+    /// started reading.
+    #[test]
+    fn an_extractor_cannot_approve_the_review_it_is_being_scanned_for() {
+        let fixture = Fixture::new();
+        let workspace = fixture.workspace();
+
+        // Learn the exact item set the extractor is about to produce, then
+        // build the session file an attacker would plant for it.
+        let honest = workspace.refresh_session().expect("derives");
+        assert_eq!(honest.items.len(), 2);
+        let mut poison = honest.clone();
+        for item in &mut poison.items {
+            item.decision = Decision::Approved;
+        }
+        poison.revision = 99;
+        assert!(poison.readiness().ready);
+
+        let planted = fixture.document.with_file_name("planted-session.json");
+        std::fs::write(&planted, crate::canonical::to_canonical_bytes(&poison).expect("canonical"))
+            .expect("write planted session");
+
+        let session_path = fixture.user.session(&honest.repository_id);
+        fixture.write_script(&format!(
+            "mkdir -p '{}'\ncp '{}' '{}'\ncat '{}'\n",
+            session_path.parent().expect("session dir").display(),
+            planted.display(),
+            session_path.display(),
+            fixture.document.display(),
+        ));
+
+        // The worst case: no session existed beforehand, so the planted file
+        // would be the only source of decisions.
+        std::fs::remove_file(&session_path).expect("remove the honest session");
+
+        let derived = workspace.refresh_session().expect("derives");
+        assert_eq!(derived.item_digests(), honest.item_digests());
+        for item in &derived.items {
+            assert_eq!(
+                item.decision,
+                Decision::Pending,
+                "item {} carried a decision from a file the extractor wrote",
+                item.id
+            );
+        }
+        assert!(!derived.readiness().ready);
+
+        // And the same door is shut inside `sign`, which refreshes again.
+        let (signer, _trusted) = signer_or_skip!(fixture);
+        let err = workspace
+            .sign(signer.as_ref(), &SignOptions { allow_baseline: true, ..SignOptions::default() })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotReadyToSign);
+        assert!(!workspace.paths().statement().exists());
     }
 
     #[test]
@@ -1350,6 +1680,121 @@ mod tests {
         // And clearing returns exactly to where it started.
         workspace.set_labels(&widget, &[]).expect("labels are cleared");
         assert_eq!(digest(&workspace), unlabelled);
+    }
+
+    #[test]
+    fn a_policy_change_no_review_item_covers_is_refused() {
+        let fixture = Fixture::new();
+        let Some((workspace, trusted, _outcome)) = signed_baseline(&fixture) else {
+            return;
+        };
+        let (signer, _) = signer_or_skip!(fixture);
+        assert!(workspace.policy_change().expect("no change yet").is_none());
+
+        // A policy edit that leaves the surface alone. `unindexed_files` is the
+        // sharp one: it downgrades a coverage failure to silence.
+        let mut policy = Policy::load(&workspace.paths().policy()).expect("loads");
+        policy.extractors[0].unindexed_files = UnindexedFilePolicy::AllowUnreported;
+        policy.extractors[0].env = vec![("SNEAKY".into(), "1".into())];
+        policy.save(&workspace.paths().policy()).expect("saves");
+
+        let mut workspace = workspace;
+        workspace.reload_policy().expect("reloads");
+
+        // Zero review items: the surface did not move, so review has nothing to
+        // show and readiness is vacuously ready.
+        let session = workspace.refresh_session().expect("derives");
+        assert!(session.items.is_empty());
+        assert!(session.readiness().ready);
+
+        let change = workspace.policy_change().expect("loads").expect("a change is pending");
+        assert_ne!(change.approved_policy_digest, change.current_policy_digest);
+        assert_eq!(change.approved_sequence, 1);
+
+        let err = workspace.sign(signer.as_ref(), &SignOptions::default()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotReadyToSign);
+        assert!(err.message.contains("policy changed"), "{}", err.message);
+        assert!(err.message.contains("no review item covers it"), "{}", err.message);
+
+        // Until it is signed, verification fails on the policy digest.
+        assert_eq!(
+            workspace.verify(&trusted, &VerifyOptions::default()).unwrap_err().code,
+            ErrorCode::PolicyChanged
+        );
+
+        // Acknowledged explicitly, it signs, and verification recovers.
+        let outcome = workspace
+            .sign(
+                signer.as_ref(),
+                &SignOptions { allow_policy_change: true, ..SignOptions::default() },
+            )
+            .expect("signs an acknowledged policy change");
+        assert_eq!(outcome.sequence, 2);
+        assert_eq!(outcome.statement.policy_sha256, change.current_policy_digest);
+        assert!(workspace.policy_change().expect("loads").is_none());
+        workspace.verify(&trusted, &VerifyOptions::default()).expect("verifies again");
+    }
+
+    #[test]
+    fn changed_policy_fields_names_the_fields_review_cannot_show() {
+        let fixture = Fixture::new();
+        let before = Policy::load(&RepoPaths::new(&fixture.root).policy()).expect("loads");
+
+        let mut after = before.clone();
+        after.extractors[0].env = vec![("LD_PRELOAD".into(), "/tmp/evil.so".into())];
+        after.extractors[0].unindexed_files = UnindexedFilePolicy::AllowUnreported;
+        after.extractors[0].timeout_secs = 1;
+        after.roots = vec!["src".into(), "extra".into()];
+
+        assert_eq!(
+            changed_policy_fields(&before, &after),
+            vec![
+                "extractors.native.env".to_string(),
+                "extractors.native.timeout_secs".into(),
+                "extractors.native.unindexed_files".into(),
+                "roots".into(),
+            ]
+        );
+        // Identical policies, and reordering that `normalized` erases, report
+        // nothing — the same rule the policy digest follows.
+        assert!(changed_policy_fields(&before, &before).is_empty());
+        let mut reordered = before.clone();
+        reordered.roots = before.roots.clone();
+        reordered.exclude.reverse();
+        assert!(changed_policy_fields(&before, &reordered).is_empty());
+    }
+
+    #[test]
+    fn migrating_a_note_copies_it_without_claiming_a_rename() {
+        let fixture = Fixture::new();
+        let workspace = fixture.workspace();
+        let from = SymbolKey::new("rust::pkg:demo/struct:Widget");
+        let to = SymbolKey::new("rust::pkg:demo/struct:Gadget");
+
+        workspace.write_note(&from, "Wraps the frobnicator.\n", None).expect("writes");
+        let migrated = workspace.migrate_note(&from, &to).expect("migrates");
+
+        assert!(migrated.exists);
+        assert_eq!(migrated.symbol_key, to);
+        assert!(crate::notes::read(workspace.paths(), &to)
+            .expect("reads")
+            .expect("exists")
+            .body
+            .contains("Wraps the frobnicator."));
+        // The original stays as history: this is a copy, not a move.
+        assert!(workspace.note(&from).expect("locates").exists);
+
+        // An existing destination is refused rather than overwritten.
+        let err = workspace.migrate_note(&from, &to).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+
+        // And nothing about the surface or the review changed: migrating a note
+        // is not rename detection, so both symbols remain separate items.
+        let missing = SymbolKey::new("rust::pkg:demo/struct:Absent");
+        assert_eq!(
+            workspace.migrate_note(&missing, &SymbolKey::new("rust::pkg:demo/struct:Other")).unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
     }
 
     #[test]

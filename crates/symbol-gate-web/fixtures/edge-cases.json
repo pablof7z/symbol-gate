@@ -10,7 +10,11 @@
     "mode": "change",
     "revision": 12,
     "surface_digest": "47f933710b18ea17d5f4088685179e951355e3b850c33e0bf9243459c9c9f9ad",
-    "policy_digest": "bc96dd05a38ab74623b1277925432d05a79f8a928034d5f44afb291162356ab9",
+    "policy": {
+      "digest": "bc96dd05a38ab74623b1277925432d05a79f8a928034d5f44afb291162356ab9",
+      "changed_since_signed": false,
+      "changed_fields": []
+    },
     "readiness": {
       "ready": false,
       "pending": [

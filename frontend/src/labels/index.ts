@@ -7,7 +7,7 @@
  * session cannot edit labels.
  */
 
-export { LABEL_EDIT_SIGNING_NOTICE, LabelEditor, defaultLabelEditorApi, describeLabelFailure } from "./LabelEditor";
+export { LABEL_EDIT_SIGNING_NOTICE, LabelEditor } from "./LabelEditor";
 export type { LabelEditorApi, LabelEditorProps } from "./LabelEditor";
 export { LabelList } from "./LabelList";
 export type { LabelListProps } from "./LabelList";

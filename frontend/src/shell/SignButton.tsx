@@ -24,11 +24,20 @@
  * - **It renders no signer material.** Only `SignResult`'s sanitized one-line
  *   `message` and its metadata reach the DOM, and nothing here logs a response.
  *
- * The one exception to "no confirmation" is the initial baseline, which is a
- * genuinely different act: it accepts an existing surface wholesale rather than
- * approving it item by item. That gets exactly one confirmation — a sentence
- * and a button, not a dialog plus a checkbox — and it is the confirmation that
- * sets `accept_baseline: true`.
+ * There are exactly two exceptions to "no confirmation", and each corresponds
+ * to something consequential that the reviewer could otherwise sign without
+ * ever having seen it:
+ *
+ * 1. **The initial baseline**, which accepts an existing surface wholesale
+ *    rather than approving it item by item.
+ * 2. **A policy change**, which binds into the signature and can be
+ *    consequential while producing no symbol change at all — an empty tree is
+ *    exactly the case where it is invisible.
+ *
+ * Both are one sentence and one button in the same popover — never a dialog,
+ * never a dialog plus a checkbox — and that one act is what sets
+ * `accept_baseline` / `accept_policy_change`. An ordinary reviewed change has
+ * neither and signs on the first click.
  */
 
 import type { ReactElement, ReactNode } from "react";
@@ -39,13 +48,11 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
-import type { SessionStore, SignOutcome } from "@/state/session";
+import type { SessionStore, SignConfirmations, SignOutcome } from "@/state/session";
 import {
   sessionStore,
-  useCanSign,
-  useReadiness,
-  useSessionMode,
   useSessionActions,
+  useSessionIndex,
   useSigningStatus,
 } from "@/state/session";
 
@@ -62,11 +69,11 @@ export const SIGN_LABEL = "Sign";
  */
 export const SIGN_BASELINE_LABEL = "Sign baseline";
 
-/** The label on the baseline's single confirmation. */
-export const BASELINE_CONFIRM_LABEL = "Accept baseline and sign";
+/** The label on the confirmation that actually signs. */
+export const CONFIRM_LABEL = "Accept and sign";
 
 /**
- * The one baseline confirmation sentence.
+ * The baseline confirmation sentence.
  *
  * It says what is actually happening — the existing names become the starting
  * point without having been individually approved — because that is the only
@@ -75,6 +82,10 @@ export const BASELINE_CONFIRM_LABEL = "Accept baseline and sign";
  */
 export const BASELINE_CONFIRMATION =
   "Signing accepts this repository's existing symbol surface as the starting point. These names are not individually approved as history; every change from here is reviewed one item at a time.";
+
+/** The policy-change confirmation sentence. */
+export const POLICY_CONFIRMATION =
+  "The policy has changed since the last signature, and signing binds the new policy. A policy edit can matter even when no symbol changed.";
 
 /** What the shell says while the external signer is working. */
 export const SIGNING_STATUS = "Waiting for the external signer.";
@@ -96,15 +107,13 @@ export interface SignButtonProps {
 /**
  * The header's `Sign` / `Sign baseline` control.
  *
- * Owns the in-progress state, the baseline confirmation, the on-demand blocking
+ * Owns the in-progress state, the confirmations, the on-demand blocking
  * tooltip, and the transient result. It owns no session state.
  */
 export function SignButton({ store = sessionStore, onOutcome }: SignButtonProps) {
-  const mode = useSessionMode(store);
-  const readiness = useReadiness(store);
-  const canSign = useCanSign(store);
-  const signingStatus = useSigningStatus(store);
+  const index = useSessionIndex(store);
   const actions = useSessionActions(store);
+  const signing = useSigning(store);
 
   const [confirmOpen, setConfirmOpen] = useState(false);
 
@@ -113,7 +122,8 @@ export function SignButton({ store = sessionStore, onOutcome }: SignButtonProps)
   // Holding it lets the tooltip name the reason the reviewer just hit, until the
   // store's refetch replaces it with the authoritative value.
   const [refusedReason, setRefusedReason] = useState<string | null>(null);
-  const reportedReason = readiness?.blocking_reason ?? null;
+  const reportedReason = index?.readiness.blocking_reason ?? null;
+  const canSign = index?.canSign ?? false;
   useEffect(() => {
     setRefusedReason(null);
   }, [reportedReason, canSign]);
@@ -129,9 +139,11 @@ export function SignButton({ store = sessionStore, onOutcome }: SignButtonProps)
   }, []);
 
   const statusId = useId();
-  const isBaseline = mode === "baseline";
+  const isBaseline = index?.mode === "baseline";
+  const needsBaseline = index?.requiresBaselineConfirmation ?? false;
+  const needsPolicy = index?.requiresPolicyConfirmation ?? false;
+  const needsConfirmation = needsBaseline || needsPolicy;
   const label = isBaseline ? SIGN_BASELINE_LABEL : SIGN_LABEL;
-  const signing = signingStatus.kind === "in_progress";
   const blockingReason = refusedReason ?? reportedReason;
 
   // The server's boolean, and a guard that can only ever refuse.
@@ -140,9 +152,13 @@ export function SignButton({ store = sessionStore, onOutcome }: SignButtonProps)
   async function submit(): Promise<void> {
     if (inert) return;
     setConfirmOpen(false);
-    // `accept_baseline` is `true` exactly when this session is a baseline, and
-    // reaching here in baseline mode means the reviewer confirmed.
-    const outcome = await actions.sign(isBaseline);
+    // Reaching here with either flag set means the reviewer confirmed it in the
+    // popover; nothing else in the application can set them.
+    const confirmations: SignConfirmations = {
+      acceptBaseline: needsBaseline,
+      acceptPolicyChange: needsPolicy,
+    };
+    const outcome = await actions.sign(confirmations);
     if (!mounted.current) return;
     report(outcome);
     onOutcome?.(outcome);
@@ -204,10 +220,10 @@ export function SignButton({ store = sessionStore, onOutcome }: SignButtonProps)
     }
   }
 
-  // Rendered only inside a loaded session; the blocked and fatal screens carry
+  // Rendered only inside a loaded session. The blocked and fatal screens carry
   // no header at all, and offering signing on either is exactly the thing the
   // error behaviour forbids.
-  if (mode === null || readiness === null) return null;
+  if (index === null) return null;
 
   const button = (
     <Button
@@ -224,9 +240,9 @@ export function SignButton({ store = sessionStore, onOutcome }: SignButtonProps)
       className={cn(inert && "cursor-default opacity-50 hover:bg-primary")}
       onClick={() => {
         if (inert) return;
-        // The baseline's single confirmation is the popover below; every other
-        // session signs on this click, with no dialog in front of it.
-        if (isBaseline) setConfirmOpen((open) => !open);
+        // The confirmation is the popover below, and only a baseline or a
+        // policy change opens it; an ordinary reviewed change signs here.
+        if (needsConfirmation) setConfirmOpen((open) => !open);
         else void submit();
       }}
     >
@@ -236,19 +252,36 @@ export function SignButton({ store = sessionStore, onOutcome }: SignButtonProps)
 
   // Radix composes through nested `asChild` slots: the popover trigger and the
   // tooltip trigger both merge their props onto the one real button element.
-  const triggered = isBaseline ? <PopoverTrigger asChild>{button}</PopoverTrigger> : button;
+  const triggered = needsConfirmation ? <PopoverTrigger asChild>{button}</PopoverTrigger> : button;
   const control = withReason(triggered, blockingReason, inert);
 
   return (
     <TooltipProvider delayDuration={200}>
       <div className="flex items-center gap-2">
-        {isBaseline ? (
+        {needsConfirmation ? (
           <Popover open={confirmOpen} onOpenChange={setConfirmOpen}>
             {control}
-            <PopoverContent align="end" className="w-80 space-y-3" aria-label={SIGN_BASELINE_LABEL}>
-              <p className="text-sm text-foreground">{BASELINE_CONFIRMATION}</p>
+            <PopoverContent align="end" className="w-80 space-y-3" aria-label={label}>
+              {needsBaseline ? (
+                <p className="text-sm text-foreground">{BASELINE_CONFIRMATION}</p>
+              ) : null}
+              {needsPolicy ? (
+                <p className="text-sm text-foreground">
+                  {POLICY_CONFIRMATION}
+                  {index.policy.changed_fields.length === 0 ? null : (
+                    <>
+                      {" "}
+                      Changed:{" "}
+                      <span className="font-mono text-sg-type">
+                        {index.policy.changed_fields.join(", ")}
+                      </span>
+                      .
+                    </>
+                  )}
+                </p>
+              ) : null}
               <Button type="button" size="sm" onClick={() => void submit()}>
-                {BASELINE_CONFIRM_LABEL}
+                {CONFIRM_LABEL}
               </Button>
             </PopoverContent>
           </Popover>
@@ -267,6 +300,11 @@ export function SignButton({ store = sessionStore, onOutcome }: SignButtonProps)
       </div>
     </TooltipProvider>
   );
+}
+
+/** Whether this client's own signing attempt is still outstanding. */
+function useSigning(store: SessionStore): boolean {
+  return useSigningStatus(store).kind === "in_progress";
 }
 
 /**

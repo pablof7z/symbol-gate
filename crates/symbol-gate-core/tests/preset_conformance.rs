@@ -519,7 +519,7 @@ fn rust_preset_reports_every_declaration_class() {
     // proves parameters are reported as a complete list rather than a sample.
     let mut route: Vec<(u32, &str, &str)> = children(
         surface,
-        "rust::pkg:nmp-query/mod:query/other:impl/tparam:ReadRequest/method:route",
+        "rust::pkg:nmp-query/mod:query/struct:ReadRequest/method:route",
     )
     .into_iter()
     .filter(|node| node.kind == SymbolKind::Parameter)
@@ -631,10 +631,8 @@ fn rust_preset_reports_every_declaration_class() {
 /// Limits observed for `scip-typescript` against `fixtures/ts-basic`.
 const TYPESCRIPT_LIMITS: &[&str] = &[
     "no SymbolKind::Package node: package identity exists only as the `pkg:` key segment",
-    "a `const` is reported as SymbolKind::Static, never Constant",
     "no visibility is reported: a `private` member is indistinguishable from a public one",
     "a module carries no summary even when its file opens with a TSDoc block",
-    "a generic parameter carries no position_within_parent",
     "a synthesized constructor inherits its class's summary",
     "a reference to a sibling package is External, never Resolved, even though the \
      target is a node in this same surface",
@@ -681,10 +679,10 @@ fn typescript_preset_reports_every_declaration_class() {
         Some("GroupId"),
         "a property must carry its declared type"
     );
-    // scip-typescript reports a `const` as a static binding, so the constant
-    // declaration class is checked in the form the indexer actually emits.
+    // A TypeScript `export const` is a constant. It used to be reported as a
+    // static binding, which lost the distinction the language actually makes.
     let constant =
-        require(surface, &format!("{QUERY}/static:MAX_FANOUT"), SymbolKind::Static, "a constant");
+        require(surface, &format!("{QUERY}/const:MAX_FANOUT"), SymbolKind::Constant, "a constant");
     assert_eq!(constant.shape.declared_type.as_deref(), Some("number"));
     let variant = require(
         surface,
@@ -765,18 +763,16 @@ fn typescript_preset_reports_every_declaration_class() {
     assert_eq!(ctor_param.shape.declared_type.as_deref(), Some("RelayEndpoint"));
 
     // --- generic parameters -------------------------------------------------
-    // Reported, but with no ordinal: recorded as a limit, not asserted away.
+    // Reported with its ordinal. This used to be a documented limit; the
+    // adapter now supplies the position, so reordering a TypeScript type
+    // parameter list produces review work as it does in Rust.
     let type_param = require(
         surface,
         &format!("{QUERY}/class:Cursor/tparam:T"),
         SymbolKind::TypeParameter,
         "a generic type parameter",
     );
-    assert_eq!(
-        type_param.position_within_parent, None,
-        "scip-typescript is known to report no ordinal for a generic parameter; if it now \
-         does, drop that entry from TYPESCRIPT_LIMITS and assert the ordinal here"
-    );
+    assert_eq!(type_param.position_within_parent, Some(0));
 
     // --- resolved references ------------------------------------------------
     let implementer = require(

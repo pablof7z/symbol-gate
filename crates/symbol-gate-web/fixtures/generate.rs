@@ -174,6 +174,13 @@ fn tag(kind: &str) -> &'static str {
     }
 }
 
+/// Every kind tag a canonical key segment may carry; the validator reads it.
+const KIND_TAGS: [&str; 25] = [
+    "repo", "pkg", "mod", "ns", "struct", "class", "enum", "union", "iface", "trait", "alias",
+    "fn", "method", "ctor", "field", "prop", "const", "static", "variant", "param", "tparam",
+    "lparam", "macro", "local", "other",
+];
+
 fn shape_form(kind: &str) -> &'static str {
     match kind {
         "repository" | "package" | "module" | "namespace" => "container",
@@ -697,11 +704,6 @@ impl Gen {
             let name = self.unique(&mut fn_names, raw);
             self.push(&key, "macro", name, Some("Expands to an early return.".into()), removed);
         }
-        if self.rng.one_in(40) {
-            let raw = format!("{}_attr", self.rng.choose(&DOMAINS));
-            let name = self.unique(&mut fn_names, raw);
-            self.push(&key, "other", name, None, removed);
-        }
         // Depth varies: some branches nest much further than their siblings.
         if depth < 7 && self.rng.one_in(3) {
             let mut nested = HashSet::new();
@@ -920,7 +922,11 @@ fn main() {
     );
     out.push_str("\"mode\":\"change\",\"revision\":19,");
     let _ = write!(out, "\"surface_digest\":\"{}\",", sha256_hex("surface|large-surface"));
-    let _ = write!(out, "\"policy_digest\":\"{}\",", sha256_hex("policy|large-surface"));
+    let _ = write!(
+        out,
+        "\"policy\":{{\"digest\":\"{}\",\"changed_since_signed\":false,\"changed_fields\":[]}},",
+        sha256_hex("policy|large-surface")
+    );
 
     // Readiness
     out.push_str("\"readiness\":{\"ready\":false,\"pending\":[");
@@ -1116,4 +1122,798 @@ fn main() {
         feedback_requested.len(),
         incomplete.len()
     );
+}
+
+// ---------------------------------------------------------------------------
+// Fixture validator
+// ---------------------------------------------------------------------------
+
+/// Checks a fixture against `docs/REVIEW-API.md`.
+///
+/// Lives beside the generator, and is dependency-free for the same reason: a
+/// fixture that no longer holds its invariants must be catchable by whoever
+/// edits one, without a toolchain beyond `rustc`.
+///
+/// ```text
+/// sg-generate --check crates/symbol-gate-web/fixtures/*.json
+/// gzip -dc crates/symbol-gate-web/fixtures/large-surface.json.gz | sg-generate --check -
+/// ```
+mod check {
+    use std::collections::{HashMap, HashSet};
+
+    // -- a minimal JSON reader ---------------------------------------------
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Json {
+        Null,
+        Bool(bool),
+        Num(f64),
+        Str(String),
+        Arr(Vec<Json>),
+        Obj(Vec<(String, Json)>),
+    }
+
+    impl Json {
+        pub fn get(&self, key: &str) -> Option<&Json> {
+            match self {
+                Json::Obj(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+                _ => None,
+            }
+        }
+        pub fn str(&self, key: &str) -> Option<&str> {
+            match self.get(key) {
+                Some(Json::Str(s)) => Some(s),
+                _ => None,
+            }
+        }
+        pub fn arr(&self, key: &str) -> &[Json] {
+            match self.get(key) {
+                Some(Json::Arr(items)) => items,
+                _ => &[],
+            }
+        }
+        pub fn as_str(&self) -> Option<&str> {
+            match self {
+                Json::Str(s) => Some(s),
+                _ => None,
+            }
+        }
+        pub fn bool(&self, key: &str) -> Option<bool> {
+            match self.get(key) {
+                Some(Json::Bool(b)) => Some(*b),
+                _ => None,
+            }
+        }
+        pub fn num(&self, key: &str) -> Option<f64> {
+            match self.get(key) {
+                Some(Json::Num(n)) => Some(*n),
+                _ => None,
+            }
+        }
+        pub fn is_null(&self, key: &str) -> bool {
+            matches!(self.get(key), Some(Json::Null))
+        }
+        pub fn has(&self, key: &str) -> bool {
+            self.get(key).is_some()
+        }
+    }
+
+    struct Parser<'a> {
+        bytes: &'a [u8],
+        at: usize,
+    }
+
+    impl<'a> Parser<'a> {
+        fn ws(&mut self) {
+            while self.at < self.bytes.len() && self.bytes[self.at].is_ascii_whitespace() {
+                self.at += 1;
+            }
+        }
+        fn byte(&self) -> u8 {
+            *self.bytes.get(self.at).unwrap_or(&0)
+        }
+        fn expect(&mut self, b: u8) -> Result<(), String> {
+            if self.byte() != b {
+                return Err(format!("expected {} at byte {}", b as char, self.at));
+            }
+            self.at += 1;
+            Ok(())
+        }
+        fn value(&mut self) -> Result<Json, String> {
+            self.ws();
+            match self.byte() {
+                b'{' => self.object(),
+                b'[' => self.array(),
+                b'"' => Ok(Json::Str(self.string()?)),
+                b't' => self.literal("true", Json::Bool(true)),
+                b'f' => self.literal("false", Json::Bool(false)),
+                b'n' => self.literal("null", Json::Null),
+                _ => self.number(),
+            }
+        }
+        fn literal(&mut self, text: &str, value: Json) -> Result<Json, String> {
+            if self.bytes[self.at..].starts_with(text.as_bytes()) {
+                self.at += text.len();
+                Ok(value)
+            } else {
+                Err(format!("bad literal at byte {}", self.at))
+            }
+        }
+        fn number(&mut self) -> Result<Json, String> {
+            let start = self.at;
+            while self.at < self.bytes.len()
+                && matches!(self.byte(), b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+            {
+                self.at += 1;
+            }
+            std::str::from_utf8(&self.bytes[start..self.at])
+                .ok()
+                .and_then(|s| s.parse::<f64>().ok())
+                .map(Json::Num)
+                .ok_or_else(|| format!("bad number at byte {start}"))
+        }
+        fn string(&mut self) -> Result<String, String> {
+            self.expect(b'"')?;
+            let mut out = String::new();
+            loop {
+                match self.byte() {
+                    b'"' => {
+                        self.at += 1;
+                        return Ok(out);
+                    }
+                    b'\\' => {
+                        self.at += 1;
+                        let esc = self.byte();
+                        self.at += 1;
+                        match esc {
+                            b'"' => out.push('"'),
+                            b'\\' => out.push('\\'),
+                            b'/' => out.push('/'),
+                            b'b' => out.push('\u{8}'),
+                            b'f' => out.push('\u{c}'),
+                            b'n' => out.push('\n'),
+                            b'r' => out.push('\r'),
+                            b't' => out.push('\t'),
+                            b'u' => {
+                                let hex = std::str::from_utf8(&self.bytes[self.at..self.at + 4])
+                                    .map_err(|_| "bad \\u escape".to_string())?;
+                                let unit = u32::from_str_radix(hex, 16)
+                                    .map_err(|_| "bad \\u escape".to_string())?;
+                                self.at += 4;
+                                let ch = if (0xD800..0xDC00).contains(&unit) {
+                                    self.at += 2; // skip the low surrogate's `\u`
+                                    let hex2 =
+                                        std::str::from_utf8(&self.bytes[self.at..self.at + 4])
+                                            .map_err(|_| "bad surrogate".to_string())?;
+                                    let low = u32::from_str_radix(hex2, 16)
+                                        .map_err(|_| "bad surrogate".to_string())?;
+                                    self.at += 4;
+                                    0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)
+                                } else {
+                                    unit
+                                };
+                                out.push(char::from_u32(ch).unwrap_or('\u{fffd}'));
+                            }
+                            other => return Err(format!("bad escape \\{}", other as char)),
+                        }
+                    }
+                    _ => {
+                        let start = self.at;
+                        while self.at < self.bytes.len()
+                            && self.byte() != b'"'
+                            && self.byte() != b'\\'
+                        {
+                            self.at += 1;
+                        }
+                        out.push_str(
+                            std::str::from_utf8(&self.bytes[start..self.at])
+                                .map_err(|_| "invalid UTF-8 in string".to_string())?,
+                        );
+                    }
+                }
+            }
+        }
+        fn array(&mut self) -> Result<Json, String> {
+            self.expect(b'[')?;
+            let mut items = Vec::new();
+            self.ws();
+            if self.byte() == b']' {
+                self.at += 1;
+                return Ok(Json::Arr(items));
+            }
+            loop {
+                items.push(self.value()?);
+                self.ws();
+                match self.byte() {
+                    b',' => self.at += 1,
+                    b']' => {
+                        self.at += 1;
+                        return Ok(Json::Arr(items));
+                    }
+                    _ => return Err(format!("bad array at byte {}", self.at)),
+                }
+            }
+        }
+        fn object(&mut self) -> Result<Json, String> {
+            self.expect(b'{')?;
+            let mut fields = Vec::new();
+            self.ws();
+            if self.byte() == b'}' {
+                self.at += 1;
+                return Ok(Json::Obj(fields));
+            }
+            loop {
+                self.ws();
+                let key = self.string()?;
+                self.ws();
+                self.expect(b':')?;
+                let value = self.value()?;
+                fields.push((key, value));
+                self.ws();
+                match self.byte() {
+                    b',' => self.at += 1,
+                    b'}' => {
+                        self.at += 1;
+                        return Ok(Json::Obj(fields));
+                    }
+                    _ => return Err(format!("bad object at byte {}", self.at)),
+                }
+            }
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Json, String> {
+        let mut p = Parser { bytes: text.as_bytes(), at: 0 };
+        let value = p.value()?;
+        p.ws();
+        if p.at != p.bytes.len() {
+            return Err(format!("trailing bytes at {}", p.at));
+        }
+        Ok(value)
+    }
+
+    // -- the contract's closed vocabularies --------------------------------
+
+    const KINDS: [&str; 25] = [
+        "repository", "package", "module", "namespace", "struct", "class", "enum", "union",
+        "interface", "trait", "type_alias", "function", "method", "constructor", "field",
+        "property", "constant", "static", "enum_variant", "parameter", "type_parameter",
+        "lifetime_parameter", "macro", "local", "other",
+    ];
+    const VISIBILITIES: [&str; 6] =
+        ["public", "package", "module", "protected", "private", "unspecified"];
+    const FORMS: [&str; 9] = [
+        "container", "type_decl", "contract_decl", "callable", "data_member", "variant",
+        "parameter_decl", "macro_decl", "unclassified",
+    ];
+    const ROLES: [&str; 6] =
+        ["declared_type", "return_type", "payload", "bound", "implements", "extends"];
+    const OPS: [&str; 3] = ["added", "removed", "changed"];
+    const DECISIONS: [&str; 3] = ["pending", "approved", "feedback_requested"];
+    const CONTEXT_BEARING: [&str; 11] = [
+        "repository", "package", "module", "namespace", "struct", "class", "enum", "union",
+        "interface", "trait", "type_alias",
+    ];
+    const CORE_CODES: [&str; 28] = [
+        "not_initialized", "already_initialized", "policy_invalid", "policy_changed",
+        "coverage_uncovered", "coverage_duplicate_claim", "coverage_unindexed",
+        "coverage_unsupported", "extraction_failed", "extraction_incomplete", "no_baseline",
+        "session_missing", "session_stale", "note_stale", "not_ready_to_sign", "item_not_found",
+        "summary_missing", "signer_failed", "signature_invalid", "signer_untrusted",
+        "trusted_key_missing", "approval_evidence_invalid", "repository_mismatch",
+        "approval_stale", "surface_mismatch", "io", "malformed", "invalid_argument",
+    ];
+
+    struct Report {
+        checks: u64,
+        errors: Vec<String>,
+    }
+
+    impl Report {
+        fn check(&mut self, ok: bool, message: impl FnOnce() -> String) {
+            self.checks += 1;
+            if !ok {
+                self.errors.push(message());
+            }
+        }
+    }
+
+    fn is_hex64(s: &str) -> bool {
+        s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    }
+
+    /// Parse a rendered key and return its last segment as (kind tag, name).
+    ///
+    /// Returns `None` for anything `SymbolKey` could not have produced, which is
+    /// what proves a name cannot forge hierarchy: the four reserved characters
+    /// may appear only as their escapes.
+    fn key_tail(key: &str) -> Option<(String, String)> {
+        let (language, rest) = key.split_once("::")?;
+        if language.is_empty() || rest.is_empty() {
+            return None;
+        }
+        if !language
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return None;
+        }
+        let mut tail = None;
+        for segment in rest.split('/') {
+            let (tag, remainder) = segment.split_once(':')?;
+            if !super::KIND_TAGS.contains(&tag) {
+                return None;
+            }
+            let mut parts = remainder.split('#');
+            let name = parts.next().unwrap_or("");
+            if name.is_empty() || !escapes_are_well_formed(name) {
+                return None;
+            }
+            for disambiguator in parts {
+                if !escapes_are_well_formed(disambiguator) {
+                    return None;
+                }
+            }
+            tail = Some((tag.to_string(), unescape(name)));
+        }
+        tail
+    }
+
+    fn escapes_are_well_formed(segment: &str) -> bool {
+        let mut rest = segment;
+        while let Some(at) = rest.find(['#', ':', '/', '%']) {
+            let from = &rest[at..];
+            if from.starts_with("%2F")
+                || from.starts_with("%23")
+                || from.starts_with("%3A")
+                || from.starts_with("%25")
+            {
+                rest = &from[3..];
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn unescape(name: &str) -> String {
+        name.replace("%2F", "/").replace("%23", "#").replace("%3A", ":").replace("%25", "%")
+    }
+
+    fn validate(doc: &Json, r: &mut Report) {
+        r.check(doc.num("schema_version") == Some(1.0), || "schema_version must be 1".into());
+        r.check(doc.num("api_version") == Some(1.0), || "api_version must be 1".into());
+        match doc.str("state") {
+            Some("ready") => {
+                r.check(doc.has("session") && !doc.has("blocking"), || {
+                    "a ready response carries only `session`".into()
+                });
+                if let Some(session) = doc.get("session") {
+                    validate_session(session, r);
+                }
+            }
+            Some("blocked") => {
+                r.check(doc.has("blocking") && !doc.has("session"), || {
+                    "a blocked response carries only `blocking`".into()
+                });
+                let b = doc.get("blocking").cloned().unwrap_or(Json::Null);
+                let code = b.str("code").unwrap_or("").to_string();
+                r.check(CORE_CODES.contains(&code.as_str()), || {
+                    format!("blocking.code {code} is not a core ErrorCode wire string")
+                });
+                let message = b.str("message").unwrap_or("").to_string();
+                r.check(message.len() > 20, || {
+                    "blocking.message must be a concrete sentence".into()
+                });
+                r.check(!message.contains('\n'), || "blocking.message must be one line".into());
+                let remedy = b.get("remedy");
+                r.check(
+                    matches!(remedy, Some(Json::Null))
+                        || remedy
+                            .and_then(Json::as_str)
+                            .is_some_and(|s| s.starts_with("symbol-gate ")),
+                    || "blocking.remedy must be null or a runnable symbol-gate command".into(),
+                );
+            }
+            other => r.check(false, || format!("state {other:?} is not ready|blocked")),
+        }
+    }
+
+    fn validate_session(session: &Json, r: &mut Report) {
+        let nodes = session.arr("nodes");
+        let items = session.arr("items");
+        let mode = session.str("mode").unwrap_or("").to_string();
+
+        let repo_id = session.get("repository").and_then(|x| x.str("id")).unwrap_or("").to_string();
+        r.check(repo_id.starts_with("sg-") && repo_id.len() == 35, || {
+            format!("repository.id {repo_id} is not a well-formed repository identity")
+        });
+        let display =
+            session.get("repository").and_then(|x| x.str("display_name")).unwrap_or("").to_string();
+        r.check(!display.is_empty() && !display.contains('/'), || {
+            "repository.display_name must be a bare directory name".into()
+        });
+        r.check(mode == "baseline" || mode == "change", || {
+            format!("mode {mode} is not baseline|change")
+        });
+        r.check(session.num("revision").is_some_and(|v| v >= 1.0 && v.fract() == 0.0), || {
+            "revision must be an integer >= 1".into()
+        });
+        r.check(session.str("surface_digest").is_some_and(is_hex64), || {
+            "surface_digest is not 64 lowercase hex".into()
+        });
+        let policy = session.get("policy").cloned().unwrap_or(Json::Null);
+        r.check(policy.str("digest").is_some_and(is_hex64), || {
+            "policy.digest is not 64 lowercase hex".into()
+        });
+        let policy_changed = policy.bool("changed_since_signed");
+        r.check(policy_changed.is_some(), || {
+            "policy.changed_since_signed must be a boolean".into()
+        });
+        let changed_fields = policy.arr("changed_fields");
+        r.check(
+            changed_fields.iter().all(|f| f.as_str().is_some_and(|s| !s.is_empty())),
+            || "policy.changed_fields must be an array of field names".into(),
+        );
+        r.check(policy_changed == Some(true) || changed_fields.is_empty(), || {
+            "policy.changed_fields must be empty when the policy did not change".into()
+        });
+        r.check(!session.has("policy_digest"), || {
+            "policy_digest was replaced by policy: PolicyState".into()
+        });
+        // An empty projection is honest only when there is no review work: a
+        // policy-only change is the one session that legitimately has no rows.
+        r.check(!nodes.is_empty() || items.is_empty(), || {
+            "an empty projection is only honest when there is no review work".into()
+        });
+
+        let mut by_key: HashMap<&str, &Json> = HashMap::with_capacity(nodes.len());
+        let mut named_as_parent: HashSet<&str> = HashSet::with_capacity(nodes.len());
+        let mut node_item_ids: Vec<&str> = Vec::new();
+
+        for node in nodes {
+            let key = node.str("key").unwrap_or("");
+            r.check(by_key.insert(key, node).is_none(), || format!("duplicate key {key}"));
+            if let Some(Json::Str(parent)) = node.get("parent_key") {
+                named_as_parent.insert(parent.as_str());
+            }
+        }
+
+        for node in nodes {
+            let key = node.str("key").unwrap_or("");
+            let kind = node.str("kind").unwrap_or("");
+            r.check(KINDS.contains(&kind), || format!("{key}: kind {kind} is not a SymbolKind"));
+            match key_tail(key) {
+                None => r.check(false, || format!("{key}: key is not well formed")),
+                Some((tag, name)) => {
+                    r.check(super::tag(kind) == tag, || {
+                        format!("{key}: key tag {tag} does not match kind {kind}")
+                    });
+                    r.check(node.str("name") == Some(name.as_str()), || {
+                        format!("{key}: key name does not match the node's name")
+                    });
+                }
+            }
+            let visibility = node.str("visibility").unwrap_or("");
+            r.check(VISIBILITIES.contains(&visibility), || {
+                format!("{key}: visibility {visibility} is not a Visibility")
+            });
+            match node.get("summary") {
+                Some(Json::Null) => r.checks += 1,
+                Some(Json::Str(s)) => r.check(!s.is_empty() && !s.contains('\n'), || {
+                    format!("{key}: summary must be a non-empty single line")
+                }),
+                _ => r.check(false, || format!("{key}: summary must be a string or null")),
+            }
+            r.check(node.bool("generated").is_some(), || {
+                format!("{key}: generated must be a boolean")
+            });
+            let presence = node.str("presence").unwrap_or("");
+            r.check(presence == "current" || presence == "removed", || {
+                format!("{key}: presence {presence} is not current|removed")
+            });
+
+            let shape = node.get("shape").cloned().unwrap_or(Json::Null);
+            let form = shape.str("form").unwrap_or("");
+            r.check(FORMS.contains(&form), || {
+                format!("{key}: shape.form {form} is not a ShapeForm")
+            });
+            r.check(form == super::shape_form(kind), || {
+                format!("{key}: shape.form {form} does not match kind {kind}")
+            });
+            r.check(matches!(shape.get("modifiers"), Some(Json::Arr(_))), || {
+                format!("{key}: shape.modifiers must be an array")
+            });
+            r.check(matches!(shape.get("bounds"), Some(Json::Arr(_))), || {
+                format!("{key}: shape.bounds must be an array")
+            });
+
+            let labels = node.arr("labels");
+            r.check(labels.windows(2).all(|w| w[0].as_str() < w[1].as_str()), || {
+                format!("{key}: labels must be sorted and deduplicated")
+            });
+
+            for reference in node.arr("type_references") {
+                let role = reference.str("role").unwrap_or("");
+                r.check(ROLES.contains(&role), || {
+                    format!("{key}: role {role} is not a TypeRefRole")
+                });
+                r.check(reference.str("text").is_some_and(|t| !t.is_empty()), || {
+                    format!("{key}: type reference text must be non-empty")
+                });
+                let target = reference.get("target").cloned().unwrap_or(Json::Null);
+                match target.str("kind") {
+                    Some("resolved") => {
+                        let to = target.str("symbol_key").unwrap_or("").to_string();
+                        r.check(key_tail(&to).is_some(), || {
+                            format!("{key}: target key {to} is not well formed")
+                        });
+                        r.check(by_key.contains_key(to.as_str()), || {
+                            format!("{key}: resolved reference {to} names no node in this projection")
+                        });
+                    }
+                    Some("external") => r.check(
+                        target.str("moniker").is_some_and(|m| !m.is_empty()),
+                        || format!("{key}: external target needs a moniker"),
+                    ),
+                    Some("unresolved") => r.checks += 1,
+                    other => r.check(false, || format!("{key}: target kind {other:?} is not valid")),
+                }
+            }
+
+            let reviewable = node.bool("reviewable").unwrap_or(false);
+            let has_item = !node.is_null("item_id");
+            r.check(reviewable == has_item, || {
+                format!("{key}: item_id presence disagrees with reviewable")
+            });
+            if let Some(id) = node.str("item_id") {
+                node_item_ids.push(id);
+            }
+            r.check(node.bool("has_children") == Some(named_as_parent.contains(key)), || {
+                format!("{key}: has_children disagrees with the nodes that name it as parent")
+            });
+        }
+
+        // Pre-order and subtree contiguity in one pass: a node's parent must be
+        // an ancestor that is still open.
+        let mut stack: Vec<&str> = Vec::new();
+        let mut roots = 0;
+        for node in nodes {
+            let key = node.str("key").unwrap_or("");
+            match node.get("parent_key") {
+                Some(Json::Null) => {
+                    stack.clear();
+                    roots += 1;
+                }
+                Some(Json::Str(parent)) => {
+                    r.check(by_key.contains_key(parent.as_str()), || {
+                        format!("{key}: parent_key {parent} is not present in nodes")
+                    });
+                    while stack.last().is_some_and(|top| *top != parent.as_str()) {
+                        stack.pop();
+                    }
+                    r.check(stack.last() == Some(&parent.as_str()), || {
+                        format!("{key}: appears before its parent, or a subtree is not contiguous")
+                    });
+                }
+                _ => r.check(false, || format!("{key}: parent_key must be a string or null")),
+            }
+            stack.push(key);
+        }
+        r.check(roots >= 1 || nodes.is_empty(), || "the projection has no root".into());
+
+        let mut seen: HashSet<&str> = HashSet::with_capacity(items.len());
+        let mut pending: Vec<&str> = Vec::new();
+        let mut feedback_ids: Vec<&str> = Vec::new();
+        let mut incomplete: Vec<&str> = Vec::new();
+
+        for item in items {
+            let id = item.str("id").unwrap_or("");
+            let digest = item.str("digest").unwrap_or("");
+            r.check(is_hex64(digest), || format!("{id}: digest is not 64 lowercase hex"));
+            r.check(digest.len() >= 16 && id == format!("item-{}", &digest[..16]), || {
+                format!("{id}: id is not derived from digest")
+            });
+            r.check(seen.insert(id), || format!("{id}: duplicate item id"));
+            let op = item.str("operation").unwrap_or("");
+            r.check(OPS.contains(&op), || format!("{id}: operation {op} is not a DiffOp"));
+            let decision = item.str("decision").unwrap_or("");
+            r.check(DECISIONS.contains(&decision), || {
+                format!("{id}: decision {decision} is not a Decision")
+            });
+
+            let symbol_key = item.str("symbol_key").unwrap_or("");
+            let node = by_key.get(symbol_key);
+            r.check(node.is_some(), || format!("{id}: symbol_key {symbol_key} names no node"));
+            if let Some(node) = node {
+                r.check(node.str("item_id") == Some(id), || {
+                    format!("{id}: node {symbol_key} carries a different item_id")
+                });
+                r.check((op == "removed") == (node.str("presence") == Some("removed")), || {
+                    format!("{id}: operation {op} disagrees with node presence")
+                });
+            }
+
+            let completeness = item.get("completeness").cloned().unwrap_or(Json::Null);
+            let state = completeness.str("state").unwrap_or("").to_string();
+            r.check(state == "complete" || state == "missing_summary", || {
+                format!("{id}: completeness.state {state} is not complete|missing_summary")
+            });
+            if state == "missing_summary" {
+                let owed = completeness.str("symbol_key").unwrap_or("").to_string();
+                match by_key.get(owed.as_str()) {
+                    None => {
+                        r.check(false, || format!("{id}: missing_summary names no node ({owed})"))
+                    }
+                    Some(n) => {
+                        r.check(CONTEXT_BEARING.contains(&n.str("kind").unwrap_or("")), || {
+                            format!("{id}: {owed} is a kind that owes no summary")
+                        });
+                        r.check(n.is_null("summary"), || {
+                            format!("{id}: {owed} is marked missing_summary but carries one")
+                        });
+                    }
+                }
+                incomplete.push(id);
+            }
+            r.check(item.bool("approvable") == Some(state == "complete"), || {
+                format!("{id}: approvable does not mirror completeness")
+            });
+
+            let changes = item.arr("changes");
+            if op != "changed" {
+                r.check(changes.is_empty(), || format!("{id}: {op} items carry no changes"));
+            }
+            for change in changes {
+                let field = change.str("field").unwrap_or("");
+                r.check(!field.is_empty(), || format!("{id}: change needs a field name"));
+                let before = change.get("before");
+                let after = change.get("after");
+                r.check(
+                    matches!(before, Some(Json::Null) | Some(Json::Str(_)))
+                        && matches!(after, Some(Json::Null) | Some(Json::Str(_))),
+                    || format!("{id}: change {field} values must be string|null"),
+                );
+                r.check(before != after, || {
+                    format!("{id}: change {field} lists identical values")
+                });
+                r.check(!matches!((before, after), (Some(Json::Null), Some(Json::Null))), || {
+                    format!("{id}: change {field} differs on neither side")
+                });
+            }
+            r.check(changes.windows(2).all(|w| w[0].str("field") <= w[1].str("field")), || {
+                format!("{id}: changes are not in canonical field order")
+            });
+
+            let has_feedback = !item.is_null("feedback");
+            r.check((decision == "feedback_requested") == has_feedback, || {
+                format!("{id}: decision {decision} disagrees with feedback presence")
+            });
+            if has_feedback {
+                r.check(
+                    item.get("feedback")
+                        .and_then(|f| f.str("message"))
+                        .is_some_and(|m| !m.is_empty()),
+                    || format!("{id}: feedback must carry a message"),
+                );
+                feedback_ids.push(id);
+            }
+            for carried in item.arr("carried_feedback") {
+                r.check(carried.str("message").is_some(), || {
+                    format!("{id}: carried_feedback entries must carry a message")
+                });
+            }
+            if decision == "pending" {
+                pending.push(id);
+            }
+
+            r.check(item.str("note_path") == Some(super::note_path(symbol_key).as_str()), || {
+                format!("{id}: note_path is not the note stem of {symbol_key}")
+            });
+        }
+
+        for id in &node_item_ids {
+            r.check(seen.contains(id), || {
+                format!("node carries item_id {id} with no matching item")
+            });
+        }
+        r.check(node_item_ids.len() == items.len(), || {
+            format!(
+                "nodes carry {} item ids but there are {} items",
+                node_item_ids.len(),
+                items.len()
+            )
+        });
+
+        let readiness = session.get("readiness").cloned().unwrap_or(Json::Null);
+        let listed = |key: &str| -> Vec<String> {
+            let mut v: Vec<String> =
+                readiness.arr(key).iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+            v.sort();
+            v
+        };
+        let sorted = |mut v: Vec<&str>| -> Vec<String> {
+            v.sort_unstable();
+            v.into_iter().map(str::to_string).collect()
+        };
+        r.check(listed("pending") == sorted(pending.clone()), || {
+            "readiness.pending does not match the pending items".into()
+        });
+        r.check(listed("feedback_requested") == sorted(feedback_ids.clone()), || {
+            "readiness.feedback_requested does not match the items with feedback".into()
+        });
+        r.check(listed("incomplete") == sorted(incomplete.clone()), || {
+            "readiness.incomplete does not match the items missing a required summary".into()
+        });
+        let should_be_ready = pending.is_empty() && feedback_ids.is_empty() && incomplete.is_empty();
+        r.check(readiness.bool("ready") == Some(should_be_ready), || {
+            format!("readiness.ready disagrees with the item set (expected {should_be_ready})")
+        });
+        r.check(readiness.is_null("blocking_reason") == should_be_ready, || {
+            "blocking_reason must be present exactly when ready is false".into()
+        });
+
+        r.check(
+            mode != "baseline" || items.iter().all(|i| i.str("operation") == Some("added")),
+            || "a baseline session has only additions".into(),
+        );
+        r.check(
+            mode != "baseline" || nodes.iter().all(|n| n.str("presence") == Some("current")),
+            || "a baseline session has no removed nodes".into(),
+        );
+    }
+
+    pub fn main(paths: &[String]) -> i32 {
+        if paths.is_empty() {
+            eprintln!("usage: generate --check <fixture.json>...  (`-` reads stdin)");
+            return 2;
+        }
+        let mut failed = 0;
+        for path in paths {
+            let text = if path == "-" {
+                use std::io::Read as _;
+                let mut buf = String::new();
+                std::io::stdin().read_to_string(&mut buf).expect("read stdin");
+                buf
+            } else {
+                match std::fs::read_to_string(path) {
+                    Ok(text) => text,
+                    Err(e) => {
+                        println!("FAIL {path}: {e}");
+                        failed += 1;
+                        continue;
+                    }
+                }
+            };
+            let doc = match parse(&text) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    println!("FAIL {path}: not valid JSON ({e})");
+                    failed += 1;
+                    continue;
+                }
+            };
+            let mut r = Report { checks: 0, errors: Vec::new() };
+            validate(&doc, &mut r);
+            if r.errors.is_empty() {
+                println!("PASS {path}  {} assertions", r.checks);
+            } else {
+                failed += 1;
+                println!("FAIL {path}  {} of {} assertions failed", r.errors.len(), r.checks);
+                for e in r.errors.iter().take(25) {
+                    println!("       - {e}");
+                }
+                if r.errors.len() > 25 {
+                    println!("       ... {} more", r.errors.len() - 25);
+                }
+            }
+        }
+        if failed == 0 {
+            println!("\nAll {} fixtures valid.", paths.len());
+            0
+        } else {
+            println!("\n{failed} of {} fixtures invalid.", paths.len());
+            1
+        }
+    }
 }

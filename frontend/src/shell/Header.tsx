@@ -1,8 +1,13 @@
 /**
  * The application header.
  *
- * Three things, and there is no fourth: the repository's short display name, an
- * unobtrusive search trigger, and the single `Sign` control.
+ * Two things, and there is no third: the repository's short display name and
+ * an unobtrusive search trigger.
+ *
+ * `Sign` deliberately lives at the foot of the application rather than here.
+ * Review is one decision per symbol, and signing is the single act that follows
+ * every one of them — at the top it competed with the tree for attention while
+ * being the one control the reviewer cannot use yet.
  *
  * What is deliberately absent, and must stay absent: pending / approved /
  * rejected / changed totals, a progress bar, status prose, an activity feed, a
@@ -15,7 +20,6 @@
  * from ever growing back into it: it has nothing to count.
  */
 
-import type { ReactNode } from "react";
 import { Search } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -34,21 +38,19 @@ export interface HeaderProps {
   displayName: string;
   /** Open the search/command palette. Also bound to `/` at the shell level. */
   onOpenSearch: () => void;
-  /** The `Sign` control, composed in by the root. */
-  sign: ReactNode;
 }
 
-/** The repository identity, search access, and signing access. */
-export function Header({ displayName, onOpenSearch, sign }: HeaderProps) {
+/** The repository identity and search access. */
+export function Header({ displayName, onOpenSearch }: HeaderProps) {
   return (
-    <header className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-sg-gutter">
+    <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-sg-gutter">
       <h1 className="font-mono text-sg-name">{displayName}</h1>
 
       <Button
         type="button"
         variant="ghost"
         size="icon"
-        className="ml-auto h-7 w-7 text-muted-foreground"
+        className="ml-auto h-8 w-8 text-muted-foreground"
         // The one keyboard hint in the shell, attached to the control it
         // describes. A cheat-sheet bar listing every shortcut is chrome.
         aria-keyshortcuts="/"
@@ -58,7 +60,6 @@ export function Header({ displayName, onOpenSearch, sign }: HeaderProps) {
         <span className="sr-only">{SEARCH_TRIGGER_LABEL}</span>
       </Button>
 
-      {sign}
     </header>
   );
 }

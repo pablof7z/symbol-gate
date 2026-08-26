@@ -68,7 +68,6 @@ export const FeedbackComposer = forwardRef<FeedbackComposerHandle, FeedbackCompo
     const { run, pending, failure, resetFailure } = useItemMutation(item, callbacks);
 
     const textareaId = useId();
-    const hintId = `${textareaId}-hint`;
     const textareaRef = useRef<HTMLTextAreaElement>(null);
 
     // The draft is reset by adjusting state during render rather than in an
@@ -79,15 +78,25 @@ export const FeedbackComposer = forwardRef<FeedbackComposerHandle, FeedbackCompo
     const identity = itemIdentity(item);
     const [boundTo, setBoundTo] = useState(identity);
     const [draft, setDraft] = useState(() => feedbackDraftFor(item));
+    // Collapsed until asked for. Approving is the common case by a wide margin,
+    // and an always-open four-row textarea made requesting changes the largest
+    // thing in the panel — visual weight in inverse proportion to how often it
+    // is used. It opens on the control, on `F`, and whenever feedback already
+    // exists, because then it is state rather than an invitation.
+    const [open, setOpen] = useState(false);
     if (boundTo !== identity) {
       setBoundTo(identity);
       setDraft(feedbackDraftFor(item));
+      setOpen(false);
     }
 
     useImperativeHandle(
       ref,
       () => ({
         focus: () => {
+          // Opening and focusing are one action: `F` on a collapsed composer
+          // must land the caret in it, not merely reveal it.
+          setOpen(true);
           const textarea = textareaRef.current;
           if (textarea === null) return;
           textarea.focus();
@@ -99,6 +108,7 @@ export const FeedbackComposer = forwardRef<FeedbackComposerHandle, FeedbackCompo
     );
 
     const insertPreset = useCallback((text: string) => {
+      setOpen(true);
       setDraft(text);
       const textarea = textareaRef.current;
       if (textarea === null) return;
@@ -134,6 +144,66 @@ export const FeedbackComposer = forwardRef<FeedbackComposerHandle, FeedbackCompo
     const submittable = canSubmitFeedback(draft) && !pending;
     const hasFeedback = item.feedback !== null;
 
+    // Rendered in both the collapsed and open forms: feedback carried from a
+    // superseded digest is context the reviewer needs before deciding, and it
+    // is never a decision on this item.
+    const carried =
+      item.carried_feedback.length === 0 ? null : (
+        <section aria-labelledby={`${textareaId}-carried`} className="flex flex-col gap-1">
+          <h3 id={`${textareaId}-carried`} className="text-xs font-medium text-muted-foreground">
+            Carried from a superseded item
+          </h3>
+          <ul className="flex flex-col gap-1">
+            {item.carried_feedback.map((entry, index) => (
+              <li key={`${index}-${entry.message}`} className="text-sm text-muted-foreground">
+                {entry.message}
+              </li>
+            ))}
+          </ul>
+        </section>
+      );
+
+    // Existing feedback is state the reviewer must see, so it opens itself.
+    const expanded = open || hasFeedback;
+
+    if (!expanded) {
+      return (
+        <div className={cn("flex flex-col gap-2", className)}>
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="px-2 text-muted-foreground"
+              aria-expanded={false}
+              aria-keyshortcuts={SHORTCUT_KEYS.feedback}
+              onClick={() => {
+                setOpen(true);
+                window.requestAnimationFrame(() => textareaRef.current?.focus());
+              }}
+            >
+              Request changes…
+            </Button>
+            <PresetPopover
+              draft={draft}
+              onInsert={insertPreset}
+              api={api}
+              disabled={pending}
+              {...(onError === undefined ? {} : { onError })}
+            />
+          </div>
+
+          {carried}
+
+          {failure === null ? null : (
+            <p role="status" className="text-sm text-destructive">
+              {failure}
+            </p>
+          )}
+        </div>
+      );
+    }
+
     return (
       <div className={cn("flex flex-col gap-2", className)}>
         <div className="flex items-center justify-between gap-2">
@@ -153,17 +223,13 @@ export const FeedbackComposer = forwardRef<FeedbackComposerHandle, FeedbackCompo
           id={textareaId}
           ref={textareaRef}
           value={draft}
-          rows={4}
-          aria-describedby={hintId}
-          placeholder="What needs to change before this can be approved?"
+          rows={3}
+          placeholder="Request changes…"
           onChange={(event) => {
             setDraft(event.target.value);
             resetFailure();
           }}
         />
-        <p id={hintId} className="text-xs text-muted-foreground">
-          {`Requesting changes marks this symbol and blocks signing until it is resolved. Press ${SHORTCUT_KEYS.feedback} to return here.`}
-        </p>
 
         <div className="flex flex-wrap gap-2">
           <Button
@@ -174,7 +240,7 @@ export const FeedbackComposer = forwardRef<FeedbackComposerHandle, FeedbackCompo
             aria-busy={pending}
             title="Attach this feedback to this symbol and move to the next pending item"
           >
-            {hasFeedback ? "Update feedback" : "Request changes"}
+            {hasFeedback ? "Update feedback" : "Send"}
           </Button>
           {hasFeedback ? (
             <Button
@@ -189,27 +255,13 @@ export const FeedbackComposer = forwardRef<FeedbackComposerHandle, FeedbackCompo
           ) : null}
         </div>
 
+        {/* State, not explanation: the row marker is a glyph, and a decision
+            must never be carried by colour alone. */}
         {hasFeedback ? (
-          <p className="text-sm text-muted-foreground">
-            Changes requested. This symbol stays unapproved until the feedback is cleared or
-            resolved.
-          </p>
+          <p className="text-sm text-muted-foreground">Changes requested.</p>
         ) : null}
 
-        {item.carried_feedback.length === 0 ? null : (
-          <section aria-labelledby={`${textareaId}-carried`} className="flex flex-col gap-1">
-            <h3 id={`${textareaId}-carried`} className="text-xs font-medium text-muted-foreground">
-              Carried from a superseded item
-            </h3>
-            <ul className="flex flex-col gap-1">
-              {item.carried_feedback.map((carried, index) => (
-                <li key={`${index}-${carried.message}`} className="text-sm text-muted-foreground">
-                  {carried.message}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+        {carried}
 
         {failure === null ? null : (
           <p role="status" className="text-sm text-destructive">

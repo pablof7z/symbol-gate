@@ -883,6 +883,7 @@ mod tests {
             session.approve(&id).unwrap_err(),
             session.request_feedback(&id, "explain").unwrap_err(),
             session.clear_feedback(&id).unwrap_err(),
+            session.unapprove(&id).unwrap_err(),
         ] {
             assert_eq!(err.code, ErrorCode::Malformed);
             assert!(err.message.contains("names 2 items"), "{}", err.message);
@@ -930,6 +931,129 @@ mod tests {
             session.approve(&id).unwrap();
         }
         assert!(session.readiness().ready);
+    }
+
+    /// Undo is the only mutation that strictly reduces approval, so the risk is
+    /// not that it manufactures one but that it removes more than the one asked
+    /// for. Same non-inheritance invariant as `approve`, checked in both
+    /// directions and across a sibling.
+    #[test]
+    fn unapprove_returns_exactly_one_item_to_pending() {
+        let (_dir, paths) = repo();
+        let (pkg, strukt, field) = family();
+        let sibling = node("rust::pkg:a/struct:Bb", SymbolKind::Struct, Some("A sibling."));
+        let current = surface(vec![pkg.clone(), strukt.clone(), sibling.clone(), field.clone()]);
+        let mut session = derive_baseline(
+            &paths,
+            &current,
+            &SurfaceDiff {
+                items: vec![added(&pkg), added(&strukt), added(&sibling), added(&field)],
+            },
+        );
+
+        let ids: Vec<String> = session.items.iter().map(|i| i.id.clone()).collect();
+        for id in &ids {
+            session.approve(id).unwrap();
+        }
+        assert!(session.readiness().ready);
+
+        // Undo the struct: its package ancestor, its `Bb` sibling, and its own
+        // `field:c` descendant must all keep their decisions.
+        let target = session.item(&ids[1]).unwrap().symbol_key.clone();
+        assert_eq!(target, strukt.key);
+        session.unapprove(&ids[1]).unwrap();
+
+        assert_eq!(session.item(&ids[1]).unwrap().decision, Decision::Pending);
+        for other in [&ids[0], &ids[2], &ids[3]] {
+            assert_eq!(session.item(other).unwrap().decision, Decision::Approved, "{other}");
+        }
+
+        let readiness = session.readiness();
+        assert!(!readiness.ready);
+        assert_eq!(readiness.pending, vec![ids[1].clone()]);
+        assert!(readiness.feedback_requested.is_empty());
+        assert!(readiness.incomplete.is_empty());
+    }
+
+    #[test]
+    fn unapprove_bumps_the_revision() {
+        let (_dir, paths) = repo();
+        let (_, strukt, field) = family();
+        let current = surface(vec![strukt.clone(), field.clone()]);
+        let mut session =
+            derive_baseline(&paths, &current, &SurfaceDiff { items: vec![added(&field)] });
+        let id = session.items[0].id.clone();
+        session.approve(&id).unwrap();
+
+        let before = session.revision;
+        session.unapprove(&id).unwrap();
+        assert_eq!(session.revision, before + 1);
+    }
+
+    /// Silently succeeding here would let a client believe it undid a decision
+    /// that was never recorded.
+    #[test]
+    fn unapprove_on_a_pending_item_is_refused() {
+        let (_dir, paths) = repo();
+        let (_, strukt, field) = family();
+        let current = surface(vec![strukt.clone(), field.clone()]);
+        let mut session =
+            derive_baseline(&paths, &current, &SurfaceDiff { items: vec![added(&field)] });
+        let id = session.items[0].id.clone();
+
+        let before = session.revision;
+        let err = session.unapprove(&id).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(err.message.contains("pending"), "{}", err.message);
+        assert!(err.details.contains(&ErrorDetail::Item(id.clone())));
+        assert_eq!(session.items[0].decision, Decision::Pending);
+        assert_eq!(session.revision, before, "a refused mutation is not a mutation");
+    }
+
+    #[test]
+    fn unapprove_on_a_feedback_carrying_item_is_refused_and_keeps_the_feedback() {
+        let (_dir, paths) = repo();
+        let (_, strukt, field) = family();
+        let current = surface(vec![strukt.clone(), field.clone()]);
+        let mut session =
+            derive_baseline(&paths, &current, &SurfaceDiff { items: vec![added(&field)] });
+        let id = session.items[0].id.clone();
+        session.request_feedback(&id, "name this field for what it holds").unwrap();
+
+        let before = session.revision;
+        let err = session.unapprove(&id).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(err.message.contains("awaiting changes"), "{}", err.message);
+        assert_eq!(session.items[0].decision, Decision::FeedbackRequested);
+        assert_eq!(
+            session.items[0].feedback.as_ref().map(|f| f.message.as_str()),
+            Some("name this field for what it holds"),
+            "undo is not a way to drop a concern"
+        );
+        assert_eq!(session.revision, before);
+    }
+
+    #[test]
+    fn unapprove_leaves_feedback_state_alone_and_reports_an_unknown_id() {
+        let (_dir, paths) = repo();
+        let (_, strukt, field) = family();
+        let current = surface(vec![strukt.clone(), field.clone()]);
+        let mut session =
+            derive_baseline(&paths, &current, &SurfaceDiff { items: vec![added(&field)] });
+        let id = session.items[0].id.clone();
+
+        // Carried context is history, not a decision, so undo must not touch it.
+        session.items[0].carried_feedback = vec![crate::feedback::Feedback {
+            message: "said about an earlier version".into(),
+            item_digest: "older-digest".into(),
+        }];
+        session.approve(&id).unwrap();
+        session.unapprove(&id).unwrap();
+        assert_eq!(session.items[0].carried_feedback.len(), 1);
+        assert!(session.items[0].feedback.is_none());
+
+        let err = session.unapprove("item-nope").unwrap_err();
+        assert_eq!(err.code, ErrorCode::ItemNotFound);
     }
 
     #[test]

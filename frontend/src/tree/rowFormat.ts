@@ -90,21 +90,20 @@ export interface RowContent {
 }
 
 /**
- * Collapse a canonical shape string to one brace-free line.
+ * Collapse a canonical shape string to exactly one line.
  *
- * The core stores a record variant payload verbatim, braces included
- * (`{ reason: String, code: i32 }`). A brace in the review surface is
- * indistinguishable from a copied source block, which the product forbids, so
- * record delimiters are rewritten to parentheses. Every field name and type
- * survives; only the delimiter changes.
+ * The core already normalizes shape text to one line; this is a second gate, so
+ * a shape that somehow arrived with a newline becomes a long row rather than a
+ * multi-line block that would read as copied source.
+ *
+ * The text is otherwise rendered verbatim. Rewriting a record variant payload
+ * or a TypeScript branded type to drop its braces would show the reviewer a
+ * declaration the source does not have, and the product's rule is that no
+ * *source block* appears — not that a canonical one-line shape may not contain
+ * the same punctuation the language uses.
  */
 export function sanitizeShapeText(text: string): string {
-  return text
-    .replace(/[{}]/g, (c) => (c === "{" ? "(" : ")"))
-    .replace(/\s+/g, " ")
-    .replace(/\(\s+/g, "(")
-    .replace(/\s+\)/g, ")")
-    .trim();
+  return text.replace(/\s+/g, " ").trim();
 }
 
 const IDENTIFIER_CHAR = /[\p{L}\p{N}_$]/u;

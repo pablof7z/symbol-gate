@@ -20,7 +20,7 @@
  * this application exists to support.
  */
 
-import type { DocExample } from "./deps";
+import type { DocExample, DocLink } from "./deps";
 
 /** Props for {@link SymbolDocs}. */
 export interface SymbolDocsProps {
@@ -28,6 +28,10 @@ export interface SymbolDocsProps {
   extended: string | null;
   /** Fenced examples from the symbol's documentation, in source order. */
   examples: readonly DocExample[];
+  /** Intra-doc links from the symbol's documentation. */
+  links?: readonly DocLink[];
+  /** Follow a resolved link. Omitted where navigation is unavailable. */
+  onNavigateToSymbol?: (symbolKey: string) => void;
 }
 
 /**
@@ -37,9 +41,23 @@ export interface SymbolDocsProps {
  * section: a heading over nothing is the explanatory chrome this product does
  * without.
  */
-export function SymbolDocs({ extended, examples }: SymbolDocsProps) {
+export function SymbolDocs({
+  extended,
+  examples,
+  links = [],
+  onNavigateToSymbol,
+}: SymbolDocsProps) {
   const prose = extended?.trim() ?? "";
-  if (prose.length === 0 && examples.length === 0) return null;
+
+  // Only resolved links are offered. An external or unresolved one stays out:
+  // a control that cannot go anywhere is worse than plain text, and the same
+  // rule already governs type references.
+  const resolved = links.filter(
+    (link): link is DocLink & { target: { kind: "resolved"; symbol_key: string } } =>
+      link.target.kind === "resolved",
+  );
+
+  if (prose.length === 0 && examples.length === 0 && resolved.length === 0) return null;
 
   return (
     <section className="flex flex-col gap-3" data-testid="symbol-docs">
@@ -74,6 +92,25 @@ export function SymbolDocs({ extended, examples }: SymbolDocsProps) {
           </pre>
         </figure>
       ))}
+
+      {resolved.length > 0 && onNavigateToSymbol !== undefined ? (
+        <ul className="flex flex-wrap gap-x-3 gap-y-1" data-testid="symbol-doc-links">
+          {resolved.map((link) => (
+            <li key={link.target.symbol_key}>
+              <button
+                type="button"
+                aria-label={`Go to ${link.text}`}
+                data-testid="doc-link"
+                data-symbol-key={link.target.symbol_key}
+                className="rounded-[var(--radius)] font-mono text-sg-summary text-[hsl(var(--sg-type))] underline decoration-dotted underline-offset-2 hover:decoration-solid"
+                onClick={() => onNavigateToSymbol(link.target.symbol_key)}
+              >
+                {link.text}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </section>
   );
 }

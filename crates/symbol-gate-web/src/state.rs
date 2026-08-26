@@ -1033,6 +1033,32 @@ impl ReviewServer {
         Ok(ReviewServer { server, state, url })
     }
 
+    /// Bind without printing or opening anything, and hand back the token.
+    ///
+    /// For the contract suite, which has to drive the complete HTTP surface
+    /// from outside the process — the guards, the routes, and the redaction are
+    /// only worth what an end-to-end request proves about them.
+    ///
+    /// `#[doc(hidden)]` rather than `#[cfg(test)]`: an integration test in
+    /// `tests/` links this crate as an ordinary dependency, where `cfg(test)`
+    /// is false. Returning the token is exactly what production must never do,
+    /// which is why this is the one function that does it and why it says so.
+    #[doc(hidden)]
+    pub fn bind_for_test(
+        engine: Box<dyn Engine>,
+        options: &ReviewServerOptions,
+    ) -> Result<(ReviewServer, String)> {
+        let server = ReviewServer::bind_inner(engine, options, false)?;
+        let token = server
+            .url
+            .rsplit_once("#t=")
+            .map(|(_, token)| token.to_string())
+            .ok_or_else(|| {
+                Error::new(ErrorCode::Io, "the review URL carried no session token")
+            })?;
+        Ok((server, token))
+    }
+
     /// The address actually bound, including the resolved ephemeral port.
     pub fn local_addr(&self) -> SocketAddr {
         self.server.local_addr()

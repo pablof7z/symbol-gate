@@ -93,7 +93,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-76fb8bfefcdebc2c",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/const:PROTOCOL_VERSION",
@@ -114,7 +117,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-60688f632529b341",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/static:DEFAULT_RELAY_HOST",
@@ -135,7 +141,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-5ccf72b508c66186",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:cursor",
@@ -155,7 +164,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-cfc78008fc6e9f1e",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor",
@@ -175,7 +187,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-5e07456e7700f345",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor/lparam:'a",
@@ -195,7 +210,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-f94e541ad7ecefff",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor/tparam:T",
@@ -217,7 +235,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-11a375a617c83c99",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor/field:remaining",
@@ -238,7 +259,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-6abecca040092666",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor/field:offset",
@@ -259,7 +283,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-02456b96e84b3c01",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:group",
@@ -279,7 +306,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-830a945621e66f8d",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:group/struct:GroupId",
@@ -299,7 +329,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-96a9960500b5346d",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:group/struct:GroupId/field:name",
@@ -320,7 +353,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-9523f387ad42f2c0",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:group/struct:GroupId/field:home",
@@ -350,7 +386,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-042caad8e41df607",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:group/enum:Membership",
@@ -372,7 +411,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-cb12a2cc42cfabd3",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:group/enum:Membership/variant:Invited",
@@ -410,7 +452,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-85734e2e63d58cbd",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:group/enum:Membership/variant:Joined",
@@ -440,7 +485,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-13eca2afeb535f5c",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:group/enum:Membership/variant:Banned",
@@ -460,7 +508,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-180f4a66844a42c3",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:identity",
@@ -480,7 +531,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-246880810f681715",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:identity/alias:EventId",
@@ -501,7 +555,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-a7d370df90dc55c1",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:identity/struct:KeyFingerprint",
@@ -521,7 +578,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-3dd4f052946d9e1c",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:identity/struct:PublicKey",
@@ -541,7 +601,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-0bc338df5242f1c5",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:identity/struct:PublicKey/field:bytes",
@@ -562,7 +625,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-f45f87aefbea874d",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:publish",
@@ -582,7 +648,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-6c5e069fa135f336",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishReceipt",
@@ -602,7 +671,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-23c2fba2f6ad6ffe",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishReceipt/field:event_id",
@@ -632,7 +704,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-3f115acde31106bf",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest",
@@ -654,7 +729,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-63118f24cfec7ff2",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/field:created_at",
@@ -683,7 +761,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-bfc1294b9fe66796",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/field:relays",
@@ -713,7 +794,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-64cc68cd8135042f",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/prop:relay_count",
@@ -734,7 +818,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-f5598433333c5cba",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send",
@@ -765,7 +852,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-936687085f854f4c",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send/param:relay",
@@ -795,7 +885,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-57a2b38faa5be3e8",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send/param:include_origin",
@@ -816,7 +909,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-66d7cbff0e36d3a5",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send/param:page_size",
@@ -837,7 +933,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-e9dda233ec969232",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:relay",
@@ -857,7 +956,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-036cc2a1bc0e3a47",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl",
@@ -877,7 +979,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-df0438830f333e6f",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/field:host",
@@ -898,7 +1003,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-e2ac32519bbc74da",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/field:secure",
@@ -919,7 +1027,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-a22e78ee629bc078",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/method:as_url",
@@ -941,7 +1052,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-ec138d578d153013",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/method:connect",
@@ -965,7 +1079,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-c1e03de458aa049e",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/method:connect/param:timeout_ms",
@@ -986,7 +1103,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-1b4e288b8224c67f",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:simple_group",
@@ -1006,7 +1126,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-19af6a7808d0ff68",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError",
@@ -1026,7 +1149,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-12e6fd6aec9b4916",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError/variant:MissingEventId",
@@ -1046,7 +1172,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-353109e0388c25f8",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError/variant:RelayRejected",
@@ -1076,7 +1205,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-80346bfb8bbf039c",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup",
@@ -1107,7 +1239,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-3cbe66dc67a2e721",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/field:relay",
@@ -1137,7 +1272,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-98a474f9e89b64f6",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/method:publish",
@@ -1170,7 +1308,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-9117fb26729b56cc",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/method:publish/param:destination_relays",
@@ -1200,7 +1341,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-0828bace979c4e6a",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group",
@@ -1239,7 +1383,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-65ed4ac285e9cee3",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:group_id",
@@ -1269,7 +1416,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-39c68999d93a95c9",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:relay",
@@ -1299,7 +1449,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-a700e37ef3afb08d",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:owner",
@@ -1329,7 +1482,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-b46577d383450366",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:store",
@@ -1349,7 +1505,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-d52aaa418d85727e",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:store/trait:GroupStore",
@@ -1372,7 +1531,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-ac345ec3b01c6c92",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:store/trait:GroupStore/tparam:K",
@@ -1394,7 +1556,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-a969e337fafc8d82",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:store/trait:GroupStore/method:load",
@@ -1425,7 +1590,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-7e9058960c2a2623",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "rust::pkg:nmp-nip29/mod:store/trait:GroupStore/method:load/param:group_id",
@@ -1455,7 +1623,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-47d590431d7b65de",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       }
     ],
     "items": [

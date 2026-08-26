@@ -64,7 +64,10 @@
         "presence": "current",
         "reviewable": false,
         "item_id": null,
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:legacy",
@@ -84,7 +87,10 @@
         "presence": "removed",
         "reviewable": true,
         "item_id": "item-dd3032321cd1e96f",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:legacy/class:LegacyGroup",
@@ -104,7 +110,10 @@
         "presence": "removed",
         "reviewable": true,
         "item_id": "item-0a97c34fed13d1ca",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:legacy/class:LegacyGroup/prop:id",
@@ -125,7 +134,10 @@
         "presence": "removed",
         "reviewable": true,
         "item_id": "item-75e6026c1927c597",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29",
@@ -145,7 +157,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-38303657dca3fe03",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/alias:GroupEvent",
@@ -188,7 +203,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-f904dc537431d6ae",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/alias:GroupId",
@@ -209,7 +227,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-b57259eacecda337",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/iface:GroupStore",
@@ -229,7 +250,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-f26beb11e03d9b4b",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/iface:GroupStore/method:load",
@@ -262,7 +286,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-7be7e2da9d183be6",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/iface:GroupStore/method:load/param:groupId",
@@ -292,7 +319,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-fc5532f8426dd4b8",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup",
@@ -323,7 +353,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-d9a89c89ac2502f8",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/tparam:TRelay",
@@ -354,7 +387,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-376e0bee191ef2fa",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/ctor:constructor",
@@ -375,7 +411,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-9e42657c52c2072a",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/ctor:constructor/param:relay",
@@ -396,7 +435,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-2351c1a25924ce9a",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/prop:members",
@@ -419,7 +461,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-394f33f3c556c60e",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/prop:relay",
@@ -442,7 +487,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-f7cdf2230c71206c",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#0",
@@ -468,7 +516,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-21f01f3070412aef",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#0/param:relay",
@@ -498,7 +549,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-62842053227e7d03",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#1",
@@ -524,7 +578,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-1fcf6232887e03ef",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#1/param:relays",
@@ -554,7 +611,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-d9a32f06658c4090",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#1/param:options",
@@ -585,7 +645,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-6ae540891dbaf136",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:relay",
@@ -605,7 +668,10 @@
         "presence": "current",
         "reviewable": false,
         "item_id": null,
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:relay/iface:PublishOptions",
@@ -625,7 +691,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-cdb8b5127c3abcab",
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:relay/iface:PublishOptions/prop:retries",
@@ -646,7 +715,10 @@
         "presence": "current",
         "reviewable": false,
         "item_id": null,
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:relay/iface:PublishOptions/prop:timeoutMs",
@@ -667,7 +739,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-f78e4c5392436ec8",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl",
@@ -687,7 +762,10 @@
         "presence": "current",
         "reviewable": false,
         "item_id": null,
-        "has_children": true
+        "has_children": true,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl/prop:host",
@@ -710,7 +788,10 @@
         "presence": "current",
         "reviewable": false,
         "item_id": null,
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl/prop:secure",
@@ -733,7 +814,10 @@
         "presence": "current",
         "reviewable": true,
         "item_id": "item-99920ef921a3e1a2",
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       },
       {
         "key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl/method:toString",
@@ -755,7 +839,10 @@
         "presence": "current",
         "reviewable": false,
         "item_id": null,
-        "has_children": false
+        "has_children": false,
+        "extended_documentation": null,
+        "examples": [],
+        "doc_links": []
       }
     ],
     "items": [
@@ -1103,7 +1190,7 @@
           }
         ],
         "feedback": {
-          "message": "Find a name that makes the role obvious without this extra terminology — `PublishOptions` says nothing that `PublishPolicy` would not say better."
+          "message": "Find a name that makes the role obvious without this extra terminology \u2014 `PublishOptions` says nothing that `PublishPolicy` would not say better."
         },
         "carried_feedback": [],
         "note_path": ".symbol-gate/notes/ace53429cb1b606b2654e606175d81e5.md"

@@ -249,6 +249,28 @@ export interface TypeReference {
   target: TypeRefTarget;
 }
 
+/** One fenced code example from a symbol's documentation. */
+export interface DocExample {
+  /** The fence info string exactly as written, e.g. `rust`, `no_run`. */
+  info_string?: string;
+  /** Fenced block contents, preserved verbatim. */
+  code: string;
+}
+
+/** Where an intra-doc link resolves to. */
+export type DocLinkTarget =
+  | { kind: "resolved"; symbol_key: string }
+  | { kind: "external"; moniker: string }
+  | { kind: "unresolved" };
+
+/** One intra-doc link from a symbol's documentation. */
+export interface DocLink {
+  /** The link text as written, e.g. `RelayUrl` from [`RelayUrl`]. */
+  text: string;
+  /** What the link resolves to. */
+  target: DocLinkTarget;
+}
+
 /**
  * One row of the deterministic projection.
  *
@@ -285,6 +307,24 @@ export interface TreeNode {
   item_id: string | null;
   /** Whether another row in `nodes` names this key as its parent. */
   has_children: boolean;
+  /**
+   * Source-owned prose beyond the one-line summary, `null` when there is none.
+   *
+   * Never rendered in a tree row: the row carries one line, and a paragraph
+   * there would bury the names the reviewer is scanning. The inspector shows it
+   * for the selected symbol.
+   */
+  extended_documentation: string | null;
+  /**
+   * Fenced code examples from the symbol's documentation, in source order.
+   *
+   * Source-owned and signed like everything else. An example is often the
+   * fastest way to judge whether a name means what it claims, which is the
+   * judgement this application exists to support.
+   */
+  examples: DocExample[];
+  /** Intra-doc links from the symbol's documentation. */
+  doc_links: DocLink[];
 }
 
 /** One canonical field that differs between the approved and current node. */
@@ -480,6 +520,24 @@ export interface SymbolView {
   in_projection: boolean;
   /** The review item deciding this symbol; `null` when it is not reviewable. */
   item_id: string | null;
+  /**
+   * Source-owned prose beyond the one-line summary, `null` when there is none.
+   *
+   * Never rendered in a tree row: the row carries one line, and a paragraph
+   * there would bury the names the reviewer is scanning. The inspector shows it
+   * for the selected symbol.
+   */
+  extended_documentation: string | null;
+  /**
+   * Fenced code examples from the symbol's documentation, in source order.
+   *
+   * Source-owned and signed like everything else. An example is often the
+   * fastest way to judge whether a name means what it claims, which is the
+   * judgement this application exists to support.
+   */
+  examples: DocExample[];
+  /** Intra-doc links from the symbol's documentation. */
+  doc_links: DocLink[];
 }
 
 /** One symbol-owned Markdown note. */

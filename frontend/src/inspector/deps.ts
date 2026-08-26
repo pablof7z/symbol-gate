@@ -17,6 +17,8 @@ export type {
   Completeness,
   Decision,
   DiffOp,
+  DocExample,
+  DocLink,
   FeedbackView,
   ReviewItemView,
   Shape,

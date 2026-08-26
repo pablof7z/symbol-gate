@@ -188,6 +188,9 @@ describe("Inspector inside the layout", () => {
             source: "current",
             in_projection: true,
             item_id: null,
+            extended_documentation: null,
+            examples: [],
+            doc_links: [],
           },
           item: null,
         }}

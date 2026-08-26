@@ -56,6 +56,9 @@ function node(overrides: Partial<TreeNode> & { key: string }): TreeNode {
     reviewable: false,
     item_id: null,
     has_children: false,
+    extended_documentation: null,
+    examples: [],
+    doc_links: [],
     ...overrides,
   };
 }

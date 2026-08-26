@@ -70,6 +70,9 @@ function node(partial: Partial<TreeNode> & Pick<TreeNode, "key" | "name">): Tree
     reviewable: false,
     item_id: null,
     has_children: false,
+    extended_documentation: null,
+    examples: [],
+    doc_links: [],
     ...partial,
   };
 }

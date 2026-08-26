@@ -181,6 +181,9 @@ const _contextRow: TreeNode = {
   reviewable: false,
   item_id: null,
   has_children: true,
+  extended_documentation: null,
+  examples: [],
+  doc_links: [],
 };
 
 /** A reviewable row: `item_id` is non-null exactly when `reviewable` is true. */
@@ -277,6 +280,9 @@ const _blockedWithoutRemedy: SessionResponse = {
 };
 
 const _symbol: SymbolView = {
+  extended_documentation: null,
+  examples: [],
+  doc_links: [],
   key: "rust::struct:ReadSource/field:relay",
   name: "relay",
   kind: "field",

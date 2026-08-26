@@ -20,6 +20,7 @@ use symbol_gate_core::error::{Error, ErrorDetail};
 use symbol_gate_core::review::{ReviewItem, SigningReadiness};
 use symbol_gate_core::symbol::{CanonicalNode, Origin};
 
+use symbol_gate_core::symbol::{DocExample, DocLink};
 use crate::engine::{
     EngineNote, EngineSignOutcome, FeedbackPreset, RepositoryIdentity, SignedEvent, UnsignedEvent,
 };
@@ -154,6 +155,20 @@ pub struct TreeNode {
     pub item_id: Option<String>,
     /// Whether another row in the same projection names this key as its parent.
     pub has_children: bool,
+    /// Source-owned prose beyond the one-line summary, `null` when there is none.
+    ///
+    /// Never rendered in a tree row: the row carries one line, and a paragraph
+    /// there would bury the names the reviewer is scanning. The inspector shows
+    /// it for the selected symbol.
+    pub extended_documentation: Option<String>,
+    /// Fenced code examples from the symbol's documentation, in source order.
+    ///
+    /// Source-owned and signed like everything else here. An example is often
+    /// the fastest way to judge whether a name means what it claims, which is
+    /// exactly the judgement this application exists to support.
+    pub examples: Vec<DocExample>,
+    /// Intra-doc links from the symbol's documentation.
+    pub doc_links: Vec<DocLink>,
 }
 
 impl TreeNode {
@@ -187,6 +202,9 @@ impl TreeNode {
             reviewable: item_id.is_some(),
             item_id,
             has_children,
+            extended_documentation: node.extended_documentation.clone(),
+            examples: node.examples.clone(),
+            doc_links: node.doc_links.clone(),
         }
     }
 }
@@ -540,7 +558,13 @@ pub struct SymbolView {
     /// Whether the symbol is a row in the current projection.
     pub in_projection: bool,
     /// The review item deciding this symbol, `null` when it is not reviewable.
-    pub item_id: Option<String>,
+    pub item_id: Option<String>,    /// Source-owned prose beyond the one-line summary.
+    pub extended_documentation: Option<String>,
+    /// Fenced code examples from the symbol's documentation, in source order.
+    pub examples: Vec<DocExample>,
+    /// Intra-doc links from the symbol's documentation.
+    pub doc_links: Vec<DocLink>,
+
 }
 
 impl SymbolView {
@@ -565,6 +589,9 @@ impl SymbolView {
                 .map(TypeReference::from_core)
                 .collect(),
             labels: node.labels.clone(),
+            extended_documentation: node.extended_documentation.clone(),
+            examples: node.examples.clone(),
+            doc_links: node.doc_links.clone(),
             ancestors,
             source,
             in_projection,
@@ -1574,7 +1601,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_string(&tree_node).unwrap(),
-            r#"{"key":"rust::struct:A","parent_key":"rust::","name":"A","kind":"struct","visibility":"public","summary":"A thing.","shape":{"form":"unclassified","modifiers":[],"bounds":[]},"type_references":[],"labels":[],"generated":false,"presence":"current","reviewable":true,"item_id":"item-1","has_children":true}"#
+            r#"{"key":"rust::struct:A","parent_key":"rust::","name":"A","kind":"struct","visibility":"public","summary":"A thing.","shape":{"form":"unclassified","modifiers":[],"bounds":[]},"type_references":[],"labels":[],"generated":false,"presence":"current","reviewable":true,"item_id":"item-1","has_children":true,"extended_documentation":null,"examples":[],"doc_links":[]}"#
         );
     }
 
@@ -1725,7 +1752,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_string(&view).unwrap(),
-            r#"{"key":"rust::struct:A","name":"A","kind":"struct","visibility":"public","summary":"A thing.","shape":{"form":"unclassified","modifiers":[],"bounds":[]},"type_references":[],"labels":[],"ancestors":[{"key":"rust::","name":"rust","kind":"repository"}],"source":"current","in_projection":true,"item_id":null}"#
+            r#"{"key":"rust::struct:A","name":"A","kind":"struct","visibility":"public","summary":"A thing.","shape":{"form":"unclassified","modifiers":[],"bounds":[]},"type_references":[],"labels":[],"ancestors":[{"key":"rust::","name":"rust","kind":"repository"}],"source":"current","in_projection":true,"item_id":null,"extended_documentation":null,"examples":[],"doc_links":[]}"#
         );
     }
 

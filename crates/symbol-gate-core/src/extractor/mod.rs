@@ -5,12 +5,7 @@
 //! candidates for them.
 
 use std::collections::BTreeSet;
-use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +14,8 @@ use crate::error::{Error, ErrorCode, ErrorDetail, Result};
 use crate::policy::{ExtractorConfig, ExtractorProtocol, GeneratedCodePolicy, Policy};
 use crate::symbol::{CanonicalNode, SourceLocation};
 
+pub use crate::process::{run_command_with_timeout, CommandOutput};
+
 pub mod native;
 pub mod presets;
 pub mod scip_adapter;
@@ -26,22 +23,14 @@ pub mod scip_adapter;
 /// Version of the Symbol Gate extractor contract that external commands target.
 pub const EXTRACTOR_CONTRACT_VERSION: u32 = 1;
 
-/// Seconds a version-identification command may run before it is killed.
-const VERSION_TIMEOUT_SECS: u64 = 60;
-
-/// How often a running child is polled for completion.
+/// Ceiling on how long a version-identification command may run.
 ///
-/// Short enough that a timeout is enforced promptly, long enough that a
-/// long-running index does not spin a core waiting for it.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
-
-/// How long the pipe readers are given to finish once the child is gone.
-///
-/// A grandchild that inherited the pipes keeps them open after its parent is
-/// killed, so waiting for end of file unconditionally would make the timeout
-/// unenforceable. Once the writer closes, end of file arrives immediately, so
-/// this only ever costs time in the escaped-grandchild case.
-const DRAIN_GRACE: Duration = Duration::from_secs(2);
+/// The budget itself comes from the extractor's own `timeout_secs`, capped here
+/// so that identifying the tool can never consume the whole extraction budget.
+/// It is not a flat 60s because the TypeScript preset's `npx --yes` fetches the
+/// indexer from the network before it can print a version, and a cold fetch on a
+/// fresh machine routinely exceeds a minute — which used to fail `init` outright.
+const MAX_VERSION_TIMEOUT_SECS: u64 = 300;
 
 /// Index path assumed when a `scip` extractor configures no `output_path`.
 const DEFAULT_SCIP_OUTPUT: &str = "index.scip";
@@ -159,7 +148,7 @@ fn run_scip(ctx: &ExtractionContext<'_>, resolved: &str) -> Result<ExtractorOutc
     let out = run_command_with_timeout(
         &ctx.config.command,
         ctx.root,
-        &ctx.config.env,
+        &extractor_env(ctx.config),
         ctx.config.timeout_secs,
     )?;
     require_success(ctx.config, &out)?;
@@ -185,7 +174,7 @@ fn run_native(ctx: &ExtractionContext<'_>, resolved: &str) -> Result<ExtractorOu
     let out = run_command_with_timeout(
         &ctx.config.command,
         ctx.root,
-        &ctx.config.env,
+        &extractor_env(ctx.config),
         ctx.config.timeout_secs,
     )?;
     require_success(ctx.config, &out)?;
@@ -209,6 +198,33 @@ fn scip_index_path(ctx: &ExtractionContext<'_>) -> PathBuf {
     }
 }
 
+/// Environment for an extractor process: a neutral locale, then policy values.
+///
+/// `symbol-surface` requires that locale never affect the canonical surface, and
+/// an indexer that sorts or formats per locale would otherwise make the surface
+/// depend on the machine that built it. Policy entries come last so a policy can
+/// still override the default deliberately.
+fn extractor_env(config: &ExtractorConfig) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("LC_ALL".to_string(), "C".to_string()),
+        ("LANG".to_string(), "C".to_string()),
+    ];
+    env.extend(config.env.iter().cloned());
+    env
+}
+
+/// Seconds this extractor's version command may run.
+///
+/// Derived from the extractor's own budget rather than fixed, so a policy that
+/// drives a slow-to-identify indexer can raise it, and capped by
+/// [`MAX_VERSION_TIMEOUT_SECS`] so a version probe cannot spend the whole scan.
+fn version_timeout_secs(config: &ExtractorConfig) -> u64 {
+    if config.timeout_secs == 0 {
+        return MAX_VERSION_TIMEOUT_SECS;
+    }
+    config.timeout_secs.min(MAX_VERSION_TIMEOUT_SECS)
+}
+
 /// Reject a timed-out or unsuccessful extractor process.
 fn require_success(config: &ExtractorConfig, out: &CommandOutput) -> Result<()> {
     if out.timed_out {
@@ -228,10 +244,19 @@ fn require_success(config: &ExtractorConfig, out: &CommandOutput) -> Result<()> 
             Some(code) => format!("exit status {code}"),
             None => "termination by signal".to_string(),
         };
+        let truncation = if out.truncated {
+            format!(
+                " (output truncated at {} bytes; {} more discarded)",
+                crate::process::MAX_CAPTURED_BYTES,
+                out.discarded_bytes
+            )
+        } else {
+            String::new()
+        };
         return Err(Error::new(
             ErrorCode::ExtractionFailed,
             format!(
-                "extractor `{}` failed with {status}: {}",
+                "extractor `{}` failed with {status}{truncation}: {}",
                 config.id,
                 out.stderr_excerpt()
             ),
@@ -307,15 +332,12 @@ pub fn resolve_version(config: &ExtractorConfig, root: &Path) -> Result<String> 
         return Ok(config.pinned_version.clone());
     }
 
-    let out = run_command_with_timeout(
-        &config.version_command,
-        root,
-        &config.env,
-        VERSION_TIMEOUT_SECS,
-    )?;
+    let budget = version_timeout_secs(config);
+    let out =
+        run_command_with_timeout(&config.version_command, root, &extractor_env(config), budget)?;
     if !out.is_success() {
         let status = if out.timed_out {
-            format!("timed out after {VERSION_TIMEOUT_SECS}s")
+            format!("timed out after {budget}s")
         } else {
             match out.status {
                 Some(code) => format!("exited with status {code}"),
@@ -349,153 +371,10 @@ pub fn resolve_version(config: &ExtractorConfig, root: &Path) -> Result<String> 
         })
 }
 
-/// Run a command with a timeout, returning its exit status, stdout, and stderr.
-pub fn run_command_with_timeout(
-    argv: &[String],
-    cwd: &Path,
-    env: &[(String, String)],
-    timeout_secs: u64,
-) -> Result<CommandOutput> {
-    let (program, args) = argv.split_first().ok_or_else(|| {
-        Error::new(ErrorCode::InvalidArgument, "command argv is empty")
-    })?;
-
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (name, value) in env {
-        command.env(name, value);
-    }
-
-    let mut child = command.spawn().map_err(|e| {
-        Error::new(
-            ErrorCode::ExtractionFailed,
-            format!(
-                "cannot run `{program}`: {e}; install it or correct the extractor command in the policy"
-            ),
-        )
-        .with_source(e)
-    })?;
-
-    // Both pipes must be drained concurrently: a child that fills a pipe buffer
-    // blocks on write forever while the parent waits for it to exit. The readers
-    // append into shared buffers so that whatever arrived before a timeout is
-    // still reportable without waiting for end of file.
-    let stdout = child.stdout.take().expect("stdout was piped");
-    let stderr = child.stderr.take().expect("stderr was piped");
-    let stdout_buf = Arc::new(Mutex::new(Vec::new()));
-    let stderr_buf = Arc::new(Mutex::new(Vec::new()));
-    let stdout_drain = spawn_drain(stdout, Arc::clone(&stdout_buf));
-    let stderr_drain = spawn_drain(stderr, Arc::clone(&stderr_buf));
-
-    let deadline =
-        (timeout_secs > 0).then(|| Instant::now() + Duration::from_secs(timeout_secs));
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {}
-            Err(e) => {
-                return Err(Error::new(
-                    ErrorCode::ExtractionFailed,
-                    format!("cannot wait for `{program}`: {e}"),
-                )
-                .with_source(e))
-            }
-        }
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            let _ = child.kill();
-            let _ = child.wait();
-            timed_out = true;
-            break None;
-        }
-        std::thread::sleep(POLL_INTERVAL);
-    };
-
-    Ok(CommandOutput {
-        status: status.and_then(|s| s.code()),
-        timed_out,
-        stdout: collect(stdout_drain, &stdout_buf),
-        stderr: collect(stderr_drain, &stderr_buf),
-    })
-}
-
-/// Read a child pipe into a shared buffer until end of file or a read error.
-fn spawn_drain<R: Read + Send + 'static>(
-    mut reader: R,
-    sink: Arc<Mutex<Vec<u8>>>,
-) -> JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut chunk = [0u8; 8192];
-        loop {
-            match reader.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => match sink.lock() {
-                    Ok(mut buf) => buf.extend_from_slice(&chunk[..n]),
-                    Err(_) => break,
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
-        }
-    })
-}
-
-/// Take a reader's captured bytes, waiting only up to [`DRAIN_GRACE`] for it.
-///
-/// A reader still running past the grace period is abandoned rather than joined,
-/// so an escaped grandchild holding the pipe cannot stall the caller.
-fn collect(handle: JoinHandle<()>, sink: &Mutex<Vec<u8>>) -> Vec<u8> {
-    let deadline = Instant::now() + DRAIN_GRACE;
-    while !handle.is_finished() && Instant::now() < deadline {
-        std::thread::sleep(POLL_INTERVAL);
-    }
-    if handle.is_finished() {
-        let _ = handle.join();
-    }
-    match sink.lock() {
-        Ok(buf) => buf.clone(),
-        Err(poisoned) => poisoned.into_inner().clone(),
-    }
-}
-
-/// Captured result of a child process.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommandOutput {
-    /// Exit code, or `None` when the process was killed by a signal or timeout.
-    pub status: Option<i32>,
-    /// Whether the process was killed for exceeding its timeout.
-    pub timed_out: bool,
-    /// Captured standard output.
-    pub stdout: Vec<u8>,
-    /// Captured standard error.
-    pub stderr: Vec<u8>,
-}
-
-impl CommandOutput {
-    /// Whether the process exited successfully within its timeout.
-    pub fn is_success(&self) -> bool {
-        !self.timed_out && self.status == Some(0)
-    }
-
-    /// Standard error decoded lossily, trimmed, and capped for error messages.
-    pub fn stderr_excerpt(&self) -> String {
-        let text = String::from_utf8_lossy(&self.stderr);
-        let trimmed = text.trim();
-        if trimmed.len() <= 2000 {
-            trimmed.to_string()
-        } else {
-            format!("{}…", &trimmed[..2000])
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
     use crate::policy::{
         default_exclude_globs, default_source_globs, SymbolKindPolicy, UnindexedFilePolicy,
@@ -535,15 +414,8 @@ mod tests {
         }
     }
 
-    /// Write an executable `/bin/sh` script and return its path.
     #[cfg(unix)]
-    pub(super) fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
+    pub(super) use crate::process::tests::write_script;
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|p| (*p).to_string()).collect()
@@ -649,6 +521,50 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let err = run_command_with_timeout(&[], dir.path(), &[], 10).unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_extractor_environment_is_locale_neutral_but_policy_overridable() {
+        // Regression for S11: `symbol-surface` requires that locale never affect
+        // the canonical surface, and an indexer that sorts or formats per locale
+        // would otherwise make the surface depend on the machine that built it.
+        let mut config = sample_config("rust");
+        let env = extractor_env(&config);
+        assert_eq!(env[0], ("LC_ALL".to_string(), "C".to_string()));
+        assert_eq!(env[1], ("LANG".to_string(), "C".to_string()));
+
+        // Policy entries come last, so `Command::env` lets them win.
+        config.env = vec![("LC_ALL".into(), "en_US.UTF-8".into())];
+        let env = extractor_env(&config);
+        assert_eq!(env.last().unwrap().1, "en_US.UTF-8");
+
+        // And it actually reaches the child.
+        let dir = tempfile::tempdir().unwrap();
+        let script = write_script(dir.path(), "loc.sh", "echo \"$LC_ALL/$LANG\"");
+        let plain = sample_config("rust");
+        let out = run_command_with_timeout(
+            &argv(&[script.to_str().unwrap()]),
+            dir.path(),
+            &extractor_env(&plain),
+            10,
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "C/C");
+    }
+
+    #[test]
+    fn the_version_budget_is_derived_from_the_extractor_and_capped() {
+        // A cold `npx --yes` fetches the indexer before it can print a version,
+        // which a flat 60s used to fail outright on a fresh machine.
+        let mut config = sample_config("rust");
+        config.timeout_secs = 900;
+        assert_eq!(version_timeout_secs(&config), MAX_VERSION_TIMEOUT_SECS);
+        config.timeout_secs = 30;
+        assert_eq!(version_timeout_secs(&config), 30);
+        // `Policy::validate` rejects zero; internal callers still get a bound.
+        config.timeout_secs = 0;
+        assert_eq!(version_timeout_secs(&config), MAX_VERSION_TIMEOUT_SECS);
     }
 
     #[test]

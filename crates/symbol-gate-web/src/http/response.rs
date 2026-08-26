@@ -32,6 +32,11 @@ pub enum Status {
     PayloadTooLarge,
     /// 500 Internal Server Error.
     InternalServerError,
+    /// 503 Service Unavailable.
+    ///
+    /// The one answer to a request for an event stream when every stream slot is
+    /// taken: the condition is temporary and the client may retry.
+    ServiceUnavailable,
 }
 
 impl Status {
@@ -49,6 +54,7 @@ impl Status {
             Status::Conflict => 409,
             Status::PayloadTooLarge => 413,
             Status::InternalServerError => 500,
+            Status::ServiceUnavailable => 503,
         }
     }
 
@@ -66,7 +72,16 @@ impl Status {
             Status::Conflict => "Conflict",
             Status::PayloadTooLarge => "Payload Too Large",
             Status::InternalServerError => "Internal Server Error",
+            Status::ServiceUnavailable => "Service Unavailable",
         }
+    }
+
+    /// Whether a response with this status may carry a body at all.
+    ///
+    /// 204 and 304 carry neither a body nor a `Content-Length`; announcing a zero
+    /// length on a 304 would tell a cache the stored body is empty.
+    pub fn allows_body(self) -> bool {
+        !matches!(self, Status::NoContent | Status::NotModified)
     }
 }
 
@@ -120,7 +135,188 @@ impl Response {
 
     /// Write the complete response to a connection.
     pub fn write_to(&self, writer: &mut impl Write) -> Result<()> {
-        let _ = writer;
-        todo!("W-HTTP: status line, headers, Content-Length, blank line, body")
+        self.write_inner(writer, true)
+    }
+
+    /// Write the response, optionally suppressing the body.
+    ///
+    /// The suppressed form is how `HEAD` is served: the length is computed from
+    /// the body the handler built, so a `HEAD` and a `GET` can never disagree.
+    pub(crate) fn write_inner(&self, writer: &mut impl Write, include_body: bool) -> Result<()> {
+        let carries_body = self.status.allows_body();
+        let mut head = Vec::with_capacity(160 + self.headers.len() * 48);
+        // One buffer for the whole head so a keep-alive connection cannot leave a
+        // half-written status line behind on a short write.
+        write_bytes(&mut head, b"HTTP/1.1 ");
+        write_bytes(&mut head, self.status.code().to_string().as_bytes());
+        write_bytes(&mut head, b" ");
+        write_bytes(&mut head, self.status.reason().as_bytes());
+        write_bytes(&mut head, b"\r\n");
+
+        for (name, value) in &self.headers {
+            // Framing headers belong to the server, not the handler: a handler-set
+            // length or connection token could desynchronize the connection.
+            if is_reserved(name) || !is_token(name) {
+                continue;
+            }
+            write_bytes(&mut head, name.as_bytes());
+            write_bytes(&mut head, b": ");
+            write_bytes(&mut head, sanitize_value(value).as_bytes());
+            write_bytes(&mut head, b"\r\n");
+        }
+
+        if carries_body {
+            write_bytes(&mut head, b"Content-Length: ");
+            write_bytes(&mut head, self.body.len().to_string().as_bytes());
+            write_bytes(&mut head, b"\r\n");
+        }
+        write_bytes(&mut head, b"Connection: ");
+        write_bytes(&mut head, if self.keep_alive { b"keep-alive" } else { b"close" });
+        write_bytes(&mut head, b"\r\n\r\n");
+
+        writer.write_all(&head)?;
+        if include_body && carries_body {
+            // Written verbatim: a body is bytes the handler already encoded.
+            writer.write_all(&self.body)?;
+        }
+        writer.flush()?;
+        Ok(())
+    }
+}
+
+/// Headers the server always writes itself.
+fn is_reserved(name: &str) -> bool {
+    name.eq_ignore_ascii_case("content-length")
+        || name.eq_ignore_ascii_case("connection")
+        || name.eq_ignore_ascii_case("transfer-encoding")
+}
+
+/// Whether a header name is a legal token, and so cannot forge a header break.
+fn is_token(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+/// Strip anything from a header value that could end the header block early.
+///
+/// Response splitting is the whole reason: one stray CRLF in a value turns the
+/// rest of the response into attacker-chosen headers.
+fn sanitize_value(value: &str) -> String {
+    value.chars().filter(|c| *c != '\r' && *c != '\n' && *c != '\0').collect()
+}
+
+/// Append to an in-memory head buffer, which cannot fail.
+fn write_bytes(buffer: &mut Vec<u8>, bytes: &[u8]) {
+    buffer.extend_from_slice(bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(response: &Response, include_body: bool) -> String {
+        let mut out = Vec::new();
+        response.write_inner(&mut out, include_body).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn writes_status_headers_length_and_body() {
+        let response = Response::json(Status::Ok, b"{\"a\":1}".to_vec());
+        let text = render(&response, true);
+        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text}");
+        assert!(text.contains("Content-Type: application/json; charset=utf-8\r\n"));
+        assert!(text.contains("Cache-Control: no-store\r\n"));
+        assert!(text.contains("Content-Length: 7\r\n"));
+        assert!(text.contains("Connection: keep-alive\r\n"));
+        assert!(text.ends_with("\r\n\r\n{\"a\":1}"));
+    }
+
+    #[test]
+    fn head_suppresses_the_body_but_not_the_length() {
+        let response = Response::with_body(Status::Ok, "text/plain", b"hello".to_vec());
+        let text = render(&response, false);
+        assert!(text.contains("Content-Length: 5\r\n"));
+        assert!(text.ends_with("\r\n\r\n"));
+        assert!(!text.contains("hello"));
+    }
+
+    #[test]
+    fn close_is_reflected_in_the_connection_header() {
+        let text = render(&Response::new(Status::BadRequest).close(), true);
+        assert!(text.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        assert!(text.contains("Connection: close\r\n"));
+        assert!(text.contains("Content-Length: 0\r\n"));
+    }
+
+    #[test]
+    fn bodyless_statuses_carry_no_length() {
+        for status in [Status::NoContent, Status::NotModified] {
+            let response = Response::new(status).body(b"ignored".to_vec());
+            let text = render(&response, true);
+            assert!(!text.contains("Content-Length"), "{text}");
+            assert!(text.ends_with("\r\n\r\n"), "{text}");
+        }
+    }
+
+    #[test]
+    fn handler_framing_headers_are_ignored() {
+        let response = Response::new(Status::Ok)
+            .header("Content-Length", "999")
+            .header("Connection", "close")
+            .header("Transfer-Encoding", "chunked")
+            .body(b"ab".to_vec());
+        let text = render(&response, true);
+        assert!(text.contains("Content-Length: 2\r\n"));
+        assert!(!text.contains("999"));
+        assert!(!text.to_ascii_lowercase().contains("chunked"));
+        assert!(text.contains("Connection: keep-alive\r\n"));
+    }
+
+    #[test]
+    fn header_values_cannot_split_the_response() {
+        let response = Response::new(Status::Ok)
+            .header("X-Evil", "a\r\nX-Injected: yes")
+            .header("Bad Name", "v");
+        let text = render(&response, true);
+        assert!(text.contains("X-Evil: aX-Injected: yes\r\n"), "{text}");
+        assert!(!text.contains("\r\nX-Injected:"));
+        assert!(!text.contains("Bad Name"));
+    }
+
+    #[test]
+    fn body_bytes_are_written_verbatim() {
+        let body = vec![0u8, 0xff, b'\n', 0x80];
+        let mut out = Vec::new();
+        Response::with_body(Status::Ok, "application/octet-stream", body.clone())
+            .write_to(&mut out)
+            .unwrap();
+        assert!(out.ends_with(&body));
+    }
+
+    #[test]
+    fn status_codes_and_reasons_are_stable() {
+        assert_eq!(Status::ServiceUnavailable.code(), 503);
+        assert_eq!(Status::PayloadTooLarge.code(), 413);
+        assert_eq!(Status::MethodNotAllowed.reason(), "Method Not Allowed");
     }
 }

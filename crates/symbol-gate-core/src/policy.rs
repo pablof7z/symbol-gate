@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::canonical::{digest_of, NORMALIZATION_VERSION};
-use crate::error::{Error, ErrorCode, Result};
+use crate::error::{Error, ErrorCode, ErrorDetail, Result};
 use crate::symbol::{SymbolKey, SymbolKind};
 
 /// Format version of the policy document.
@@ -206,6 +206,18 @@ pub fn default_exclude_globs() -> Vec<String> {
     .collect()
 }
 
+/// Whether a string is a plain lowercase identifier safe in keys and paths.
+///
+/// Deliberately narrow: extractor ids and language names end up in canonical
+/// symbol keys, filesystem paths, and error messages, and every one of those
+/// gives a separator or a case-folding difference a way to mean something.
+fn is_plain_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
 impl Policy {
     /// Read and validate a policy from a TOML file.
     pub fn load(path: &Path) -> Result<Self> {
@@ -287,6 +299,44 @@ impl Policy {
             return Err(Error::new(ErrorCode::PolicyInvalid, "duplicate extractor id"));
         }
         for extractor in &self.extractors {
+            // `id` names a work-directory component and keys ownership checks;
+            // `language` is spliced unescaped into every symbol key this
+            // extractor produces, so `a::b` would make `SymbolKey::parent` walk
+            // out of its own namespace and reparent nodes under another
+            // extractor's symbols. Both must be plain identifiers.
+            if !is_plain_identifier(&extractor.id) {
+                return Err(Error::new(
+                    ErrorCode::PolicyInvalid,
+                    format!(
+                        "extractor id `{}` must be a non-empty [a-z0-9_-] identifier",
+                        extractor.id
+                    ),
+                ));
+            }
+            if !is_plain_identifier(&extractor.language) {
+                return Err(Error::new(
+                    ErrorCode::PolicyInvalid,
+                    format!(
+                        "extractor `{}` declares language `{}`; a language must be a \
+                         non-empty [a-z0-9_-] identifier",
+                        extractor.id, extractor.language
+                    ),
+                )
+                .with_detail(ErrorDetail::Extractor(extractor.id.clone())));
+            }
+            // Zero would mean "never kill this process". Repository contents must
+            // not be able to ask for an extractor that runs forever.
+            if extractor.timeout_secs == 0 {
+                return Err(Error::new(
+                    ErrorCode::PolicyInvalid,
+                    format!(
+                        "extractor `{}` sets timeout_secs = 0; a timeout is what makes \
+                         extraction fail closed and cannot be disabled",
+                        extractor.id
+                    ),
+                )
+                .with_detail(ErrorDetail::Extractor(extractor.id.clone())));
+            }
             if extractor.command.is_empty() {
                 return Err(Error::new(
                     ErrorCode::PolicyInvalid,
@@ -331,6 +381,7 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::symbol::SymbolKey;
 
     fn sample() -> Policy {
         Policy {
@@ -381,6 +432,66 @@ mod tests {
     fn local_bindings_are_excluded_by_default() {
         assert!(!SymbolKindPolicy::default().includes(SymbolKind::Local));
         assert!(SymbolKindPolicy::default().includes(SymbolKind::Parameter));
+    }
+
+    #[test]
+    fn a_zero_extractor_timeout_is_rejected() {
+        // Regression for S2: `timeout_secs = 0` meant "never kill this process",
+        // so repository contents could ask for an extractor that hangs forever.
+        let mut policy = sample();
+        policy.extractors[0].timeout_secs = 0;
+        let err = policy.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCode::PolicyInvalid);
+        assert!(err.message.contains("timeout_secs = 0"), "{}", err.message);
+        assert!(err.message.contains("fail closed"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_language_carrying_key_syntax_is_rejected() {
+        // Regression for S4. `SymbolKey::root` splices the language in unescaped,
+        // so `rust::pkg:core` produces keys whose `parent()` chain climbs out of
+        // its own namespace and lands on another extractor's real symbols.
+        let forged = "rust::pkg:core";
+        let key = SymbolKey::root(forged).child(SymbolKind::Package, "demo", None);
+        let ancestors: Vec<String> =
+            key.ancestors().iter().map(|a| a.as_str().to_string()).collect();
+        assert!(
+            ancestors.contains(&"rust::pkg:core".to_string()),
+            "the forgery this rejection exists to stop no longer works: {ancestors:?}"
+        );
+
+        let mut policy = sample();
+        policy.extractors[0].language = forged.into();
+        let err = policy.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCode::PolicyInvalid);
+        assert!(err.message.contains(forged), "{}", err.message);
+    }
+
+    #[test]
+    fn identifiers_must_be_plain_lowercase() {
+        for bad in ["", "Rust", "rust lang", "a/b", "a::b", "a.b", "rust\u{200b}"] {
+            let mut policy = sample();
+            policy.extractors[0].language = bad.into();
+            assert_eq!(
+                policy.validate().unwrap_err().code,
+                ErrorCode::PolicyInvalid,
+                "accepted language {bad:?}"
+            );
+
+            let mut policy = sample();
+            policy.extractors[0].id = bad.into();
+            assert_eq!(
+                policy.validate().unwrap_err().code,
+                ErrorCode::PolicyInvalid,
+                "accepted extractor id {bad:?}"
+            );
+        }
+        for good in ["rust", "typescript", "c-sharp", "py_3", "go2"] {
+            let mut policy = sample();
+            policy.extractors[0].language = good.into();
+            policy.extractors[0].id = good.into();
+            policy.validate().unwrap_or_else(|e| panic!("rejected {good:?}: {e}"));
+        }
     }
 
     #[test]

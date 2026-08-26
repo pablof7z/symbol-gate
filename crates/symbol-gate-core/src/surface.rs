@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::canonical::{canonicalize_and_digest, digest_of};
-use crate::error::Result;
+use crate::error::{Error, ErrorCode, ErrorDetail, Result};
 use crate::symbol::{CanonicalNode, SymbolKey};
 
 /// Schema version of the canonical surface document.
@@ -28,8 +28,13 @@ pub struct Surface {
 impl Surface {
     /// Build a surface from unordered nodes, normalizing and sorting them.
     ///
-    /// Later nodes with a duplicate key replace earlier ones; extractors are
-    /// responsible for not producing duplicates, and `scan` reports them.
+    /// This constructor is **not** a duplicate check: a later node with a key a
+    /// previous node already used silently replaces it. Rejecting duplicates is
+    /// [`crate::scan::build_surface`]'s job, and it counts every candidate key
+    /// across every extractor before any node reaches here — a symbol that
+    /// vanished between extraction and the surface would produce no diff item,
+    /// no review work, and no error. Callers constructing a surface by any other
+    /// route owe themselves the same check.
     pub fn new(normalization_version: u32, nodes: Vec<CanonicalNode>) -> Self {
         let mut map: BTreeMap<SymbolKey, CanonicalNode> = BTreeMap::new();
         for node in nodes {
@@ -50,6 +55,52 @@ impl Surface {
             normalization_version,
             nodes: Vec::new(),
         }
+    }
+
+    /// Check the invariants [`Surface::get`] and the diff depend on.
+    ///
+    /// `new` establishes them, but a deserialized surface comes from a file the
+    /// repository controls, and `serde` restores whatever array it is given.
+    /// Reordering `nodes` makes every binary search miss, so every current
+    /// symbol reports as added; duplicate entries produce two review items with
+    /// one id. Neither is caught anywhere else, so every deserialization site
+    /// must call this.
+    ///
+    /// Deliberately not a repair: re-sorting here would turn a tampered file
+    /// into a valid one, which is the opposite of what evidence is for.
+    pub fn validate(&self) -> Result<()> {
+        if self.schema_version != SURFACE_SCHEMA_VERSION {
+            return Err(Error::new(
+                ErrorCode::ApprovalEvidenceInvalid,
+                format!(
+                    "surface document declares schema version {} but this build reads version {SURFACE_SCHEMA_VERSION}",
+                    self.schema_version
+                ),
+            ));
+        }
+        for pair in self.nodes.windows(2) {
+            let (left, right) = (&pair[0].key, &pair[1].key);
+            if left == right {
+                return Err(Error::new(
+                    ErrorCode::ApprovalEvidenceInvalid,
+                    format!("surface document lists canonical key `{left}` more than once"),
+                )
+                .with_detail(ErrorDetail::Symbol(left.to_string())));
+            }
+            if left > right {
+                return Err(Error::new(
+                    ErrorCode::ApprovalEvidenceInvalid,
+                    format!(
+                        "surface document is not in canonical key order: `{left}` precedes `{right}`"
+                    ),
+                )
+                .with_details([
+                    ErrorDetail::Symbol(left.to_string()),
+                    ErrorDetail::Symbol(right.to_string()),
+                ]));
+            }
+        }
+        Ok(())
     }
 
     /// Look up one node by canonical key.
@@ -138,5 +189,62 @@ mod tests {
         let surface = Surface::new(1, vec![node("rust::struct:B", "B"), node("rust::struct:A", "A")]);
         assert_eq!(surface.get(&SymbolKey::new("rust::struct:A")).unwrap().name, "A");
         assert!(surface.get(&SymbolKey::new("rust::struct:C")).is_none());
+    }
+
+    #[test]
+    fn a_constructed_surface_validates() {
+        let surface = Surface::new(1, vec![node("rust::struct:B", "B"), node("rust::struct:A", "A")]);
+        surface.validate().unwrap();
+        Surface::empty(1).validate().unwrap();
+    }
+
+    #[test]
+    fn a_reordered_surface_is_rejected_rather_than_re_sorted() {
+        // Reordering makes every `get` miss, so every current symbol would
+        // report as added and the reviewer would be handed manufactured work.
+        let mut surface =
+            Surface::new(1, vec![node("rust::struct:A", "A"), node("rust::struct:B", "B")]);
+        surface.nodes.swap(0, 1);
+        let err = surface.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCode::ApprovalEvidenceInvalid);
+        assert!(err.message.contains("rust::struct:B"), "{}", err.message);
+        // Not repaired: the tampered order is still there afterwards.
+        assert_eq!(surface.nodes[0].key.as_str(), "rust::struct:B");
+    }
+
+    #[test]
+    fn a_duplicated_node_is_rejected() {
+        let mut surface = Surface::new(1, vec![node("rust::struct:A", "A")]);
+        surface.nodes.push(surface.nodes[0].clone());
+        let err = surface.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCode::ApprovalEvidenceInvalid);
+        assert!(err.message.contains("more than once"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_foreign_schema_version_is_rejected() {
+        let mut surface = Surface::new(1, vec![node("rust::struct:A", "A")]);
+        surface.schema_version = SURFACE_SCHEMA_VERSION + 1;
+        let err = surface.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCode::ApprovalEvidenceInvalid);
+    }
+
+    #[test]
+    fn a_tampered_surface_round_trips_through_serde_and_is_then_caught() {
+        let surface = Surface::new(
+            1,
+            vec![
+                node("rust::struct:A", "A"),
+                node("rust::struct:B", "B"),
+                node("rust::struct:C", "C"),
+            ],
+        );
+        let mut value = serde_json::to_value(&surface).unwrap();
+        value["nodes"].as_array_mut().unwrap().reverse();
+        let restored: Surface = serde_json::from_value(value).unwrap();
+        // serde restores exactly what it is given, so the miss is real...
+        assert!(restored.get(&SymbolKey::new("rust::struct:A")).is_none());
+        // ...and `validate` is the only thing that notices.
+        assert_eq!(restored.validate().unwrap_err().code, ErrorCode::ApprovalEvidenceInvalid);
     }
 }

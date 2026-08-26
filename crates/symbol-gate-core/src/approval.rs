@@ -136,10 +136,21 @@ impl ApprovalStatement {
             "{:?} #{} surface {} policy {}",
             self.approval_kind,
             self.sequence,
-            &self.surface_sha256[..12.min(self.surface_sha256.len())],
-            &self.policy_sha256[..12.min(self.policy_sha256.len())],
+            short_digest(&self.surface_sha256),
+            short_digest(&self.policy_sha256),
         )
     }
+}
+
+/// The first twelve characters of a digest, for human-readable output.
+///
+/// Truncates on a character boundary rather than a byte offset. `check_digest`
+/// makes every stored digest 64 ASCII hex bytes, but nothing orders validation
+/// before `describe`, and a slice through a multi-byte character would turn a
+/// display call into a panic.
+fn short_digest(digest: &str) -> &str {
+    let end = digest.char_indices().nth(12).map_or(digest.len(), |(offset, _)| offset);
+    &digest[..end]
 }
 
 /// Require a field to be a lowercase hex SHA-256 digest.
@@ -250,6 +261,15 @@ impl ApprovedState {
             )
             .with_detail(ErrorDetail::File(paths.approved_surface().display().to_string()))
             .with_source(e)
+        })?;
+
+        // `serde` restores whatever array the file holds, and neither the digest
+        // above nor the canonical round trip below inspects element *order*:
+        // canonical JSON sorts object members, not array entries. A reordered
+        // `nodes` array therefore re-serializes byte-identically, while every
+        // `Surface::get` binary search misses.
+        surface.validate().map_err(|e| {
+            e.with_detail(ErrorDetail::File(paths.approved_surface().display().to_string()))
         })?;
 
         // Same reasoning as the statement round trip: the digest above covers the
@@ -553,5 +573,102 @@ mod tests {
         let err = ApprovedState::load(&paths).unwrap_err();
         assert_eq!(err.code, ErrorCode::ApprovalEvidenceInvalid);
         assert!(err.message.contains("not canonical"), "{}", err.message);
+    }
+
+    fn surface_node(key: &str) -> crate::symbol::CanonicalNode {
+        use crate::symbol::{Origin, Shape, SymbolKey, SymbolKind, Visibility};
+        let key = SymbolKey::new(key);
+        crate::symbol::CanonicalNode {
+            language: "rust".into(),
+            parent_key: key.parent(),
+            name: key.as_str().rsplit(':').next().unwrap_or("x").to_string(),
+            key,
+            kind: SymbolKind::Struct,
+            disambiguator: None,
+            position_within_parent: None,
+            visibility: Visibility::Public,
+            summary: Some("A thing.".into()),
+            shape: Shape::default(),
+            resolved_type_references: Vec::new(),
+            labels: Vec::new(),
+            origin: Origin::SourceAuthored,
+        }
+    }
+
+    /// Store a surface exactly as given, with a statement that matches its bytes.
+    fn store_surface_verbatim(paths: &RepoPaths, surface: &Surface) {
+        let surface_bytes = to_canonical_bytes(surface).unwrap();
+        let statement = build_statement(
+            "sg-aaaa",
+            &digest("policy"),
+            &sha256_hex(&surface_bytes),
+            None,
+            None,
+        );
+        ApprovedState::store(paths, &surface_bytes, &canonical(&statement), b"sig").unwrap();
+    }
+
+    /// Canonical JSON sorts object members, not array entries, so a reordered
+    /// `nodes` array survives both the digest check and the canonicality check.
+    /// Nothing but `Surface::validate` sees it, and every `get` then misses.
+    #[test]
+    fn a_reordered_approved_surface_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RepoPaths::new(dir.path());
+        let mut surface = Surface::new(
+            crate::canonical::NORMALIZATION_VERSION,
+            vec![
+                surface_node("rust::struct:A"),
+                surface_node("rust::struct:B"),
+                surface_node("rust::struct:C"),
+            ],
+        );
+        surface.nodes.reverse();
+        store_surface_verbatim(&paths, &surface);
+
+        let err = ApprovedState::load(&paths).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ApprovalEvidenceInvalid);
+        assert!(err.message.contains("canonical key order"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_duplicated_node_in_the_approved_surface_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RepoPaths::new(dir.path());
+        let mut surface = Surface::new(
+            crate::canonical::NORMALIZATION_VERSION,
+            vec![surface_node("rust::struct:A")],
+        );
+        surface.nodes.push(surface.nodes[0].clone());
+        store_surface_verbatim(&paths, &surface);
+
+        let err = ApprovedState::load(&paths).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ApprovalEvidenceInvalid);
+        assert!(err.message.contains("more than once"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_well_formed_approved_surface_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RepoPaths::new(dir.path());
+        let surface = Surface::new(
+            crate::canonical::NORMALIZATION_VERSION,
+            vec![surface_node("rust::struct:B"), surface_node("rust::struct:A")],
+        );
+        store_surface_verbatim(&paths, &surface);
+        let state = ApprovedState::load(&paths).unwrap().unwrap();
+        assert_eq!(state.surface.len(), 2);
+    }
+
+    #[test]
+    fn describe_never_slices_through_a_character() {
+        // `describe` has no callers that guarantee `check_digest` ran first, and
+        // byte offset 12 lands inside a `\u{e9}` here, which the old slice split.
+        let mut statement = baseline();
+        statement.surface_sha256 = format!("a{}", "\u{e9}".repeat(20));
+        let described = statement.describe();
+        // Twelve characters, not twelve bytes, and no panic on the boundary.
+        assert!(described.contains(&format!("surface a{}", "\u{e9}".repeat(11))), "{described}");
+        assert!(!described.contains(&format!("a{}", "\u{e9}".repeat(12))), "{described}");
     }
 }

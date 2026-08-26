@@ -34,6 +34,7 @@ pub mod inventory;
 pub mod notes;
 pub mod onboarding;
 pub mod policy;
+pub mod process;
 pub mod review;
 pub mod scan;
 pub mod signing;
@@ -41,6 +42,7 @@ pub mod store;
 pub mod surface;
 pub mod symbol;
 pub mod verify;
+pub mod workspace;
 
 pub use error::{Error, ErrorCode, ErrorDetail, Result};
 

@@ -16,5 +16,5 @@ pub mod sse;
 
 pub use request::{Method, Request};
 pub use response::{Response, Status};
-pub use server::{Handler, Server, ServerConfig};
+pub use server::{Handler, Outcome, Server, ServerConfig, ServerHandle};
 pub use sse::{Event, EventSink, EventStream};

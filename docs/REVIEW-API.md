@@ -69,17 +69,22 @@ Web-layer codes:
 | `internal` | 500 | unexpected failure |
 
 Core codes pass through unchanged, using `symbol_gate_core::ErrorCode`'s snake_case
-wire strings. The two that carry protocol meaning:
+wire strings. The mapping is **exhaustive** — a new core variant must be a compile
+error here, never a silent 500. A blanket 500 would send an operator hunting a
+crash that did not happen, so each code maps to the status that is honest about
+whose problem it is:
 
-| code | HTTP | meaning |
+| core code | HTTP | why |
 |---|---|---|
-| `session_stale` | 409 | `session_revision` or `item_digest` no longer current |
-| `note_stale` | 409 | note `base_revision` no longer current |
-
-Every other core code (`extraction_failed`, `coverage_uncovered`, `signer_failed`,
-`summary_missing`, `not_ready_to_sign`, `approval_evidence_invalid`,
-`trusted_key_missing`, `item_not_found`, …) maps to HTTP 500 unless it is a
-client-correctable condition, in which case 409. `item_not_found` is 404.
+| `session_stale`, `note_stale` | 409 | the client's view is out of date; refetch and retry |
+| `session_missing` | 409 | the session the client named is gone |
+| `invalid_argument`, `malformed` | 400 | the request was wrong |
+| `item_not_found` | 404 | no such item in the current session |
+| `summary_missing`, `not_ready_to_sign` | 422 | well-formed, refused on the current state's merits — the reviewer's move, not a bug |
+| `signer_failed` | 502 | an external process this server delegated to failed; render it as a signer outcome |
+| `signature_invalid`, `signer_untrusted`, `approval_evidence_invalid`, `surface_mismatch`, `repository_mismatch`, `approval_stale`, `no_baseline` | 409 | stored evidence disagrees with the current state: a finding, not a fault |
+| `coverage_uncovered`, `coverage_duplicate_claim`, `coverage_unindexed`, `coverage_unsupported`, `extraction_failed`, `extraction_incomplete`, `policy_invalid`, `policy_changed`, `not_initialized`, `already_initialized`, `trusted_key_missing` | 409 | surfaced as the `state: "blocked"` screen naming the concrete cause and its recovery command |
+| `io` | 500 | genuine local failure |
 
 **No response body may ever contain**: private key material, a signer command's raw
 stdout/stderr beyond a sanitized one-line reason, or an absolute filesystem path.

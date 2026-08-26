@@ -506,7 +506,65 @@ impl CanonicalNode {
             || self.summary.as_ref().is_some_and(|s| !s.trim().is_empty())
     }
 
+    /// Check that this node's key actually names this node.
+    ///
+    /// The key's final segment is built from kind, name, and disambiguator, but
+    /// nothing forces an adapter to build it from the *normalized* name. When it
+    /// does not, the node's `name` and its own key disagree: a name of
+    /// `caf\u{65}\u{301}` keyed before normalization gives key segment
+    /// `struct:cafe\u{301}` and displayed name `caf\u{e9}`, and `"a  b"` gives
+    /// key `struct:a  b` and name `a b`. Nothing downstream notices, until an
+    /// adapter that normalizes first re-keys every such symbol and the reviewer
+    /// is handed a remove-plus-add for a declaration that never changed.
+    ///
+    /// `scan::build_surface` calls this so the disagreement is a named error
+    /// rather than silent churn. A language root, whose key has no name segment,
+    /// is exempt.
+    pub fn check_key_agreement(&self) -> crate::error::Result<()> {
+        let Some((_, rest)) = self.key.as_str().split_once("::") else {
+            return Err(crate::error::Error::new(
+                crate::error::ErrorCode::ExtractionIncomplete,
+                format!(
+                    "canonical key `{}` has no `<language>::` prefix; it cannot name a symbol",
+                    self.key
+                ),
+            )
+            .with_detail(crate::error::ErrorDetail::Symbol(self.key.to_string())));
+        };
+        if rest.is_empty() {
+            return Ok(());
+        }
+        let actual = rest.rsplit_once('/').map_or(rest, |(_, last)| last);
+
+        let mut expected = String::new();
+        expected.push_str(self.kind.tag());
+        expected.push(':');
+        expected.push_str(&escape_segment(&normalize_one_line(&self.name)));
+        if let Some(d) = self.disambiguator.as_deref().filter(|d| !d.is_empty()) {
+            expected.push('#');
+            expected.push_str(&escape_segment(d));
+        }
+
+        if actual == expected {
+            return Ok(());
+        }
+        Err(crate::error::Error::new(
+            crate::error::ErrorCode::ExtractionIncomplete,
+            format!(
+                "canonical key `{}` ends in `{actual}` but its own kind, name, and disambiguator                  render as `{expected}`; the extractor keyed this symbol by something other than                  the name it reports",
+                self.key
+            ),
+        )
+        .with_detail(crate::error::ErrorDetail::Symbol(self.key.to_string())))
+    }
+
     /// Sort every multi-valued canonical field into deterministic order.
+    ///
+    /// This *establishes* the normalized form rather than asserting it, because
+    /// an unnormalized name must never reach a digest. It does not fix the key,
+    /// which was already built: adapters should normalize a name before passing
+    /// it to [`SymbolKey::child`], and [`CanonicalNode::check_key_agreement`]
+    /// reports the ones that do not.
     pub fn normalized(mut self) -> Self {
         self.name = normalize_one_line(&self.name);
         self.summary = self

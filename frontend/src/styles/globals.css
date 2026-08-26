@@ -1,0 +1,262 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Design tokens for the Symbol Gate review surface.
+ *
+ * Three token layers:
+ *   1. shadcn's own names (--background … --ring) so the checked-in primitives
+ *      in src/components/ui work unmodified;
+ *   2. --sg-* content roles for the symbol surface (name, type, secondary,
+ *      muted) so every tree worker renders the same hierarchy;
+ *   3. --sg-* state roles for change type and decision state, each paired with
+ *      a required glyph so state is never carried by colour alone.
+ *
+ * The dark values appear twice on purpose: once under prefers-color-scheme for
+ * the system default, once under an explicit .dark class for a user override.
+ * An explicit .light class opts out of the system preference.
+ */
+
+@layer base {
+  :root {
+    --background: 0 0% 100%;
+    --foreground: 220 14% 12%;
+
+    --muted: 220 14% 96%;
+    --muted-foreground: 220 8% 42%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 220 14% 12%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 220 14% 12%;
+
+    --border: 220 13% 88%;
+    --input: 220 13% 84%;
+
+    --primary: 220 20% 18%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 220 14% 95%;
+    --secondary-foreground: 220 20% 18%;
+
+    --accent: 220 14% 93%;
+    --accent-foreground: 220 20% 18%;
+
+    --destructive: 0 62% 40%;
+    --destructive-foreground: 0 0% 100%;
+
+    --ring: 220 20% 30%;
+
+    /* A tool, not a card deck: 2px, and no larger anywhere. */
+    --radius: 0.125rem;
+
+    /* Content roles, most dominant first. */
+    --sg-name: 220 26% 10%;
+    --sg-type: 214 32% 34%;
+    --sg-secondary: 220 9% 44%;
+    --sg-muted: 220 8% 50%;
+
+    /* Change type. Colour is redundant; the glyph is required. */
+    --sg-added: 148 48% 26%;
+    --sg-removed: 0 56% 38%;
+    --sg-changed: 33 72% 30%;
+
+    /* Decision state. Colour is redundant; the glyph is required. */
+    --sg-approved: 148 48% 26%;
+    --sg-feedback: 264 42% 40%;
+
+    --sg-glyph-added: "+";
+    --sg-glyph-removed: "\2212"; /* minus sign, not a hyphen */
+    --sg-glyph-changed: "\223C"; /* tilde operator */
+    --sg-glyph-approved: "\2713"; /* check mark */
+    --sg-glyph-feedback: "\270E"; /* lower right pencil */
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not(.light) {
+      --background: 220 16% 9%;
+      --foreground: 220 12% 90%;
+
+      --muted: 220 14% 15%;
+      --muted-foreground: 220 8% 62%;
+
+      --popover: 220 16% 11%;
+      --popover-foreground: 220 12% 90%;
+
+      --card: 220 16% 11%;
+      --card-foreground: 220 12% 90%;
+
+      --border: 220 12% 22%;
+      --input: 220 12% 26%;
+
+      --primary: 220 12% 88%;
+      --primary-foreground: 220 20% 12%;
+
+      --secondary: 220 14% 17%;
+      --secondary-foreground: 220 12% 90%;
+
+      --accent: 220 14% 20%;
+      --accent-foreground: 220 12% 92%;
+
+      --destructive: 0 52% 46%;
+      --destructive-foreground: 0 0% 100%;
+
+      --ring: 220 10% 62%;
+
+      --sg-name: 220 14% 95%;
+      --sg-type: 212 38% 74%;
+      --sg-secondary: 220 9% 62%;
+      --sg-muted: 220 8% 56%;
+
+      --sg-added: 146 44% 62%;
+      --sg-removed: 2 62% 68%;
+      --sg-changed: 36 66% 62%;
+
+      --sg-approved: 146 44% 62%;
+      --sg-feedback: 266 52% 76%;
+    }
+  }
+
+  .dark {
+    --background: 220 16% 9%;
+    --foreground: 220 12% 90%;
+
+    --muted: 220 14% 15%;
+    --muted-foreground: 220 8% 62%;
+
+    --popover: 220 16% 11%;
+    --popover-foreground: 220 12% 90%;
+
+    --card: 220 16% 11%;
+    --card-foreground: 220 12% 90%;
+
+    --border: 220 12% 22%;
+    --input: 220 12% 26%;
+
+    --primary: 220 12% 88%;
+    --primary-foreground: 220 20% 12%;
+
+    --secondary: 220 14% 17%;
+    --secondary-foreground: 220 12% 90%;
+
+    --accent: 220 14% 20%;
+    --accent-foreground: 220 12% 92%;
+
+    --destructive: 0 52% 46%;
+    --destructive-foreground: 0 0% 100%;
+
+    --ring: 220 10% 62%;
+
+    --sg-name: 220 14% 95%;
+    --sg-type: 212 38% 74%;
+    --sg-secondary: 220 9% 62%;
+    --sg-muted: 220 8% 56%;
+
+    --sg-added: 146 44% 62%;
+    --sg-removed: 2 62% 68%;
+    --sg-changed: 36 66% 62%;
+
+    --sg-approved: 146 44% 62%;
+    --sg-feedback: 266 52% 76%;
+  }
+}
+
+@layer base {
+  * {
+    border-color: hsl(var(--border));
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    background-color: hsl(var(--background));
+    color: hsl(var(--foreground));
+    font-family: theme("fontFamily.sans");
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* A visible, non-decorative focus ring is required everywhere: the whole
+     review flow is meant to be usable without a mouse. */
+  :focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 1px;
+  }
+}
+
+@layer components {
+  /*
+   * State markers. Each of these carries its glyph through `content`, so a
+   * marker element is never blank and never colour-only. Consumers put the
+   * accessible name on the row, not on the marker; the marker is decorative
+   * and should carry aria-hidden.
+   */
+  .sg-marker {
+    display: inline-block;
+    width: 0.75rem;
+    flex: none;
+    text-align: center;
+    font-family: theme("fontFamily.mono");
+    font-size: 0.6875rem;
+    line-height: 1.125rem;
+    font-variant-ligatures: none;
+  }
+
+  .sg-marker-added {
+    color: hsl(var(--sg-added));
+  }
+  .sg-marker-added::before {
+    content: var(--sg-glyph-added);
+  }
+
+  .sg-marker-removed {
+    color: hsl(var(--sg-removed));
+  }
+  .sg-marker-removed::before {
+    content: var(--sg-glyph-removed);
+  }
+
+  .sg-marker-changed {
+    color: hsl(var(--sg-changed));
+  }
+  .sg-marker-changed::before {
+    content: var(--sg-glyph-changed);
+  }
+
+  .sg-marker-approved {
+    color: hsl(var(--sg-approved));
+  }
+  .sg-marker-approved::before {
+    content: var(--sg-glyph-approved);
+  }
+
+  .sg-marker-feedback {
+    color: hsl(var(--sg-feedback));
+  }
+  .sg-marker-feedback::before {
+    content: var(--sg-glyph-feedback);
+  }
+}
+
+/*
+ * Reduced motion is honoured globally rather than per component, so no worker
+ * can reintroduce an animation the reviewer asked not to see.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

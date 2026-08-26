@@ -42,7 +42,28 @@ pub struct DiffItem {
     pub digest: String,
 }
 
+/// Hex characters of the item digest that appear in the item id.
+///
+/// 128 bits. The attacker controls declaration names, therefore the content of
+/// `after`, therefore the digest preimage; the reviewer approves *by id* and
+/// `ReviewSession` resolves that id by search. A 64-bit id put a birthday
+/// collision between two symbols of the attacker's own choosing at ~2^32 hashes,
+/// which is minutes of laptop time — craft a benign symbol and a backdoored
+/// sibling whose items collide, and the lookup decides which one the approval
+/// lands on. Widening is one of two independent mitigations; the other is that
+/// `ReviewSession` refuses a session with colliding ids at all.
+const ID_HEX_LEN: usize = 32;
+
 impl DiffItem {
+    /// The item id a given item digest produces.
+    ///
+    /// Exposed so that a caller resolving an item by id can check that the id it
+    /// matched really belongs to the digest the item carries, rather than
+    /// trusting the search.
+    pub fn id_for_digest(digest: &str) -> String {
+        format!("item-{}", &digest[..ID_HEX_LEN.min(digest.len())])
+    }
+
     /// Compute the item digest and derive the item id from it.
     pub fn finalize(mut self) -> Result<Self> {
         let digest = crate::canonical::digest_of(&serde_json::json!({
@@ -51,7 +72,7 @@ impl DiffItem {
             "before": self.before,
             "after": self.after,
         }))?;
-        self.id = format!("item-{}", &digest[..16]);
+        self.id = Self::id_for_digest(&digest);
         self.digest = digest;
         Ok(self)
     }
@@ -379,6 +400,20 @@ mod tests {
     }
 
     #[test]
+    fn an_item_id_is_bound_to_its_full_digest() {
+        let diff = SurfaceDiff::compute(
+            &surface(vec![]),
+            &surface(vec![node("rust::struct:A", "A", SymbolKind::Struct)]),
+        )
+        .unwrap();
+        let item = &diff.items[0];
+        assert_eq!(DiffItem::id_for_digest(&item.digest), item.id);
+        // 128 bits, not 64: a birthday collision over attacker-chosen names is
+        // ~2^64 hashes rather than ~2^32.
+        assert_eq!(item.id.len(), "item-".len() + 32);
+    }
+
+    #[test]
     fn item_ids_are_short_hex_and_unique() {
         let signed = surface(vec![node("rust::struct:A", "A", SymbolKind::Struct)]);
         let current = surface(vec![
@@ -391,7 +426,7 @@ mod tests {
         let mut ids: Vec<&str> = Vec::new();
         for item in &diff.items {
             let hex = item.id.strip_prefix("item-").expect("item id prefix");
-            assert_eq!(hex.len(), 16);
+            assert_eq!(hex.len(), 32);
             assert!(hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
             assert!(item.digest.starts_with(hex));
             ids.push(&item.id);

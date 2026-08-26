@@ -10,6 +10,17 @@ description = "Symbol Gate CLI: review and cryptographically approve a repositor
 name = "symbol-gate"
 path = "src/main.rs"
 
+[features]
+default = []
+# Declared, but not yet wired to a crate: `symbol-gate-web` has no
+# `[workspace.dependencies]` entry, and naming it here would fail to resolve the
+# whole workspace. Declaring the feature name is enough to make
+# `cfg(feature = "web")` known in `commands/serve.rs`. The review web
+# application change completes this by adding
+#     symbol-gate-web = { workspace = true, optional = true }
+# to `[dependencies]` and changing this line to `web = ["dep:symbol-gate-web"]`.
+web = []
+
 [dependencies]
 symbol-gate-core.workspace = true
 clap.workspace = true

@@ -1,0 +1,137 @@
+import type { Config } from "tailwindcss";
+import animate from "tailwindcss-animate";
+
+/**
+ * Symbol Gate is a review tool, not a dashboard. The theme deliberately offers
+ * no gradient, no decorative shadow and no card radius: the only visual
+ * hierarchy is type scale, weight and a low-chroma neutral palette.
+ *
+ * Every colour lives in `src/styles/globals.css` as an HSL triplet so that the
+ * light theme, the `prefers-color-scheme` dark theme and the explicit `.dark`
+ * class all drive the same utilities.
+ */
+export default {
+  darkMode: [
+    "variant",
+    [
+      "@media (prefers-color-scheme: dark) { &:not(.light *):not(.light) }",
+      "&:is(.dark *)",
+      "&:is(.dark)",
+    ],
+  ],
+  content: ["./index.html", "./src/**/*.{ts,tsx}"],
+  theme: {
+    extend: {
+      colors: {
+        border: "hsl(var(--border))",
+        input: "hsl(var(--input))",
+        ring: "hsl(var(--ring))",
+        background: "hsl(var(--background))",
+        foreground: "hsl(var(--foreground))",
+        primary: {
+          DEFAULT: "hsl(var(--primary))",
+          foreground: "hsl(var(--primary-foreground))",
+        },
+        secondary: {
+          DEFAULT: "hsl(var(--secondary))",
+          foreground: "hsl(var(--secondary-foreground))",
+        },
+        destructive: {
+          DEFAULT: "hsl(var(--destructive))",
+          foreground: "hsl(var(--destructive-foreground))",
+        },
+        muted: {
+          DEFAULT: "hsl(var(--muted))",
+          foreground: "hsl(var(--muted-foreground))",
+        },
+        accent: {
+          DEFAULT: "hsl(var(--accent))",
+          foreground: "hsl(var(--accent-foreground))",
+        },
+        popover: {
+          DEFAULT: "hsl(var(--popover))",
+          foreground: "hsl(var(--popover-foreground))",
+        },
+        // Symbol-surface roles. `sg-name` and `sg-type` are the dominant
+        // content; everything else must stay quieter than they are.
+        sg: {
+          name: "hsl(var(--sg-name))",
+          type: "hsl(var(--sg-type))",
+          secondary: "hsl(var(--sg-secondary))",
+          muted: "hsl(var(--sg-muted))",
+          added: "hsl(var(--sg-added))",
+          removed: "hsl(var(--sg-removed))",
+          changed: "hsl(var(--sg-changed))",
+          approved: "hsl(var(--sg-approved))",
+          feedback: "hsl(var(--sg-feedback))",
+        },
+      },
+      borderRadius: {
+        lg: "var(--radius)",
+        md: "calc(var(--radius) - 1px)",
+        sm: "calc(var(--radius) - 2px)",
+      },
+      fontFamily: {
+        // System stacks only. The bundle must never fetch or self-host a
+        // webfont; see README "No remote assets".
+        sans: [
+          "ui-sans-serif",
+          "system-ui",
+          "-apple-system",
+          "BlinkMacSystemFont",
+          "Segoe UI",
+          "Helvetica Neue",
+          "Arial",
+          "sans-serif",
+        ],
+        mono: [
+          "ui-monospace",
+          "SFMono-Regular",
+          "SF Mono",
+          "Menlo",
+          "Consolas",
+          "Liberation Mono",
+          "monospace",
+        ],
+      },
+      fontSize: {
+        // The dense symbol vocabulary scale. Names and types are one step
+        // larger and heavier than kinds, labels and summaries.
+        "sg-name": ["0.8125rem", { lineHeight: "1.125rem", fontWeight: "600" }],
+        "sg-type": ["0.8125rem", { lineHeight: "1.125rem", fontWeight: "400" }],
+        "sg-summary": ["0.75rem", { lineHeight: "1.125rem", fontWeight: "400" }],
+        "sg-secondary": [
+          "0.6875rem",
+          { lineHeight: "1rem", fontWeight: "400", letterSpacing: "0.01em" },
+        ],
+        "sg-ui": ["0.8125rem", { lineHeight: "1.125rem", fontWeight: "500" }],
+      },
+      spacing: {
+        // One tree row and one level of hierarchy indentation.
+        "sg-row": "1.5rem",
+        "sg-indent": "0.875rem",
+        "sg-gutter": "1rem",
+      },
+      boxShadow: {
+        // A hairline, not a drop shadow: layered surfaces are separated by a
+        // border, never by a blur.
+        popover: "0 0 0 1px hsl(var(--border))",
+      },
+      keyframes: {
+        "collapsible-down": {
+          from: { height: "0" },
+          to: { height: "var(--radix-collapsible-content-height)" },
+        },
+        "collapsible-up": {
+          from: { height: "var(--radix-collapsible-content-height)" },
+          to: { height: "0" },
+        },
+      },
+      animation: {
+        "collapsible-down": "collapsible-down 120ms ease-out",
+        "collapsible-up": "collapsible-up 120ms ease-out",
+      },
+    },
+  },
+  plugins: [animate],
+} satisfies Config;

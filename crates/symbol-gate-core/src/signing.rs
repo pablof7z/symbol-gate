@@ -4,12 +4,7 @@
 //! key that a coding agent cannot invoke autonomously. Trusted public keys always
 //! come from outside candidate repository authority.
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use ssh_key::{HashAlg, PrivateKey, PublicKey, SshSig};
@@ -17,16 +12,6 @@ use ssh_key::{HashAlg, PrivateKey, PublicKey, SshSig};
 use crate::approval::SIGNATURE_NAMESPACE;
 use crate::error::{Error, ErrorCode, ErrorDetail, Result};
 use crate::store::{write_atomic, UserPaths};
-
-/// How often a running signer process is polled for completion.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
-
-/// How long the pipe readers are given to finish once the child is gone.
-///
-/// A process that inherited the pipes keeps them open after the signer exits,
-/// so waiting for end of file unconditionally would make the timeout
-/// unenforceable.
-const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 /// Seconds `ssh-keygen` may run before signing fails.
 ///
@@ -61,8 +46,13 @@ pub enum SignerConfig {
 }
 
 fn default_signer_timeout() -> u64 {
-    300
+    DEFAULT_SIGNER_TIMEOUT_SECS
 }
+
+/// Seconds an external signer may take before it is killed and signing fails.
+///
+/// Generous on purpose: a hardware-backed key may wait on a physical touch.
+pub const DEFAULT_SIGNER_TIMEOUT_SECS: u64 = 300;
 
 /// Version of the external-signer contract this build implements.
 pub const SIGNER_CONTRACT_VERSION: u32 = 1;
@@ -346,136 +336,33 @@ fn check_own_output(
 }
 
 /// Captured result of a signer process.
-struct CommandRun {
-    /// Exit code, or `None` when the process was killed by a signal or timeout.
-    status: Option<i32>,
-    /// Whether the process was killed for exceeding its timeout.
-    timed_out: bool,
-    /// Captured standard output.
-    stdout: Vec<u8>,
-    /// Captured standard error.
-    stderr: Vec<u8>,
-}
+///
+/// The same capture the extractor boundary uses: one implementation of pipe
+/// draining, deadline enforcement, and bounded capture serves both, so a fix to
+/// either cannot land in one copy and miss the other.
+type CommandRun = crate::process::CommandOutput;
 
 /// Run a command with bytes on stdin, capturing output under a timeout.
 ///
-/// Deliberately not `extractor::run_command_with_timeout`: signers are fed the
-/// statement on stdin, extractors are run with stdin closed, and the two live on
-/// opposite sides of the trust boundary.
+/// Signers are fed the statement on stdin and extractors are run with stdin
+/// closed, and the two fail with different codes; both differences are arguments
+/// to the shared runner rather than a second implementation of it.
 fn run_with_stdin(
     argv: &[String],
     stdin_bytes: &[u8],
     env: &[(String, String)],
     timeout_secs: u64,
 ) -> Result<CommandRun> {
-    let (program, args) = argv
-        .split_first()
-        .ok_or_else(|| Error::new(ErrorCode::InvalidArgument, "signer argv is empty"))?;
-
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (name, value) in env {
-        command.env(name, value);
-    }
-
-    let mut child = command.spawn().map_err(|e| {
-        Error::new(
-            ErrorCode::SignerFailed,
-            format!("cannot run signer `{program}`: {e}"),
-        )
-        .with_source(e)
-    })?;
-
-    // stdin, stdout, and stderr must all move concurrently: a signer that fills
-    // a pipe buffer blocks forever while the parent waits for it to exit.
-    let mut stdin = child.stdin.take().expect("stdin was piped");
-    let payload = stdin_bytes.to_vec();
-    let feed = std::thread::spawn(move || {
-        let _ = stdin.write_all(&payload);
-        let _ = stdin.flush();
-        drop(stdin);
-    });
-
-    let stdout = child.stdout.take().expect("stdout was piped");
-    let stderr = child.stderr.take().expect("stderr was piped");
-    let stdout_buf = Arc::new(Mutex::new(Vec::new()));
-    let stderr_buf = Arc::new(Mutex::new(Vec::new()));
-    let stdout_drain = spawn_drain(stdout, Arc::clone(&stdout_buf));
-    let stderr_drain = spawn_drain(stderr, Arc::clone(&stderr_buf));
-
-    let deadline = (timeout_secs > 0).then(|| Instant::now() + Duration::from_secs(timeout_secs));
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {}
-            Err(e) => {
-                return Err(Error::new(
-                    ErrorCode::SignerFailed,
-                    format!("cannot wait for signer `{program}`: {e}"),
-                )
-                .with_source(e))
-            }
-        }
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            let _ = child.kill();
-            let _ = child.wait();
-            timed_out = true;
-            break None;
-        }
-        std::thread::sleep(POLL_INTERVAL);
-    };
-
-    // The writer is already unblocked once the child is gone; a signer that never
-    // read its input leaves it finishing with a broken pipe.
-    let _ = feed.join();
-
-    Ok(CommandRun {
-        status: status.and_then(|s| s.code()),
-        timed_out,
-        stdout: collect(stdout_drain, &stdout_buf),
-        stderr: collect(stderr_drain, &stderr_buf),
+    crate::process::run(&crate::process::Invocation {
+        argv,
+        cwd: None,
+        env,
+        stdin: Some(stdin_bytes),
+        timeout_secs,
+        failure_code: ErrorCode::SignerFailed,
+        role: "signer",
+        spawn_hint: None,
     })
-}
-
-/// Read a child pipe into a shared buffer until end of file or a read error.
-fn spawn_drain<R: Read + Send + 'static>(
-    mut reader: R,
-    sink: Arc<Mutex<Vec<u8>>>,
-) -> JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut chunk = [0u8; 8192];
-        loop {
-            match reader.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => match sink.lock() {
-                    Ok(mut buf) => buf.extend_from_slice(&chunk[..n]),
-                    Err(_) => break,
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
-        }
-    })
-}
-
-/// Take a reader's captured bytes, waiting only up to [`DRAIN_GRACE`] for it.
-fn collect(handle: JoinHandle<()>, sink: &Mutex<Vec<u8>>) -> Vec<u8> {
-    let deadline = Instant::now() + DRAIN_GRACE;
-    while !handle.is_finished() && Instant::now() < deadline {
-        std::thread::sleep(POLL_INTERVAL);
-    }
-    if handle.is_finished() {
-        let _ = handle.join();
-    }
-    match sink.lock() {
-        Ok(buf) => buf.clone(),
-        Err(poisoned) => poisoned.into_inner().clone(),
-    }
 }
 
 /// A public key Symbol Gate will accept approvals from.
@@ -762,6 +649,10 @@ pub fn save_signer_config(user: &UserPaths, config: &SignerConfig) -> Result<()>
 
 #[cfg(test)]
 mod tests {
+    // The shared process runner replaced this module's own child-process code;
+    // these tests still drive `ssh-keygen` directly to build fixtures.
+    use std::process::Command;
+
     use super::*;
 
     const MESSAGE: &[u8] = b"{\"format_version\":1,\"repository_id\":\"sg-aaaa\"}";
@@ -801,6 +692,14 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, lines.join("\n")).unwrap();
         path
+    }
+
+    /// `signer_for` returns a trait object that cannot be unwrapped for its error.
+    fn signer_err(config: &SignerConfig) -> Error {
+        match signer_for(config) {
+            Ok(_) => panic!("expected signer_for to reject {config:?}"),
+            Err(e) => e,
+        }
     }
 
     fn ssh_signer(key_path: &Path) -> Box<dyn Signer> {
@@ -1168,9 +1067,7 @@ mod tests {
     #[test]
     fn an_empty_signer_argv_is_rejected() {
         assert_eq!(
-            signer_for(&SignerConfig::Command { argv: Vec::new(), timeout_secs: 60 })
-                .unwrap_err()
-                .code,
+            signer_err(&SignerConfig::Command { argv: Vec::new(), timeout_secs: 60 }).code,
             ErrorCode::InvalidArgument
         );
     }
@@ -1180,18 +1077,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("nope");
         assert_eq!(
-            signer_for(&SignerConfig::Ssh { key_path: missing, use_agent: false })
-                .unwrap_err()
-                .code,
+            signer_err(&SignerConfig::Ssh { key_path: missing, use_agent: false }).code,
             ErrorCode::InvalidArgument
         );
 
         let junk = dir.path().join("junk");
         std::fs::write(&junk, "not a key").unwrap();
         assert_eq!(
-            signer_for(&SignerConfig::Ssh { key_path: junk, use_agent: false })
-                .unwrap_err()
-                .code,
+            signer_err(&SignerConfig::Ssh { key_path: junk, use_agent: false }).code,
             ErrorCode::InvalidArgument
         );
     }

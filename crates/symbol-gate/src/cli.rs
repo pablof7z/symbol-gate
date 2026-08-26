@@ -1,0 +1,444 @@
+//! Command-line grammar.
+//!
+//! Parsing lives here alone so the argument surface can be tested without
+//! touching a repository.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+use symbol_gate_core::symbol::SymbolKey;
+
+/// Review and cryptographically approve a repository's declared symbol surface.
+#[derive(Debug, Parser)]
+#[command(
+    name = "symbol-gate",
+    version,
+    about = "Review and cryptographically approve a repository's declared symbol surface.",
+    disable_help_subcommand = true
+)]
+pub struct Cli {
+    /// Write exactly one JSON value on stdout and nothing else.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Run as if started from this directory.
+    #[arg(short = 'C', long = "directory", value_name = "PATH", global = true)]
+    pub directory: Option<PathBuf>,
+
+    /// The command to run.
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+impl Cli {
+    /// The name reported in the JSON envelope's `command` field.
+    pub fn command_name(&self) -> String {
+        self.command.name()
+    }
+}
+
+/// A top-level command.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Create repository identity and an extraction policy scaffold.
+    Init(InitArgs),
+
+    /// Build the current canonical surface from source.
+    Scan,
+
+    /// Report whether the current surface is approved, and what differs.
+    Status,
+
+    /// Review the difference between the signed surface and the current one.
+    ///
+    /// With no subcommand, opens the review application in a browser.
+    Review(ReviewArgs),
+
+    /// Reviewer feedback that blocks signing.
+    Feedback(FeedbackArgs),
+
+    /// Symbol-owned Markdown notes.
+    Notes(NotesArgs),
+
+    /// Check current source against signed approval evidence.
+    Verify(VerifyArgs),
+
+    /// The user-local trust store of approval keys.
+    Trust(TrustArgs),
+
+    /// The user-local signer configuration.
+    Signer(SignerArgs),
+
+    /// Serve the review application for this repository.
+    Serve(ServeArgs),
+}
+
+impl Command {
+    /// The stable command name, as it is typed.
+    pub fn name(&self) -> String {
+        match self {
+            Command::Init(_) => "init".into(),
+            Command::Scan => "scan".into(),
+            Command::Status => "status".into(),
+            Command::Review(args) => match &args.command {
+                Some(command) => format!("review {}", command.name()),
+                None => "review".into(),
+            },
+            Command::Feedback(args) => format!("feedback {}", args.command.name()),
+            Command::Notes(args) => format!("notes {}", args.command.name()),
+            Command::Verify(_) => "verify".into(),
+            Command::Trust(args) => format!("trust {}", args.command.name()),
+            Command::Signer(args) => format!("signer {}", args.command.name()),
+            Command::Serve(_) => "serve".into(),
+        }
+    }
+}
+
+/// Arguments to `symbol-gate init`.
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// Repository root to initialize; defaults to the current directory.
+    #[arg(long, value_name = "PATH")]
+    pub root: Option<PathBuf>,
+
+    /// Extractor preset to configure; repeatable. Detected when omitted.
+    #[arg(long = "preset", value_name = "ID")]
+    pub preset: Vec<String>,
+
+    /// Repository-relative source root to put in scope; repeatable. Detected when omitted.
+    #[arg(long = "source-root", value_name = "PATH")]
+    pub source_root: Vec<String>,
+
+    /// Replace an existing configuration instead of refusing.
+    #[arg(long)]
+    pub force: bool,
+}
+
+/// The `review` command group.
+#[derive(Debug, Args)]
+pub struct ReviewArgs {
+    /// The review subcommand; omitted, `review` opens the review application.
+    #[command(subcommand)]
+    pub command: Option<ReviewCommand>,
+}
+
+/// Arguments to `symbol-gate serve`.
+#[derive(Debug, Args)]
+pub struct ServeArgs {
+    /// Port to listen on; an ephemeral port is chosen when omitted.
+    #[arg(long, value_name = "PORT")]
+    pub port: Option<u16>,
+
+    /// Do not open a browser window.
+    #[arg(long = "no-open")]
+    pub no_open: bool,
+}
+
+/// A `review` subcommand.
+#[derive(Debug, Subcommand)]
+pub enum ReviewCommand {
+    /// Rescan and derive the review session from the signed and current surfaces.
+    Start,
+
+    /// List every item in the current review session.
+    List,
+
+    /// Approve exactly one review item.
+    ///
+    /// Approval binds one item digest. It is never inherited by a parent, a
+    /// child, a sibling, or a later version of the same symbol.
+    Approve {
+        /// The review item id, as reported by `review list`.
+        item_id: String,
+    },
+
+    /// Withdraw an approval, returning one item to pending.
+    ///
+    /// Never the reverse of a mistake elsewhere: this touches exactly the item
+    /// named, and the surface stays unapproved until it is decided again.
+    Unapprove {
+        /// The review item id, as reported by `review list`.
+        item_id: String,
+    },
+
+    /// Attach reviewer feedback to one item, blocking signing until it is cleared.
+    Feedback {
+        /// The review item id, as reported by `review list`.
+        item_id: String,
+        /// What needs to change. Remaining words are joined with single spaces.
+        #[arg(required = true, num_args = 1..)]
+        message: Vec<String>,
+    },
+
+    /// Withdraw feedback from one item, returning it to pending.
+    ClearFeedback {
+        /// The review item id, as reported by `review list`.
+        item_id: String,
+    },
+
+    /// Rescan, recheck readiness, and sign the exact current surface.
+    Sign(SignArgs),
+}
+
+impl ReviewCommand {
+    /// The stable subcommand name.
+    pub fn name(&self) -> &'static str {
+        match self {
+            ReviewCommand::Start => "start",
+            ReviewCommand::List => "list",
+            ReviewCommand::Approve { .. } => "approve",
+            ReviewCommand::Unapprove { .. } => "unapprove",
+            ReviewCommand::Feedback { .. } => "feedback",
+            ReviewCommand::ClearFeedback { .. } => "clear-feedback",
+            ReviewCommand::Sign(_) => "sign",
+        }
+    }
+}
+
+/// Arguments to `symbol-gate review sign`.
+#[derive(Debug, Args)]
+pub struct SignArgs {
+    /// Sign with this OpenSSH key instead of the configured signer.
+    #[arg(long = "signer-key", value_name = "PATH", conflicts_with = "signer_command")]
+    pub signer_key: Option<PathBuf>,
+
+    /// Sign by running this command; put it last, since it consumes the rest of the line.
+    #[arg(
+        long = "signer-command",
+        value_name = "ARGV",
+        num_args = 1..,
+        allow_hyphen_values = true
+    )]
+    pub signer_command: Vec<String>,
+
+    /// Adopt the current surface as this repository's first signed baseline.
+    ///
+    /// Required to sign a repository that has no approval evidence, and refused
+    /// once it has: adopting an existing surface is never implicit.
+    #[arg(long)]
+    pub baseline: bool,
+}
+
+/// The `feedback` command group.
+#[derive(Debug, Args)]
+pub struct FeedbackArgs {
+    /// The feedback subcommand.
+    #[command(subcommand)]
+    pub command: FeedbackCommand,
+}
+
+/// A `feedback` subcommand.
+#[derive(Debug, Subcommand)]
+pub enum FeedbackCommand {
+    /// List every unresolved reviewer concern in the current session.
+    List,
+
+    /// Write the collaborative feedback export into the repository.
+    ///
+    /// The export at `.symbol-gate/feedback/current.json` is a convenience for
+    /// coding agents. It is not reviewer state: editing or deleting it never
+    /// clears feedback, and never approves anything.
+    Export,
+}
+
+impl FeedbackCommand {
+    /// The stable subcommand name.
+    pub fn name(&self) -> &'static str {
+        match self {
+            FeedbackCommand::List => "list",
+            FeedbackCommand::Export => "export",
+        }
+    }
+}
+
+/// The `notes` command group.
+#[derive(Debug, Args)]
+pub struct NotesArgs {
+    /// The notes subcommand.
+    #[command(subcommand)]
+    pub command: NotesCommand,
+}
+
+/// A `notes` subcommand.
+#[derive(Debug, Subcommand)]
+pub enum NotesCommand {
+    /// Print the repository-relative path of a symbol's note.
+    Path {
+        /// Canonical symbol key, for example `rust::pkg:a/struct:B`.
+        #[arg(value_parser = parse_symbol_key)]
+        symbol_key: SymbolKey,
+    },
+
+    /// Print a symbol's note.
+    Show {
+        /// Canonical symbol key, for example `rust::pkg:a/struct:B`.
+        #[arg(value_parser = parse_symbol_key)]
+        symbol_key: SymbolKey,
+    },
+
+    /// Replace a symbol note's body with the contents of a file.
+    Edit {
+        /// Canonical symbol key, for example `rust::pkg:a/struct:B`.
+        #[arg(value_parser = parse_symbol_key)]
+        symbol_key: SymbolKey,
+        /// File whose contents become the note body; `-` reads standard input.
+        #[arg(long = "body-file", value_name = "PATH")]
+        body_file: PathBuf,
+        /// Refuse the write unless the note's current bytes hash to this digest.
+        ///
+        /// The digest is the `content_digest` reported by `notes path` and
+        /// `notes show`. Without it the write is unconditional.
+        #[arg(long = "if-unchanged", value_name = "SHA256")]
+        if_unchanged: Option<String>,
+    },
+}
+
+impl NotesCommand {
+    /// The stable subcommand name.
+    pub fn name(&self) -> &'static str {
+        match self {
+            NotesCommand::Path { .. } => "path",
+            NotesCommand::Show { .. } => "show",
+            NotesCommand::Edit { .. } => "edit",
+        }
+    }
+}
+
+/// Arguments to `symbol-gate verify`.
+#[derive(Debug, Args)]
+pub struct VerifyArgs {
+    /// Public key to accept approvals from; overrides the user-local trust store.
+    ///
+    /// Never read from repository contents: a key a repository names has no
+    /// authority over that repository.
+    #[arg(long = "trusted-key", value_name = "PATH")]
+    pub trusted_key: Option<PathBuf>,
+
+    /// Refuse an approval whose sequence is below this value.
+    #[arg(long = "min-sequence", value_name = "N")]
+    pub min_sequence: Option<u64>,
+
+    /// Require the approved surface digest to equal this exact value.
+    #[arg(long = "expect-surface", value_name = "DIGEST")]
+    pub expect_surface: Option<String>,
+}
+
+/// The `trust` command group.
+#[derive(Debug, Args)]
+pub struct TrustArgs {
+    /// The trust subcommand.
+    #[command(subcommand)]
+    pub command: TrustCommand,
+}
+
+/// A `trust` subcommand.
+#[derive(Debug, Subcommand)]
+pub enum TrustCommand {
+    /// Add a public key to the user-local trust store.
+    Add {
+        /// An OpenSSH public key file, or an `authorized_keys`-style list.
+        pubkey_path: PathBuf,
+    },
+
+    /// List the keys in the user-local trust store.
+    List,
+}
+
+impl TrustCommand {
+    /// The stable subcommand name.
+    pub fn name(&self) -> &'static str {
+        match self {
+            TrustCommand::Add { .. } => "add",
+            TrustCommand::List => "list",
+        }
+    }
+}
+
+/// The `signer` command group.
+#[derive(Debug, Args)]
+pub struct SignerArgs {
+    /// The signer subcommand.
+    #[command(subcommand)]
+    pub command: SignerCommand,
+}
+
+/// A `signer` subcommand.
+#[derive(Debug, Subcommand)]
+pub enum SignerCommand {
+    /// Record how this user signs approvals.
+    Set(SignerSetArgs),
+}
+
+impl SignerCommand {
+    /// The stable subcommand name.
+    pub fn name(&self) -> &'static str {
+        match self {
+            SignerCommand::Set(_) => "set",
+        }
+    }
+}
+
+/// Arguments to `symbol-gate signer set`.
+#[derive(Debug, Args)]
+pub struct SignerSetArgs {
+    /// Sign with `ssh-keygen -Y sign` against this key.
+    #[arg(long = "key", value_name = "PATH", conflicts_with = "command")]
+    pub key: Option<PathBuf>,
+
+    /// Sign by running this command; put it last, since it consumes the rest of the line.
+    #[arg(
+        long = "command",
+        value_name = "ARGV",
+        num_args = 1..,
+        allow_hyphen_values = true
+    )]
+    pub command: Vec<String>,
+}
+
+/// Parse a canonical symbol key given on the command line.
+///
+/// Rejects anything that is not `<language>::<path>` so a mistyped key becomes a
+/// usage error rather than a note filed under a hash of nonsense.
+pub fn parse_symbol_key(raw: &str) -> Result<SymbolKey, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("symbol key is empty".to_string());
+    }
+    let Some((language, _)) = trimmed.split_once("::") else {
+        return Err(format!(
+            "`{trimmed}` is not a canonical symbol key: expected `<language>::<segment>/...`"
+        ));
+    };
+    if language.is_empty() {
+        return Err(format!("`{trimmed}` has no language prefix before `::`"));
+    }
+    if language.contains('/') || language.contains(':') {
+        return Err(format!("`{trimmed}` has a malformed language prefix `{language}`"));
+    }
+    Ok(SymbolKey::new(trimmed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_language_root_is_a_valid_key() {
+        assert_eq!(parse_symbol_key("rust::").unwrap().as_str(), "rust::");
+    }
+
+    #[test]
+    fn keys_without_a_language_prefix_are_refused() {
+        for bad in ["", "   ", "struct:B", "::struct:B", "rust:struct:B", "a/b::c"] {
+            assert!(parse_symbol_key(bad).is_err(), "accepted `{bad}`");
+        }
+    }
+
+    #[test]
+    fn surrounding_whitespace_is_trimmed() {
+        assert_eq!(
+            parse_symbol_key("  rust::pkg:a/struct:B \n").unwrap().as_str(),
+            "rust::pkg:a/struct:B"
+        );
+    }
+}

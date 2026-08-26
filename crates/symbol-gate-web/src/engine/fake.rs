@@ -56,7 +56,7 @@ pub const FAKE_EVENT_KIND: u32 = 29999;
 ///
 /// Fixed, not a clock: two identical builder invocations must produce identical
 /// snapshots, and a real timestamp would make every fixture differ by run.
-pub const FAKE_CREATED_AT: i64 = 1_735_689_600;
+pub const FAKE_CREATED_AT: u64 = 1_735_689_600;
 
 /// The language every fixture symbol belongs to.
 const LANGUAGE: &str = "rust";

@@ -84,7 +84,9 @@ function _narrowSignResult(result: SignResult): string {
       return result.readiness.blocking_reason ?? result.message;
     case "stale":
       return result.message;
-    case "signer_failed":
+    case "signer_untrusted":
+      return result.message;
+    case "signature_invalid":
       return result.message;
     default: {
       const unreachable: never = result;
@@ -136,7 +138,7 @@ const _presenceCount: 2 = PRESENCES.length;
 const _sessionModeCount: 2 = SESSION_MODES.length;
 const _symbolSourceCount: 2 = SYMBOL_SOURCES.length;
 const _detailKindCount: 5 = DETAIL_KINDS.length;
-const _coreErrorCodeCount: 28 = CORE_ERROR_CODES.length;
+const _coreErrorCodeCount: 29 = CORE_ERROR_CODES.length;
 const _webErrorCodeCount: 7 = WEB_ERROR_CODES.length;
 
 // ---------------------------------------------------------------------------
@@ -327,7 +329,7 @@ const _signed: SignResult = {
   state: "signed",
   surface_digest: "aaa",
   sequence: 3,
-  signer_hint: null,
+  signer_pubkey: "npub1example",
   revision: 11,
 };
 
@@ -339,9 +341,14 @@ const _signBlocked: SignResult = {
 
 const _signStale: SignResult = { state: "stale", revision: 12, message: "the work changed" };
 
-const _signerFailed: SignResult = {
-  state: "signer_failed",
-  message: "the signer was cancelled",
+const _signerUntrusted: SignResult = {
+  state: "signer_untrusted",
+  message: "the signature verified under a key that is not trusted",
+};
+
+const _signatureInvalid: SignResult = {
+  state: "signature_invalid",
+  message: "the event did not verify",
 };
 
 const _presets: PresetsResponse = { presets: [{ id: "p1", text: "Name the unit." }] };
@@ -445,7 +452,8 @@ export type _TypeChecks = [
   typeof _signed,
   typeof _signBlocked,
   typeof _signStale,
-  typeof _signerFailed,
+  typeof _signerUntrusted,
+  typeof _signatureInvalid,
   typeof _presets,
   typeof _errorResponse,
   typeof _approve,

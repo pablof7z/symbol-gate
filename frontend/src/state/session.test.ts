@@ -754,7 +754,10 @@ describe("signing", () => {
   });
 
   it("sends both confirmations explicitly and defaults them to false", async () => {
-    api.sign.mockResolvedValue({ state: "signer_failed", message: "the signer declined" });
+    api.sign.mockResolvedValue({
+      state: "signature_invalid",
+      message: "the event did not verify",
+    });
 
     await store.sign();
     expect(api.sign).toHaveBeenCalledWith({
@@ -776,7 +779,7 @@ describe("signing", () => {
       state: "signed",
       surface_digest: "sha256:signed",
       sequence: 3,
-      signer_hint: "gpg:ABCD",
+      signer_pubkey: "npub1example",
       revision: 12,
     });
 
@@ -787,7 +790,7 @@ describe("signing", () => {
       kind: "signed",
       surface_digest: "sha256:signed",
       sequence: 3,
-      signer_hint: "gpg:ABCD",
+      signer_pubkey: "npub1example",
       revision: 12,
     });
     expect(api.getSession).toHaveBeenCalledTimes(2);

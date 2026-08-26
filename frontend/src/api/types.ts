@@ -162,7 +162,8 @@ export const CORE_ERROR_CODES = [
   "not_ready_to_sign",
   "item_not_found",
   "summary_missing",
-  "signer_failed",
+  "signer_untrusted",
+  "signature_invalid",
   "signature_invalid",
   "signer_untrusted",
   "trusted_key_missing",
@@ -514,9 +515,10 @@ export interface MutationResult {
 }
 
 /**
- * The outcome of `POST /sign`.
+ * The outcome of `POST /sign/complete`.
  *
- * On `signer_failed` and `stale`, every review decision survives untouched.
+ * On every state but `signed`, and when the reviewer declines the extension
+ * prompt, each review decision survives untouched and no evidence is claimed.
  */
 export type SignResult =
   | {
@@ -525,8 +527,15 @@ export type SignResult =
       surface_digest: string;
       /** The approval sequence this signature advanced to. */
       sequence: number;
-      /** Informational signer identity; `null` when the signer reported none. */
-      signer_hint: string | null;
+      /**
+       * The key that signed, as an `npub`.
+       *
+       * Public information, and the only key identity the browser handles.
+       * Never render it as an identity claim: a valid signature proves
+       * possession of a key, not that a named person reviewed anything — which
+       * an `npub` invites in a way a fingerprint did not.
+       */
+      signer_pubkey: string;
       /** The session revision after signing. */
       revision: number;
     }
@@ -545,7 +554,21 @@ export type SignResult =
       message: string;
     }
   | {
-      state: "signer_failed";
+      /**
+       * The signature verified, but its key is not trusted.
+       *
+       * Distinct from an invalid signature on purpose: the cryptography being
+       * fine while the key is wrong is a different problem for the reviewer
+       * than the cryptography being wrong, and someone who cannot tell them
+       * apart cannot tell "add this key" from "something is wrong".
+       */
+      state: "signer_untrusted";
+      /** One sanitized line naming the untrusted key. */
+      message: string;
+    }
+  | {
+      /** The event did not verify, or was not the one this session issued. */
+      state: "signature_invalid";
       /** One sanitized line. Never raw signer output and never a path. */
       message: string;
     };

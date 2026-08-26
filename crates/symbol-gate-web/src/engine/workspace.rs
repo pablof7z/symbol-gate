@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use symbol_gate_core::error::{Error, ErrorCode, ErrorDetail};
 use symbol_gate_core::store::{self, UserPaths};
 use symbol_gate_core::symbol::SymbolKey;
-use symbol_gate_core::workspace::Workspace;
+use symbol_gate_core::workspace::{SignOptions, Workspace};
 use symbol_gate_core::{notes, Result};
 
 use super::{
@@ -92,7 +92,7 @@ pub struct WorkspaceEngine {
     user: UserPaths,
     /// How to strip absolute paths out of anything leaving this module.
     redactor: Redactor,
-    /// The event most recently issued by [`Engine::prepare_sign`], if any.
+    /// The preparation most recently issued by [`Engine::prepare_sign`].
     ///
     /// The reviewer's browser is not trusted to say what it signed. Signing is
     /// two round trips with a human reading an extension prompt in between, so
@@ -100,7 +100,7 @@ pub struct WorkspaceEngine {
     /// choose the bytes being signed could approve a surface nobody reviewed.
     /// Cleared once consumed, so one issued event authorizes exactly one
     /// approval and a replayed event is refused like any other unissued one.
-    issued: Mutex<Option<UnsignedEvent>>,
+    prepared: Mutex<Option<symbol_gate_core::workspace::PreparedSignature>>,
 }
 
 impl WorkspaceEngine {
@@ -146,66 +146,18 @@ impl WorkspaceEngine {
             identity: RepositoryIdentity { id, display_name },
             user,
             redactor,
-            issued: Mutex::new(None),
+            prepared: Mutex::new(None),
         })
     }
 
-    /// Record the event `prepare_sign` is about to hand the browser.
+    /// Hold the preparation `prepare_sign` just issued.
     ///
     /// Replaces any previous one: a reviewer who starts signing, abandons the
-    /// extension prompt, and starts again has made the earlier event obsolete,
-    /// and honoring a superseded one would let the older surface be approved.
-    ///
-    /// Unused until the core exposes a Nostr signing path for `prepare_sign` to
-    /// call; kept, and tested, because it is half of the check that stops a
-    /// browser choosing its own bytes to sign.
-    #[allow(dead_code)]
-    fn remember_issued(&self, event: &UnsignedEvent) {
-        let mut issued =
-            self.issued.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        *issued = Some(event.clone());
-    }
-
-    /// Refuse a signed event this process did not ask for.
-    ///
-    /// Compares every field the signature commits to, not just `content`: the
-    /// NIP-01 event id covers `kind`, `created_at`, `tags`, and `content`
-    /// together, so checking one of them would leave the rest chosen by the
-    /// caller. `kind` and the `symbol-gate` tag are what stop a Nostr note
-    /// signed for some other purpose from verifying as an approval, and they
-    /// are only worth anything if they are the ones this process issued.
-    ///
-    /// Consumes the record on success, so one issued event authorizes exactly
-    /// one approval and a replay is refused like any other unissued event.
-    fn check_issued(&self, event: &SignedEvent) -> Result<()> {
-        let mut issued =
-            self.issued.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        let expected = issued.as_ref().ok_or_else(|| {
-            Error::new(
-                ErrorCode::SignatureInvalid,
-                "no signing request is outstanding; start signing again so the statement being \
-                 signed is one this review session produced",
-            )
-        })?;
-
-        let matches = expected.kind == event.kind
-            && expected.created_at == event.created_at
-            && expected.tags == event.tags
-            && expected.content == event.content;
-
-        if !matches {
-            // Deliberately not reporting which field differed: the caller
-            // supplied the mismatching value and telling it exactly which check
-            // it failed is a free oracle for shaping the next attempt.
-            return Err(Error::new(
-                ErrorCode::SignatureInvalid,
-                "the signed event is not the one this review session issued; nothing was stored",
-            ));
-        }
-
-        *issued = None;
-        Ok(())
+    /// extension prompt, and starts again has made the earlier preparation
+    /// obsolete, and honoring a superseded one would sign the older surface.
+    fn remember_prepared(&self, prepared: symbol_gate_core::workspace::PreparedSignature) {
+        let mut held = self.prepared.lock().unwrap_or_else(|e| e.into_inner());
+        *held = Some(prepared);
     }
 
     /// Take the workspace lock, recovering from a panicked holder.
@@ -455,98 +407,80 @@ impl Engine for WorkspaceEngine {
     ) -> Result<UnsignedEvent> {
         let workspace = self.lock();
 
-        // Rescan and re-derive first. Never state what is to be signed from what
-        // was last persisted: between the last decision and now, the source may
-        // have moved under the reviewer.
-        let snapshot = self.sanitize(capture(&workspace, true))?;
+        // Every check signing requires happens inside the core: a pre-scan
+        // session read, a fresh rescan, the reviewed-item-set staleness gate,
+        // readiness, baseline exclusivity, and the policy-change gate. Nothing
+        // reaches `complete_sign` without having passed them, because a
+        // `PreparedSignature` is the only thing that produces one.
+        let prepared = self.sanitize(workspace.prepare_sign(&SignOptions {
+            allow_baseline,
+            allow_policy_change,
+            // Which client asked, not who signed: the signing key identifies
+            // itself in the event, and this process never learns it beforehand.
+            signer_hint: Some(format!("symbol-gate-web {}", symbol_gate_core::VERSION)),
+        }))?;
 
-        // Every current item decided, with nothing outstanding.
-        let readiness = snapshot.session.readiness();
-        if !readiness.ready {
-            return Err(Error::new(
-                ErrorCode::NotReadyToSign,
-                format!(
-                    "{} item(s) pending, {} awaiting changes, {} incomplete",
-                    readiness.pending.len(),
-                    readiness.feedback_requested.len(),
-                    readiness.incomplete.len()
-                ),
-            ));
-        }
+        let event = UnsignedEvent {
+            kind: prepared.event.kind,
+            created_at: prepared.event.created_at,
+            tags: prepared.event.tags.clone(),
+            content: prepared.event.content.clone(),
+        };
 
-        // Adopting a repository is never implicit, and it can happen only once.
-        match (snapshot.approved.is_some(), allow_baseline) {
-            (false, false) => {
-                return Err(Error::new(
-                    ErrorCode::NoBaseline,
-                    "this repository has no signed surface yet; adopting an existing repository \
-                     is never implicit, so the first approval requires an explicit baseline",
-                ))
-            }
-            (true, true) => {
-                return Err(Error::new(
-                    ErrorCode::InvalidArgument,
-                    "this repository already has a signed surface, so this cannot be a baseline",
-                ))
-            }
-            _ => {}
-        }
-
-        // A policy edit that leaves the surface alone produces zero review
-        // items, so `readiness` above was vacuously ready and the reviewer was
-        // shown an empty diff. Binding the moved policy digest has to be its own
-        // explicit act.
-        if snapshot.policy.changed_since_signed && !allow_policy_change {
-            return Err(Error::new(
-                ErrorCode::NotReadyToSign,
-                "the extraction policy changed since the last approval and no review item covers \
-                 it: review compares surfaces, and a policy edit that leaves the surface unchanged \
-                 is shown to nobody. Read the policy diff, then sign again acknowledging it.",
-            ));
-        }
-
-        // Everything above is decidable from the snapshot. What is left is not:
-        // the event's `content` must be the canonical approval statement bytes
-        // built from *this* scan, and `complete_sign` must later store those
-        // exact bytes. `Workspace::refresh` — the only call that returns a scan
-        // and its session together — is private, so reproducing this here would
-        // mean scanning a second time and reopening the window where the
-        // signature covers a surface nobody looked at.
-        //
-        // NEEDED FROM CORE, and nothing else in this method is blocked:
-        //   Workspace::prepare_sign(&self, &SignOptions) -> Result<UnsignedApproval>
-        //     where UnsignedApproval yields the Nostr kind, tags, and the
-        //     canonical statement bytes, and pins the scan they came from.
-        let _ = &workspace;
-        todo!(
-            "W-ENGINE: needs Workspace::prepare_sign; core has no Nostr module yet \
-             (allow_baseline={allow_baseline}, allow_policy_change={allow_policy_change})"
-        )
+        // Held whole, not just the event: it carries the statement and surface
+        // bytes that were checked, so completion stores what was reviewed
+        // rather than whatever the source says at that later moment. Replaces
+        // any previous one — a reviewer who abandons an extension prompt and
+        // starts again has made the earlier preparation obsolete, and honoring
+        // a superseded one would sign the older surface.
+        self.remember_prepared(prepared);
+        Ok(event)
     }
 
     fn complete_sign(&self, event: &SignedEvent) -> Result<EngineSignOutcome> {
-        // The content check runs before anything else and does not depend on the
-        // core: a browser that can choose the bytes being signed can approve a
-        // surface nobody reviewed, so this refuses an event this process did not
-        // issue rather than handing it to a verifier that would happily confirm
-        // a valid signature over the wrong statement.
-        self.check_issued(event)?;
+        // Taken before anything else: the browser is not trusted to say what it
+        // signed, so an event no preparation is outstanding for is refused
+        // without consulting a verifier at all. Taking it also consumes it, so
+        // one preparation authorizes exactly one approval and a replay is
+        // refused like any other unprepared event.
+        let prepared = {
+            let mut held = self.prepared.lock().unwrap_or_else(|e| e.into_inner());
+            held.take().ok_or_else(|| {
+                Error::new(
+                    ErrorCode::SignatureInvalid,
+                    "no signing request is outstanding; start signing again so the statement \
+                     being signed is one this review session produced",
+                )
+            })?
+        };
+
+        let signed = symbol_gate_core::nostr::Event {
+            id: event.id.clone(),
+            pubkey: event.pubkey.clone(),
+            created_at: event.created_at,
+            kind: event.kind,
+            tags: event.tags.clone(),
+            content: event.content.clone(),
+            sig: event.sig.clone(),
+        };
 
         let workspace = self.lock();
-        let _ = &workspace;
+        // The core refuses any event whose content, tags, kind, or created_at
+        // differ from the one prepared, then recomputes the id and checks the
+        // signature before writing anything.
+        let outcome = self.sanitize(workspace.complete_sign(&prepared, &signed))?;
 
-        // NEEDED FROM CORE:
-        //   symbol_gate_core::nostr (or signing): BIP-340 Schnorr verification,
-        //     NIP-01 event id recomputation, and a Nostr trusted-key store
-        //     reading user-local configuration or an explicit path.
-        //   Workspace::complete_sign(&self, &SignedApproval) -> Result<SignOutcome>
-        //     verifying the signature, recomputing the id, checking the pubkey
-        //     against the trusted set, and storing the approval evidence.
-        //
-        // Deliberately not reimplemented here: verification is core's, and a
-        // second implementation of it in the web layer is exactly the kind of
-        // divergence that turns into an authorization bug.
-        todo!("W-ENGINE: needs Workspace::complete_sign; core has no Nostr module yet")
+        Ok(EngineSignOutcome {
+            surface_digest: outcome.surface_digest,
+            sequence: outcome.sequence,
+            // The key that signed, as it identifies itself. Storing is not
+            // approving: the core deliberately does not check this against a
+            // trusted key, because `verify` decides authorization against a key
+            // named from outside the repository.
+            signer_pubkey: outcome
+                .signer_fingerprint
+                .unwrap_or_else(|| signed.pubkey.clone()),
+        })
     }
 }
 
@@ -846,9 +780,15 @@ claims = ["**/*.rs"]
     ///
     /// `with_user` rather than `SYMBOL_GATE_HOME`: the env var is process-wide,
     /// and these tests run in parallel with every other test in the crate.
-    /// An unsigned event shaped like the one `prepare_sign` will issue.
-    fn unsigned_event(content: &str) -> UnsignedEvent {
-        UnsignedEvent {
+    /// An event shaped as a NIP-07 extension would return it.
+    ///
+    /// `id`, `pubkey`, and `sig` are placeholders. The custody check runs before
+    /// any signature is verified, precisely so an event this process never
+    /// prepared is refused without a verifier being consulted at all.
+    fn signed_event(content: &str) -> SignedEvent {
+        SignedEvent {
+            id: "0".repeat(64),
+            pubkey: "1".repeat(64),
             kind: 29999,
             created_at: 1_735_689_600,
             tags: vec![
@@ -856,23 +796,6 @@ claims = ["**/*.rs"]
                 vec!["symbol-gate".into(), "v1".into()],
             ],
             content: content.to_string(),
-        }
-    }
-
-    /// The same event as a NIP-07 extension would return it.
-    ///
-    /// `id`, `pubkey`, and `sig` are placeholders: `check_issued` runs before
-    /// any signature is verified, precisely so an event this process never
-    /// issued is refused without consulting a verifier at all.
-    fn signed_event(content: &str) -> SignedEvent {
-        let unsigned = unsigned_event(content);
-        SignedEvent {
-            id: "0".repeat(64),
-            pubkey: "1".repeat(64),
-            kind: unsigned.kind,
-            created_at: unsigned.created_at,
-            tags: unsigned.tags,
-            content: unsigned.content,
             sig: "2".repeat(128),
         }
     }
@@ -933,57 +856,20 @@ claims = ["**/*.rs"]
     }
 
     #[test]
-    fn an_unissued_event_is_refused_before_anything_is_verified() {
+    fn completing_without_an_outstanding_preparation_is_refused() {
         let (_repo, _home, engine) = engine();
 
-        // Nothing outstanding: the browser is not trusted to say what it signed,
-        // so an event arriving with no matching request is refused outright.
-        let event = signed_event("issued content");
-        let err = engine.check_issued(&event).unwrap_err();
-        assert_eq!(err.code, ErrorCode::SignatureInvalid);
-
-        // Issued, but the caller altered the statement it signed.
-        engine.remember_issued(&unsigned_event("issued content"));
-        let tampered = signed_event("some other content");
-        let err = engine.check_issued(&tampered).unwrap_err();
+        // The browser is not trusted to say what it signed. With no preparation
+        // outstanding there is nothing to compare against, so the event is
+        // refused without a verifier being consulted at all — which is also why
+        // this test needs no valid signature to be meaningful.
+        let err = engine.complete_sign(&signed_event("anything at all")).unwrap_err();
         assert_eq!(err.code, ErrorCode::SignatureInvalid);
         assert!(
-            !err.message.contains("content"),
-            "the refusal named the field that differed: {}",
+            !err.message.contains("anything at all"),
+            "the refusal echoed caller-supplied content: {}",
             err.message
         );
-
-        // The matching event is accepted exactly once; a replay is not.
-        engine.check_issued(&event).unwrap();
-        assert_eq!(
-            engine.check_issued(&event).unwrap_err().code,
-            ErrorCode::SignatureInvalid,
-            "a replayed event was accepted a second time"
-        );
-    }
-
-    #[test]
-    fn every_signed_field_is_checked_not_only_the_content() {
-        let (_repo, _home, engine) = engine();
-        let issued = unsigned_event("statement");
-
-        // The event id commits to kind, created_at, tags, and content together,
-        // so a check that looked only at content would leave the rest chosen by
-        // the caller — and `kind` plus the `symbol-gate` tag are what stop a
-        // note signed for another purpose from verifying as an approval.
-        for mutate in [
-            (|e: &mut SignedEvent| e.kind = 1) as fn(&mut SignedEvent),
-            |e: &mut SignedEvent| e.created_at += 1,
-            |e: &mut SignedEvent| e.tags = vec![vec!["d".into(), "other".into()]],
-        ] {
-            engine.remember_issued(&issued);
-            let mut event = signed_event("statement");
-            mutate(&mut event);
-            assert_eq!(
-                engine.check_issued(&event).unwrap_err().code,
-                ErrorCode::SignatureInvalid
-            );
-        }
     }
 
     #[test]

@@ -71,6 +71,26 @@ pub struct PolicyChange {
     pub approved_sequence: u64,
 }
 
+/// Everything a signature needs, checked and ready for a signer.
+///
+/// Held by the caller between issuing the event and receiving it back. It
+/// carries the bytes that were checked so completion cannot store a different
+/// surface than the one that was reviewed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreparedSignature {
+    /// The unsigned event to hand to the signer, verbatim.
+    ///
+    /// Nothing about it may be reshaped: the signature covers the event id,
+    /// which is computed from every field, so one re-serialization voids it.
+    pub event: crate::nostr::UnsignedEvent,
+    /// The statement the event carries.
+    pub statement: ApprovalStatement,
+    /// Canonical statement bytes, stored on completion.
+    pub statement_bytes: Vec<u8>,
+    /// Canonical surface bytes that were reviewed, stored on completion.
+    pub surface_bytes: Vec<u8>,
+}
+
 /// The result of a successful signature.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignOutcome {
@@ -611,6 +631,22 @@ impl Workspace {
     /// and compares are one and the same — a signature can never come to cover
     /// something other than what was displayed.
     pub fn sign(&self, signer: &dyn Signer, options: &SignOptions) -> Result<SignOutcome> {
+        let prepared = self.prepare_sign(options)?;
+        let event = signer.sign(&prepared.event)?;
+        self.complete_sign(&prepared, &event)
+    }
+
+    /// Run every check signing requires and return the event to be signed.
+    ///
+    /// Split from [`Workspace::sign`] for a signer that cannot be called
+    /// synchronously — a NIP-07 browser extension is a round trip through a
+    /// person, not a function call. The checks are identical and happen here, so
+    /// no client can reach [`Workspace::complete_sign`] without passing them.
+    ///
+    /// The returned value is the only thing that may be handed back. It carries
+    /// the surface and statement bytes that were checked, so completion stores
+    /// what was reviewed rather than whatever source says at that later moment.
+    pub fn prepare_sign(&self, options: &SignOptions) -> Result<PreparedSignature> {
         // 1. What was reviewed, captured before the refresh overwrites it — and,
         //    just as importantly, before any extractor runs and could rewrite
         //    it. This one pre-scan read serves both the staleness gate below and
@@ -700,7 +736,7 @@ impl Workspace {
         }
 
         // 7. The statement binds this exact policy and this exact surface.
-        let hint = options.signer_hint.clone().or_else(|| signer.hint());
+        let hint = options.signer_hint.clone();
         let statement = crate::approval::build_statement(
             &self.policy.repository_id,
             &scan.policy_digest,
@@ -722,15 +758,61 @@ impl Workspace {
             &statement_json,
             created_at_now(),
         );
-        let event = signer.sign(&unsigned)?;
-        let event_bytes = event.to_json()?;
-        ApprovedState::store(&self.paths, &scan.surface_bytes, &statement_bytes, &event_bytes)?;
+        Ok(PreparedSignature {
+            event: unsigned,
+            statement,
+            statement_bytes,
+            surface_bytes: scan.surface_bytes,
+        })
+    }
+
+    /// Store approval evidence for an event signed elsewhere.
+    ///
+    /// Accepts only a signature over the exact event `prepare_sign` issued: the
+    /// content, tags, kind, and timestamp must all match, so a signer cannot
+    /// have been shown one statement and have signed another. The event's own
+    /// id is recomputed and its signature checked before anything is written,
+    /// which means stored evidence that later fails verification is always a
+    /// tampering finding rather than a signing accident.
+    ///
+    /// This does not check the signer against a trusted key. Storing is not
+    /// approving: `verify` decides whether the key that signed is authorized,
+    /// against a key named from outside the repository.
+    pub fn complete_sign(
+        &self,
+        prepared: &PreparedSignature,
+        event: &crate::nostr::Event,
+    ) -> Result<SignOutcome> {
+        if event.content != prepared.event.content
+            || event.kind != prepared.event.kind
+            || event.tags != prepared.event.tags
+            || event.created_at != prepared.event.created_at
+        {
+            return Err(Error::new(
+                ErrorCode::SignerFailed,
+                "the signed event differs from the one that was prepared, so its signature does \
+                 not cover the approval that was reviewed",
+            ));
+        }
+        let signer = event.check_self_consistent().map_err(|err| {
+            Error::new(
+                ErrorCode::SignerFailed,
+                format!("the returned event does not verify: {}", err.message),
+            )
+        })?;
+
+        ApprovedState::store(
+            &self.paths,
+            &prepared.surface_bytes,
+            &prepared.statement_bytes,
+            &event.to_json()?,
+        )?;
 
         Ok(SignOutcome {
-            surface_digest: statement.surface_sha256.clone(),
-            sequence: statement.sequence,
-            signer_fingerprint: Some(event.public_key()?.to_npub()),
-            statement,
+            surface_digest: prepared.statement.surface_sha256.clone(),
+            sequence: prepared.statement.sequence,
+            signer_fingerprint: Some(signer.to_npub()),
+            statement: prepared.statement.clone(),
         })
     }
 
@@ -1325,6 +1407,73 @@ mod tests {
         // Clearing it returns the item to pending, never to approved.
         let cleared = workspace.clear_feedback(&flagged, None).expect("clears");
         assert_eq!(cleared.item(&flagged).expect("item").decision, Decision::Pending);
+    }
+
+    #[test]
+    fn completing_with_a_different_statement_is_refused() {
+        // The attack the two-phase split exists to prevent: a signer is shown
+        // one statement and returns a signature over another.
+        let fixture = Fixture::new();
+        let (signer, _) = signer_or_skip!(fixture);
+        let workspace = fixture.workspace();
+        workspace.refresh_session().expect("session derives");
+        approve_all(&workspace);
+
+        let prepared = workspace
+            .prepare_sign(&SignOptions { allow_baseline: true, ..SignOptions::default() })
+            .expect("prepares");
+
+        let mut forged = prepared.event.clone();
+        forged.content = forged.content.replace("baseline", "change");
+        let event = signer.as_ref().sign(&forged).expect("signs the forged event");
+
+        let err = workspace.complete_sign(&prepared, &event).unwrap_err();
+        assert_eq!(err.code, ErrorCode::SignerFailed);
+        assert!(err.message.contains("differs from the one that was prepared"), "{}", err.message);
+        // Nothing was written: a refused completion leaves no evidence behind.
+        assert!(workspace.approved().unwrap().is_none());
+    }
+
+    #[test]
+    fn completing_with_an_unverifiable_event_is_refused() {
+        let fixture = Fixture::new();
+        let (signer, _) = signer_or_skip!(fixture);
+        let workspace = fixture.workspace();
+        workspace.refresh_session().expect("session derives");
+        approve_all(&workspace);
+
+        let prepared = workspace
+            .prepare_sign(&SignOptions { allow_baseline: true, ..SignOptions::default() })
+            .expect("prepares");
+        let mut event = signer.as_ref().sign(&prepared.event).expect("signs");
+        let mut sig = event.sig.clone().into_bytes();
+        sig[0] = if sig[0] == b'a' { b'b' } else { b'a' };
+        event.sig = String::from_utf8(sig).unwrap();
+
+        let err = workspace.complete_sign(&prepared, &event).unwrap_err();
+        assert_eq!(err.code, ErrorCode::SignerFailed);
+        assert!(workspace.approved().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_prepared_signature_completes_and_verifies() {
+        let fixture = Fixture::new();
+        let (signer, trusted) = signer_or_skip!(fixture);
+        let workspace = fixture.workspace();
+        workspace.refresh_session().expect("session derives");
+        approve_all(&workspace);
+
+        let prepared = workspace
+            .prepare_sign(&SignOptions { allow_baseline: true, ..SignOptions::default() })
+            .expect("prepares");
+        let event = signer.as_ref().sign(&prepared.event).expect("signs");
+        let outcome = workspace.complete_sign(&prepared, &event).expect("completes");
+
+        assert_eq!(outcome.sequence, 1);
+        let verified = workspace
+            .verify(&trusted, &VerifyOptions::default())
+            .expect("verifies against the trusted key");
+        assert_eq!(verified.surface_digest, outcome.surface_digest);
     }
 
     #[test]

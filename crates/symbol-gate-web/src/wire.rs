@@ -741,7 +741,7 @@ pub struct UnsignedEventView {
     /// an approval.
     pub kind: u32,
     /// Seconds since the Unix epoch, chosen by this process.
-    pub created_at: i64,
+    pub created_at: u64,
     /// Indexable tags: `[["d", <repository_id>], ["symbol-gate", "v1"]]`.
     pub tags: Vec<Vec<String>>,
     /// The canonical approval statement, verbatim.
@@ -777,7 +777,7 @@ pub struct SignedEventView {
     /// The Nostr event kind.
     pub kind: u32,
     /// Seconds since the Unix epoch.
-    pub created_at: i64,
+    pub created_at: u64,
     /// Indexable tags.
     pub tags: Vec<Vec<String>>,
     /// The canonical approval statement.

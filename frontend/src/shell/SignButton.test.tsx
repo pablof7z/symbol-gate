@@ -53,7 +53,7 @@ const BLOCKED = blockedExtraction as SessionResponse;
  * does not additionally log or expose the raw result.
  */
 const SIGNER_FAILURE: SignResult = {
-  state: "signer_failed",
+  state: "signature_invalid",
   message: "The signer reported: operation cancelled by the user.",
 };
 
@@ -220,7 +220,7 @@ describe("SignButton", () => {
       state: "signed",
       surface_digest: sessionOf(store).surface_digest,
       sequence: 4,
-      signer_hint: "ssh-ed25519 review key",
+      signer_pubkey: "npub1example",
       revision: sessionOf(store).revision + 1,
     });
 
@@ -270,7 +270,7 @@ describe("SignButton", () => {
       state: "signed",
       surface_digest: sessionOf(store).surface_digest,
       sequence: 1,
-      signer_hint: null,
+      signer_pubkey: "npub1example",
       revision: sessionOf(store).revision + 1,
     });
 
@@ -308,7 +308,7 @@ describe("SignButton", () => {
       state: "signed",
       surface_digest: session.surface_digest,
       sequence: 9,
-      signer_hint: null,
+      signer_pubkey: "npub1example",
       revision: session.revision + 1,
     });
 
@@ -339,7 +339,7 @@ describe("SignButton", () => {
       state: "signed",
       surface_digest: "b".repeat(64),
       sequence: 12,
-      signer_hint: null,
+      signer_pubkey: "npub1example",
       revision: before + 1,
     });
 
@@ -352,7 +352,10 @@ describe("SignButton", () => {
     await user.click(signButton());
 
     expect(await screen.findByText("Signed")).toBeInTheDocument();
-    expect(screen.getByText(/Approval sequence 12\./)).toBeInTheDocument();
+    // "stored", not "verified": completing a signature writes evidence and
+    // does not check the key against a trusted one. Authorization is `verify`'s,
+    // against a key named from outside the repository.
+    expect(screen.getByText(/Evidence stored at approval sequence 12\./)).toBeInTheDocument();
     // The store refetched the complete session after signing.
     expect(api.calls.getSession).toBeGreaterThan(1);
   });

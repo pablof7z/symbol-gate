@@ -207,7 +207,8 @@ export function SignButton({ store = sessionStore, onOutcome }: SignButtonProps)
           duration: TOAST_DURATION_MS,
         });
         return;
-      case "signer_failed":
+      case "signer_untrusted":
+      case "signature_invalid":
         // Failure, unavailability, or the reviewer cancelling at the signer.
         // Every decision is intact and no approval evidence exists.
         toast({
@@ -329,11 +330,16 @@ function withReason(trigger: ReactElement, reason: string | null, inert: boolean
 /**
  * The success line.
  *
- * `signer_hint` is the wire contract's informational signer identity; it is
- * sanitized server-side and is never a credential. Nothing else from the result
- * is rendered.
+ * Says **stored**, not verified, and the distinction is the whole trust model.
+ * Completing a signature writes approval evidence; it does not check the
+ * signing key against a trusted one. Authorization is decided by `verify`,
+ * against a key named from outside the repository — a key the repository names
+ * for itself has none.
+ *
+ * `signer_pubkey` is public information and the only key identity the browser
+ * ever handles. It is never rendered as an identity claim: a valid signature
+ * proves possession of a key, not that a named person reviewed anything.
  */
-function describeSigned(result: { sequence: number; signer_hint: string | null }): string {
-  const sequence = `Approval sequence ${String(result.sequence)}.`;
-  return result.signer_hint === null ? sequence : `${sequence} Signer: ${result.signer_hint}.`;
+function describeSigned(result: { sequence: number; signer_pubkey: string }): string {
+  return `Evidence stored at approval sequence ${String(result.sequence)}. Verify it against a trusted key.`;
 }

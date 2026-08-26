@@ -120,7 +120,7 @@ export type SigningStatus =
       kind: "signed";
       surface_digest: string;
       sequence: number;
-      signer_hint: string | null;
+      signer_pubkey: string | null;
       revision: number;
     }
   | { kind: "blocked"; readiness: Readiness; message: string }
@@ -916,7 +916,7 @@ export function createSessionStore(options: SessionStoreOptions = {}): SessionSt
               kind: "signed",
               surface_digest: result.surface_digest,
               sequence: result.sequence,
-              signer_hint: result.signer_hint,
+              signer_pubkey: result.signer_pubkey,
               revision: result.revision,
             },
           });
@@ -931,7 +931,10 @@ export function createSessionStore(options: SessionStoreOptions = {}): SessionSt
             signing: { kind: "stale", revision: result.revision, message: result.message },
           });
           break;
-        case "signer_failed":
+        // An untrusted key and an invalid signature are both failures to
+        // store evidence, and both leave every decision intact.
+        case "signer_untrusted":
+        case "signature_invalid":
           setState({ signing: { kind: "failed", message: result.message } });
           break;
       }

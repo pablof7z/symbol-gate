@@ -59,7 +59,7 @@ export function createFakeReviewApi(session: SessionResponse): FakeReviewApi {
   const calls: RecordedCalls = { getSession: 0, sign: [], approve: [], other: [] };
   let current = session;
   let signResult: SignResult | Promise<SignResult> = {
-    state: "signer_failed",
+    state: "signature_invalid",
     message: "No signing result was scripted for this test.",
   };
 

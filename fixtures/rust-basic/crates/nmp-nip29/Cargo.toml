@@ -1,0 +1,8 @@
+[package]
+name = "nmp-nip29"
+description = "Relay addressing and NIP-29 group vocabulary shared across the fixture workspace."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

@@ -1,0 +1,393 @@
+//! The signed extraction policy: what is in scope, who extracts it, and how it
+//! is normalized.
+//!
+//! The policy is authored as TOML at `.symbol-gate/policy.toml` and hashed in a
+//! separate canonical JSON projection, so TOML formatting never changes the
+//! signed digest.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::canonical::{digest_of, NORMALIZATION_VERSION};
+use crate::error::{Error, ErrorCode, Result};
+use crate::symbol::{SymbolKey, SymbolKind};
+
+/// Format version of the policy document.
+pub const POLICY_FORMAT_VERSION: u32 = 1;
+
+/// How the policy treats repository-owned generated declarations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GeneratedCodePolicy {
+    /// Generated declarations are not reviewable.
+    #[default]
+    Exclude,
+    /// Generated declarations are reviewable when the extractor reports them.
+    Include,
+    /// Generated declarations are reviewable and the extractor must report them.
+    ///
+    /// An extractor that cannot report generated origin fails with
+    /// [`ErrorCode::CoverageUnsupported`] rather than claiming completeness.
+    Require,
+}
+
+/// How the policy treats an in-scope file its extractor never reported indexing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UnindexedFilePolicy {
+    /// Fail closed: a claimed file that the indexer never reported is a coverage failure.
+    #[default]
+    Fail,
+    /// Accept claimed files the indexer omitted, provided they declare no symbols.
+    ///
+    /// Chosen only when an indexer is known to omit symbol-free documents.
+    AllowUnreported,
+}
+
+/// How an extractor delivers its results to Symbol Gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtractorProtocol {
+    /// The command writes a SCIP protobuf index.
+    #[default]
+    Scip,
+    /// The command writes a Symbol Gate candidate document on stdout.
+    Native,
+}
+
+/// One configured language extractor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractorConfig {
+    /// Stable identifier, unique within the policy.
+    pub id: String,
+    /// Language identifier this extractor produces symbols for.
+    pub language: String,
+    /// First-party preset this configuration was derived from, when any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    /// Delivery protocol.
+    #[serde(default)]
+    pub protocol: ExtractorProtocol,
+    /// Argv of the indexing command, run with the repository root as its working directory.
+    pub command: Vec<String>,
+    /// Argv of a command whose stdout identifies the pinned executable version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub version_command: Vec<String>,
+    /// The exact executable identity this policy was approved against.
+    ///
+    /// A version drift is a policy change and requires reapproval.
+    pub pinned_version: String,
+    /// Repository-relative path the command writes its index to, for `scip` protocol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+    /// Globs, relative to the repository root, of the source files this extractor claims.
+    pub claims: Vec<String>,
+    /// Seconds before the extractor process is killed and scanning fails closed.
+    #[serde(default = "default_timeout_secs")]
+    pub timeout_secs: u64,
+    /// Treatment of claimed files the indexer never reported.
+    #[serde(default)]
+    pub unindexed_files: UnindexedFilePolicy,
+    /// Environment variables set for the extractor process, sorted by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(String, String)>,
+}
+
+fn default_timeout_secs() -> u64 {
+    900
+}
+
+/// One signed label attached to an exact canonical symbol key.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct LabelBinding {
+    /// The exact symbol the labels attach to.
+    pub symbol_key: SymbolKey,
+    /// Sorted, deduplicated label values.
+    pub values: Vec<String>,
+}
+
+/// Which declaration classes are reviewable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolKindPolicy {
+    /// Reviewable kinds, sorted by wire name.
+    pub included: Vec<SymbolKind>,
+}
+
+impl Default for SymbolKindPolicy {
+    fn default() -> Self {
+        let mut included: Vec<SymbolKind> = SymbolKind::all()
+            .iter()
+            .copied()
+            .filter(|k| !matches!(k, SymbolKind::Local | SymbolKind::Other))
+            .collect();
+        included.sort_by_key(|k| k.wire_name());
+        Self { included }
+    }
+}
+
+impl SymbolKindPolicy {
+    /// Whether a kind is reviewable under this policy.
+    pub fn includes(&self, kind: SymbolKind) -> bool {
+        self.included.contains(&kind)
+    }
+}
+
+/// The complete signed extraction policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Policy {
+    /// Policy document format version.
+    #[serde(default = "default_format_version")]
+    pub format_version: u32,
+    /// Stable repository identity, created once at `init` and never derived from a path.
+    pub repository_id: String,
+    /// Normalization contract version the surface is built under.
+    #[serde(default = "default_normalization_version")]
+    pub normalization_version: u32,
+    /// Repository-relative source roots, sorted.
+    pub roots: Vec<String>,
+    /// Globs excluded from scope entirely, sorted.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    /// Globs identifying which files under a root count as source, sorted.
+    ///
+    /// A file matching a source glob but claimed by no extractor is a coverage
+    /// failure; a file matching none is not source and is ignored.
+    #[serde(default = "default_source_globs")]
+    pub source_globs: Vec<String>,
+    /// Configured extractors, sorted by id.
+    pub extractors: Vec<ExtractorConfig>,
+    /// Reviewable declaration classes.
+    #[serde(default)]
+    pub symbol_kinds: SymbolKindPolicy,
+    /// Treatment of repository-owned generated declarations.
+    #[serde(default)]
+    pub generated_code: GeneratedCodePolicy,
+    /// Signed labels, sorted by symbol key.
+    #[serde(default)]
+    pub labels: Vec<LabelBinding>,
+}
+
+fn default_format_version() -> u32 {
+    POLICY_FORMAT_VERSION
+}
+
+fn default_normalization_version() -> u32 {
+    NORMALIZATION_VERSION
+}
+
+/// Default source-file globs.
+///
+/// Broad on purpose: a language with no configured extractor must surface as an
+/// uncovered-file failure, not vanish from scope.
+pub fn default_source_globs() -> Vec<String> {
+    [
+        "**/*.c", "**/*.cc", "**/*.cpp", "**/*.cs", "**/*.go", "**/*.h", "**/*.hpp",
+        "**/*.java", "**/*.js", "**/*.jsx", "**/*.kt", "**/*.mjs", "**/*.php", "**/*.py",
+        "**/*.rb", "**/*.rs", "**/*.scala", "**/*.swift", "**/*.ts", "**/*.tsx",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+/// Default exclusion globs for build output and vendored dependencies.
+pub fn default_exclude_globs() -> Vec<String> {
+    [
+        "**/.git/**",
+        "**/.symbol-gate/**",
+        "**/dist/**",
+        "**/node_modules/**",
+        "**/target/**",
+        "**/vendor/**",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+impl Policy {
+    /// Read and validate a policy from a TOML file.
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
+        let policy: Policy = toml::from_str(&text).map_err(|e| {
+            Error::new(ErrorCode::PolicyInvalid, format!("{}: {e}", path.display()))
+        })?;
+        policy.validate()?;
+        Ok(policy.normalized())
+    }
+
+    /// Write this policy as TOML, creating parent directories as needed.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let text = toml::to_string_pretty(&self.clone().normalized()).map_err(|e| {
+            Error::new(ErrorCode::PolicyInvalid, format!("cannot serialize policy: {e}"))
+        })?;
+        crate::store::write_atomic(path, text.as_bytes())
+    }
+
+    /// Sort every multi-valued field into canonical order.
+    pub fn normalized(mut self) -> Self {
+        self.roots.sort();
+        self.roots.dedup();
+        self.exclude.sort();
+        self.exclude.dedup();
+        self.source_globs.sort();
+        self.source_globs.dedup();
+        self.extractors.sort_by(|a, b| a.id.cmp(&b.id));
+        for extractor in &mut self.extractors {
+            extractor.claims.sort();
+            extractor.claims.dedup();
+            extractor.env.sort();
+        }
+        self.symbol_kinds.included.sort_by_key(|k| k.wire_name());
+        self.symbol_kinds.included.dedup();
+        self.labels.sort();
+        for label in &mut self.labels {
+            label.values.sort();
+            label.values.dedup();
+        }
+        self.labels.dedup_by(|a, b| a.symbol_key == b.symbol_key);
+        self
+    }
+
+    /// Reject structurally invalid policies before they reach extraction.
+    pub fn validate(&self) -> Result<()> {
+        if self.format_version != POLICY_FORMAT_VERSION {
+            return Err(Error::new(
+                ErrorCode::PolicyInvalid,
+                format!(
+                    "unsupported policy format_version {} (expected {POLICY_FORMAT_VERSION})",
+                    self.format_version
+                ),
+            ));
+        }
+        if self.normalization_version != NORMALIZATION_VERSION {
+            return Err(Error::new(
+                ErrorCode::PolicyInvalid,
+                format!(
+                    "policy normalization_version {} is not supported by this build ({NORMALIZATION_VERSION})",
+                    self.normalization_version
+                ),
+            ));
+        }
+        if self.repository_id.trim().is_empty() {
+            return Err(Error::new(ErrorCode::PolicyInvalid, "repository_id is empty"));
+        }
+        if self.roots.is_empty() {
+            return Err(Error::new(ErrorCode::PolicyInvalid, "policy declares no source roots"));
+        }
+        if self.extractors.is_empty() {
+            return Err(Error::new(ErrorCode::PolicyInvalid, "policy declares no extractors"));
+        }
+        let mut ids: Vec<&str> = self.extractors.iter().map(|e| e.id.as_str()).collect();
+        ids.sort();
+        let count = ids.len();
+        ids.dedup();
+        if ids.len() != count {
+            return Err(Error::new(ErrorCode::PolicyInvalid, "duplicate extractor id"));
+        }
+        for extractor in &self.extractors {
+            if extractor.command.is_empty() {
+                return Err(Error::new(
+                    ErrorCode::PolicyInvalid,
+                    format!("extractor `{}` has an empty command", extractor.id),
+                ));
+            }
+            if extractor.pinned_version.trim().is_empty() {
+                return Err(Error::new(
+                    ErrorCode::PolicyInvalid,
+                    format!("extractor `{}` has no pinned_version", extractor.id),
+                ));
+            }
+            if extractor.claims.is_empty() {
+                return Err(Error::new(
+                    ErrorCode::PolicyInvalid,
+                    format!("extractor `{}` claims no files", extractor.id),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Labels attached to one exact symbol key, in canonical order.
+    pub fn labels_for(&self, key: &SymbolKey) -> Vec<String> {
+        self.labels
+            .iter()
+            .find(|binding| &binding.symbol_key == key)
+            .map(|binding| binding.values.clone())
+            .unwrap_or_default()
+    }
+
+    /// Lowercase hex SHA-256 of the canonical policy projection.
+    ///
+    /// Covers included paths, exclusions, source globs, symbol kinds, extractor
+    /// identities and versions, generated-code treatment, labels, and the
+    /// normalization version, so any of them changing forces reapproval.
+    pub fn digest(&self) -> Result<String> {
+        digest_of(&self.clone().normalized())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Policy {
+        Policy {
+            format_version: POLICY_FORMAT_VERSION,
+            repository_id: "sg-test".into(),
+            normalization_version: NORMALIZATION_VERSION,
+            roots: vec!["src".into()],
+            exclude: default_exclude_globs(),
+            source_globs: default_source_globs(),
+            extractors: vec![ExtractorConfig {
+                id: "rust".into(),
+                language: "rust".into(),
+                preset: Some("rust-analyzer-scip".into()),
+                protocol: ExtractorProtocol::Scip,
+                command: vec!["rust-analyzer".into(), "scip".into(), ".".into()],
+                version_command: vec!["rust-analyzer".into(), "--version".into()],
+                pinned_version: "rust-analyzer 1.0.0".into(),
+                output_path: Some("index.scip".into()),
+                claims: vec!["**/*.rs".into()],
+                timeout_secs: 900,
+                unindexed_files: UnindexedFilePolicy::Fail,
+                env: Vec::new(),
+            }],
+            symbol_kinds: SymbolKindPolicy::default(),
+            generated_code: GeneratedCodePolicy::Exclude,
+            labels: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn digest_ignores_authoring_order() {
+        let mut a = sample();
+        a.roots = vec!["b".into(), "a".into()];
+        let mut b = sample();
+        b.roots = vec!["a".into(), "b".into()];
+        assert_eq!(a.digest().unwrap(), b.digest().unwrap());
+    }
+
+    #[test]
+    fn digest_tracks_extractor_version() {
+        let a = sample();
+        let mut b = sample();
+        b.extractors[0].pinned_version = "rust-analyzer 2.0.0".into();
+        assert_ne!(a.digest().unwrap(), b.digest().unwrap());
+    }
+
+    #[test]
+    fn local_bindings_are_excluded_by_default() {
+        assert!(!SymbolKindPolicy::default().includes(SymbolKind::Local));
+        assert!(SymbolKindPolicy::default().includes(SymbolKind::Parameter));
+    }
+
+    #[test]
+    fn toml_round_trip_preserves_digest() {
+        let policy = sample().normalized();
+        let text = toml::to_string_pretty(&policy).unwrap();
+        let parsed: Policy = toml::from_str(&text).unwrap();
+        assert_eq!(policy.digest().unwrap(), parsed.normalized().digest().unwrap());
+    }
+}

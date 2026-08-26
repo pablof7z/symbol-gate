@@ -1,0 +1,21 @@
+[package]
+name = "symbol-gate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Symbol Gate CLI: review and cryptographically approve a repository's declared symbol surface."
+
+[[bin]]
+name = "symbol-gate"
+path = "src/main.rs"
+
+[dependencies]
+symbol-gate-core.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

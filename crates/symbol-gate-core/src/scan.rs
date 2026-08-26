@@ -1,0 +1,812 @@
+//! Scanning: inventory, extraction, policy filtering, and canonical surface
+//! construction.
+//!
+//! `scan` is the only path that builds a current surface. Verification calls it
+//! afresh and never reads a cached result.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::canonical::to_canonical_bytes;
+use crate::error::{Error, ErrorCode, ErrorDetail, Result};
+use crate::extractor::{ExtractionContext, ExtractorOutcome, SymbolCandidate};
+use crate::inventory::{CoverageIssue, CoverageReport, Inventory};
+use crate::policy::{GeneratedCodePolicy, Policy};
+use crate::store::RepoPaths;
+use crate::surface::Surface;
+use crate::symbol::{Origin, SourceLocation, SymbolKey, TypeRefTarget};
+
+/// Schema version of the cached scan sidecar.
+pub const SCAN_SCHEMA_VERSION: u32 = 1;
+
+/// File name of the inspection-only sidecar inside the work directory.
+const SIDECAR_FILE: &str = "scan.json";
+
+/// The result of building a current surface from source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanResult {
+    /// The freshly built canonical surface.
+    pub surface: Surface,
+    /// Canonical bytes and digest of that surface.
+    pub surface_bytes: Vec<u8>,
+    /// Lowercase hex digest of the surface.
+    pub surface_digest: String,
+    /// Digest of the canonical policy projection used for this scan.
+    pub policy_digest: String,
+    /// Which extractor claimed and processed each in-scope file.
+    pub coverage: CoverageReport,
+    /// Inspection-only source locations, keyed by canonical symbol key.
+    pub locations: BTreeMap<SymbolKey, SourceLocation>,
+    /// Non-fatal diagnostics reported by extractors.
+    pub diagnostics: Vec<String>,
+    /// The observed executable identity of each extractor, keyed by extractor id.
+    pub resolved_versions: BTreeMap<String, String>,
+}
+
+/// Inspection-only sidecar written to the work directory after a scan.
+///
+/// Never authority: `verify` ignores it and reruns extractors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanSidecar {
+    /// Sidecar schema version.
+    pub schema_version: u32,
+    /// The surface digest this sidecar describes.
+    pub surface_digest: String,
+    /// Inspection-only source locations.
+    pub locations: BTreeMap<SymbolKey, SourceLocation>,
+}
+
+/// Run a complete scan: inventory, extraction, filtering, and canonicalization.
+///
+/// Fails closed on any extractor error, uncovered file, duplicate claim, or
+/// policy-unsupported coverage class.
+pub fn scan(paths: &RepoPaths, policy: &Policy) -> Result<ScanResult> {
+    policy.validate()?;
+
+    let inventory = Inventory::build(&paths.root, policy)?;
+    // Scope failures are knowable before any indexer starts. Running several
+    // minutes of extraction only to reject the result is wasted work, and a
+    // half-finished index is exactly the sort of partial evidence this tool
+    // refuses to reason about.
+    let mut blocking: Vec<CoverageIssue> = inventory
+        .static_issues()
+        .into_iter()
+        .filter(|issue| {
+            matches!(
+                issue,
+                CoverageIssue::Uncovered { .. } | CoverageIssue::DuplicateClaim { .. }
+            )
+        })
+        .collect();
+    blocking.sort();
+    // A report with no rows: the issue list alone carries the failure, and
+    // reusing `ensure_complete` keeps one wording for every coverage error.
+    CoverageReport { files: Vec::new(), issues: blocking }.ensure_complete()?;
+
+    let mut outcomes: Vec<ExtractorOutcome> = Vec::with_capacity(policy.extractors.len());
+    for config in &policy.extractors {
+        // The work directory is derived from the extractor id, so an id with
+        // path syntax in it would write outside the scratch area.
+        reject_unsafe_extractor_id(&config.id)?;
+        let ctx = ExtractionContext {
+            root: &paths.root,
+            work_dir: paths.work_dir().join(&config.id),
+            config,
+            policy,
+        };
+        outcomes.push(crate::extractor::run(&ctx)?);
+    }
+
+    let coverage = coverage_for(&inventory, &outcomes, policy);
+    coverage.ensure_complete()?;
+
+    let (surface, locations) = build_surface(policy, &outcomes)?;
+    let (surface_bytes, surface_digest) = surface.canonicalize()?;
+
+    let mut diagnostics: Vec<String> = outcomes
+        .iter()
+        .flat_map(|outcome| outcome.diagnostics.iter().cloned())
+        .collect();
+    diagnostics.sort();
+    diagnostics.dedup();
+
+    let resolved_versions = outcomes
+        .iter()
+        .map(|outcome| (outcome.extractor_id.clone(), outcome.resolved_version.clone()))
+        .collect();
+
+    let mut result = ScanResult {
+        surface,
+        surface_bytes,
+        surface_digest,
+        policy_digest: policy.digest()?,
+        coverage,
+        locations,
+        diagnostics,
+        resolved_versions,
+    };
+
+    // The sidecar is inspection metadata. Losing it costs a nicer `status`
+    // output, so it must never turn a correct scan into a failed one.
+    if let Err(err) = write_sidecar(paths, &result) {
+        result.diagnostics.push(format!("scan sidecar not written: {err}"));
+        result.diagnostics.sort();
+        result.diagnostics.dedup();
+    }
+
+    Ok(result)
+}
+
+/// Reject an extractor id that cannot be a single path component.
+fn reject_unsafe_extractor_id(id: &str) -> Result<()> {
+    let unsafe_id = id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains('\0');
+    if unsafe_id {
+        return Err(Error::new(
+            ErrorCode::PolicyInvalid,
+            format!("extractor id `{id}` is not usable as a work-directory name"),
+        )
+        .with_detail(ErrorDetail::Extractor(id.to_string())));
+    }
+    Ok(())
+}
+
+/// Build a canonical surface from raw extractor outcomes and the policy.
+///
+/// Applies the reviewable-kind filter, generated-code treatment, and signed
+/// labels, then downgrades type references whose target did not survive
+/// filtering so that no reference points outside the surface.
+///
+/// Filtering is the one stage that may alter reported hierarchy: when a node's
+/// parent is dropped, the child is reattached to its nearest *surviving*
+/// ancestor, or to nothing. That skips a filtered-out parent; it never invents
+/// one, so the "no invented hierarchy" invariant still holds.
+pub fn build_surface(
+    policy: &Policy,
+    outcomes: &[ExtractorOutcome],
+) -> Result<(Surface, BTreeMap<SymbolKey, SourceLocation>)> {
+    // Extractor ids are unique within a policy, so sorting by id gives one
+    // traversal order whatever order the caller collected outcomes in.
+    let mut ordered: Vec<&ExtractorOutcome> = outcomes.iter().collect();
+    ordered.sort_by(|a, b| a.extractor_id.cmp(&b.extractor_id));
+
+    // Ownership is checked over every candidate, before any filter runs: two
+    // extractors claiming one symbol is a scope error whether or not the
+    // symbol would have been reviewable.
+    let mut owners: BTreeMap<&SymbolKey, BTreeSet<&str>> = BTreeMap::new();
+    for outcome in &ordered {
+        for candidate in &outcome.candidates {
+            owners
+                .entry(&candidate.node.key)
+                .or_default()
+                .insert(outcome.extractor_id.as_str());
+        }
+    }
+    if let Some((key, ids)) = owners.iter().find(|(_, ids)| ids.len() > 1) {
+        let listed: Vec<&str> = ids.iter().copied().collect();
+        return Err(Error::new(
+            ErrorCode::ExtractionIncomplete,
+            format!(
+                "canonical key `{key}` was produced by more than one extractor: {}; \
+                 one symbol must have exactly one owning extractor",
+                listed.join(", ")
+            ),
+        )
+        .with_detail(ErrorDetail::Symbol(key.to_string()))
+        .with_details(listed.into_iter().map(|id| ErrorDetail::Extractor(id.to_string()))));
+    }
+
+    let mut survivors: BTreeMap<SymbolKey, SymbolCandidate> = BTreeMap::new();
+    for outcome in &ordered {
+        for candidate in &outcome.candidates {
+            if !policy.symbol_kinds.includes(candidate.node.kind) {
+                continue;
+            }
+            if policy.generated_code == GeneratedCodePolicy::Exclude
+                && matches!(candidate.node.origin, Origin::Generated { .. })
+            {
+                continue;
+            }
+            survivors.insert(candidate.node.key.clone(), candidate.clone());
+        }
+    }
+
+    let present: BTreeSet<SymbolKey> = survivors.keys().cloned().collect();
+
+    let mut nodes = Vec::with_capacity(survivors.len());
+    let mut locations = BTreeMap::new();
+    for (key, candidate) in survivors {
+        let SymbolCandidate { mut node, location } = candidate;
+
+        if let Some(parent) = node.parent_key.take() {
+            node.parent_key = nearest_surviving(&parent, &present);
+        }
+
+        node.labels = policy.labels_for(&node.key);
+
+        for reference in &mut node.resolved_type_references {
+            if let TypeRefTarget::Resolved { symbol_key } = &reference.target {
+                if !present.contains(symbol_key) {
+                    // The relationship stays visible as an unresolved one. Dropping
+                    // it would hide a real declaration edge behind a filter.
+                    reference.target =
+                        TypeRefTarget::External { moniker: symbol_key.as_str().to_string() };
+                }
+            }
+        }
+
+        if let Some(location) = location {
+            locations.insert(key, location);
+        }
+        nodes.push(node);
+    }
+
+    Ok((Surface::new(policy.normalization_version, nodes), locations))
+}
+
+/// The nearest ancestor of `parent` that survived filtering, `parent` included.
+///
+/// The chain starts at the extractor-reported parent rather than at the child's
+/// own key, so a parent identity that is not a textual prefix of the child still
+/// resolves against real reported hierarchy.
+fn nearest_surviving(parent: &SymbolKey, present: &BTreeSet<SymbolKey>) -> Option<SymbolKey> {
+    std::iter::once(parent.clone())
+        .chain(parent.ancestors())
+        .find(|candidate| present.contains(candidate))
+}
+
+/// Verify that extractor-reported coverage accounts for every in-scope file.
+pub fn coverage_for(
+    inventory: &Inventory,
+    outcomes: &[ExtractorOutcome],
+    policy: &Policy,
+) -> CoverageReport {
+    let processed: BTreeMap<String, BTreeSet<String>> = outcomes
+        .iter()
+        .map(|outcome| (outcome.extractor_id.clone(), outcome.processed_files.clone()))
+        .collect();
+    CoverageReport::build(inventory, &processed, policy)
+}
+
+/// Write the inspection-only sidecar for a completed scan.
+pub fn write_sidecar(paths: &RepoPaths, result: &ScanResult) -> Result<()> {
+    let sidecar = ScanSidecar {
+        schema_version: SCAN_SCHEMA_VERSION,
+        surface_digest: result.surface_digest.clone(),
+        locations: result.locations.clone(),
+    };
+    crate::store::write_atomic(
+        &paths.work_dir().join(SIDECAR_FILE),
+        &to_canonical_bytes(&sidecar)?,
+    )
+}
+
+/// Read the inspection-only sidecar, returning `None` when absent or stale.
+///
+/// The sidecar lives under repository control, so every way it could be wrong —
+/// missing, malformed, a schema this build does not know, or describing some
+/// other surface — reads as "no sidecar" rather than as data. `verify` ignores
+/// this file entirely and reruns the extractors instead.
+pub fn read_sidecar(paths: &RepoPaths, surface_digest: &str) -> Result<Option<ScanSidecar>> {
+    let path = paths.work_dir().join(SIDECAR_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(Error::io(&path, err)),
+    };
+    let Ok(sidecar) = serde_json::from_slice::<ScanSidecar>(&bytes) else {
+        return Ok(None);
+    };
+    if sidecar.schema_version != SCAN_SCHEMA_VERSION || sidecar.surface_digest != surface_digest {
+        return Ok(None);
+    }
+    Ok(Some(sidecar))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::canonical::NORMALIZATION_VERSION;
+    use crate::policy::{
+        default_exclude_globs, default_source_globs, ExtractorConfig, ExtractorProtocol,
+        LabelBinding, SymbolKindPolicy, UnindexedFilePolicy, POLICY_FORMAT_VERSION,
+    };
+    use crate::symbol::{
+        CanonicalNode, Shape, SymbolKind, TypeRefRole, TypeReference, Visibility,
+    };
+
+    fn policy() -> Policy {
+        Policy {
+            format_version: POLICY_FORMAT_VERSION,
+            repository_id: "sg-test".into(),
+            normalization_version: NORMALIZATION_VERSION,
+            roots: vec!["src".into()],
+            exclude: default_exclude_globs(),
+            source_globs: default_source_globs(),
+            extractors: vec![ExtractorConfig {
+                id: "rust".into(),
+                language: "rust".into(),
+                preset: None,
+                protocol: ExtractorProtocol::Native,
+                command: vec!["true".into()],
+                version_command: Vec::new(),
+                pinned_version: "1.0.0".into(),
+                output_path: None,
+                claims: vec!["**/*.rs".into()],
+                timeout_secs: 900,
+                unindexed_files: UnindexedFilePolicy::Fail,
+                env: Vec::new(),
+            }],
+            symbol_kinds: SymbolKindPolicy::default(),
+            generated_code: GeneratedCodePolicy::Exclude,
+            labels: Vec::new(),
+        }
+    }
+
+    fn node(key: &str, kind: SymbolKind) -> CanonicalNode {
+        let key = SymbolKey::new(key);
+        CanonicalNode {
+            language: "rust".into(),
+            parent_key: key.parent(),
+            name: key.as_str().rsplit(':').next().unwrap_or("x").to_string(),
+            key,
+            kind,
+            disambiguator: None,
+            position_within_parent: None,
+            visibility: Visibility::Public,
+            summary: Some("A thing.".into()),
+            shape: Shape::default(),
+            resolved_type_references: Vec::new(),
+            labels: Vec::new(),
+            origin: Origin::SourceAuthored,
+        }
+    }
+
+    fn candidate(key: &str, kind: SymbolKind) -> SymbolCandidate {
+        SymbolCandidate { node: node(key, kind), location: None }
+    }
+
+    fn located(key: &str, kind: SymbolKind, path: &str, line: u32) -> SymbolCandidate {
+        SymbolCandidate {
+            node: node(key, kind),
+            location: Some(SourceLocation {
+                path: path.into(),
+                start_line: line,
+                start_column: 0,
+            }),
+        }
+    }
+
+    fn outcome(id: &str, candidates: Vec<SymbolCandidate>) -> ExtractorOutcome {
+        ExtractorOutcome {
+            extractor_id: id.into(),
+            resolved_version: "1.0.0".into(),
+            processed_files: BTreeSet::new(),
+            candidates,
+            diagnostics: Vec::new(),
+            supports_generated_origin: true,
+        }
+    }
+
+    fn keys(surface: &Surface) -> Vec<String> {
+        surface.nodes.iter().map(|n| n.key.to_string()).collect()
+    }
+
+    #[test]
+    fn local_bindings_are_filtered_and_parameters_are_kept() {
+        let outcomes = vec![outcome(
+            "rust",
+            vec![
+                candidate("rust::fn:run", SymbolKind::Function),
+                candidate("rust::fn:run/param:input", SymbolKind::Parameter),
+                candidate("rust::fn:run/local:scratch", SymbolKind::Local),
+            ],
+        )];
+        let (surface, _) = build_surface(&policy(), &outcomes).unwrap();
+        assert_eq!(
+            keys(&surface),
+            vec!["rust::fn:run".to_string(), "rust::fn:run/param:input".to_string()]
+        );
+    }
+
+    #[test]
+    fn generated_nodes_follow_the_generated_code_policy() {
+        let mut generated = candidate("rust::struct:Wire", SymbolKind::Struct);
+        generated.node.origin = Origin::Generated { generator: Some("prost".into()) };
+        let outcomes = vec![outcome(
+            "rust",
+            vec![candidate("rust::struct:Hand", SymbolKind::Struct), generated],
+        )];
+
+        let mut excluding = policy();
+        excluding.generated_code = GeneratedCodePolicy::Exclude;
+        let (surface, _) = build_surface(&excluding, &outcomes).unwrap();
+        assert_eq!(keys(&surface), vec!["rust::struct:Hand".to_string()]);
+
+        for kept in [GeneratedCodePolicy::Include, GeneratedCodePolicy::Require] {
+            let mut including = policy();
+            including.generated_code = kept;
+            let (surface, _) = build_surface(&including, &outcomes).unwrap();
+            assert_eq!(
+                keys(&surface),
+                vec!["rust::struct:Hand".to_string(), "rust::struct:Wire".to_string()],
+                "{kept:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_filtered_parent_reparents_its_child_to_the_nearest_survivor() {
+        // `mod:inner` is dropped by the kind filter; `struct:Deep` must attach to
+        // the surviving `pkg:a` rather than dangle at a key nobody reports.
+        let mut restricted = policy();
+        restricted.symbol_kinds = SymbolKindPolicy {
+            included: vec![SymbolKind::Package, SymbolKind::Struct],
+        };
+        let outcomes = vec![outcome(
+            "rust",
+            vec![
+                candidate("rust::pkg:a", SymbolKind::Package),
+                candidate("rust::pkg:a/mod:inner", SymbolKind::Module),
+                candidate("rust::pkg:a/mod:inner/struct:Deep", SymbolKind::Struct),
+            ],
+        )];
+        let (surface, _) = build_surface(&restricted, &outcomes).unwrap();
+        let deep = surface.get(&SymbolKey::new("rust::pkg:a/mod:inner/struct:Deep")).unwrap();
+        assert_eq!(deep.parent_key, Some(SymbolKey::new("rust::pkg:a")));
+    }
+
+    #[test]
+    fn a_child_with_no_surviving_ancestor_has_no_parent() {
+        let mut restricted = policy();
+        restricted.symbol_kinds = SymbolKindPolicy { included: vec![SymbolKind::Struct] };
+        let outcomes = vec![outcome(
+            "rust",
+            vec![
+                candidate("rust::pkg:a", SymbolKind::Package),
+                candidate("rust::pkg:a/mod:inner", SymbolKind::Module),
+                candidate("rust::pkg:a/mod:inner/struct:Deep", SymbolKind::Struct),
+            ],
+        )];
+        let (surface, _) = build_surface(&restricted, &outcomes).unwrap();
+        assert_eq!(keys(&surface), vec!["rust::pkg:a/mod:inner/struct:Deep".to_string()]);
+        assert_eq!(surface.nodes[0].parent_key, None);
+    }
+
+    #[test]
+    fn a_surviving_parent_is_left_alone() {
+        let outcomes = vec![outcome(
+            "rust",
+            vec![
+                candidate("rust::struct:A", SymbolKind::Struct),
+                candidate("rust::struct:A/field:b", SymbolKind::Field),
+            ],
+        )];
+        let (surface, _) = build_surface(&policy(), &outcomes).unwrap();
+        let field = surface.get(&SymbolKey::new("rust::struct:A/field:b")).unwrap();
+        assert_eq!(field.parent_key, Some(SymbolKey::new("rust::struct:A")));
+    }
+
+    #[test]
+    fn labels_land_on_the_exact_key_only() {
+        let mut labelled = policy();
+        labelled.labels = vec![LabelBinding {
+            symbol_key: SymbolKey::new("rust::struct:A"),
+            values: vec!["public-api".into(), "audited".into()],
+        }];
+        let outcomes = vec![outcome(
+            "rust",
+            vec![
+                candidate("rust::struct:A", SymbolKind::Struct),
+                candidate("rust::struct:A/field:b", SymbolKind::Field),
+                candidate("rust::struct:AB", SymbolKind::Struct),
+            ],
+        )];
+        let (surface, _) = build_surface(&labelled, &outcomes).unwrap();
+        assert_eq!(
+            surface.get(&SymbolKey::new("rust::struct:A")).unwrap().labels,
+            vec!["audited".to_string(), "public-api".to_string()]
+        );
+        // Neither a child nor a key with the label's key as a prefix inherits it.
+        assert!(surface.get(&SymbolKey::new("rust::struct:A/field:b")).unwrap().labels.is_empty());
+        assert!(surface.get(&SymbolKey::new("rust::struct:AB")).unwrap().labels.is_empty());
+    }
+
+    #[test]
+    fn extractor_supplied_labels_are_replaced_by_signed_ones() {
+        let mut forged = candidate("rust::struct:A", SymbolKind::Struct);
+        forged.node.labels = vec!["approved-by-me".into()];
+        let (surface, _) = build_surface(&policy(), &[outcome("rust", vec![forged])]).unwrap();
+        assert!(surface.nodes[0].labels.is_empty());
+    }
+
+    #[test]
+    fn a_reference_to_a_filtered_target_is_downgraded_not_dropped() {
+        let mut restricted = policy();
+        restricted.symbol_kinds =
+            SymbolKindPolicy { included: vec![SymbolKind::Struct, SymbolKind::Field] };
+        let mut holder = candidate("rust::struct:A/field:b", SymbolKind::Field);
+        holder.node.resolved_type_references = vec![
+            TypeReference {
+                role: TypeRefRole::DeclaredType,
+                text: "Hidden<T>".into(),
+                target: TypeRefTarget::Resolved {
+                    symbol_key: SymbolKey::new("rust::mod:m/struct:Hidden"),
+                },
+            },
+            TypeReference {
+                role: TypeRefRole::Bound,
+                text: "A".into(),
+                target: TypeRefTarget::Resolved { symbol_key: SymbolKey::new("rust::struct:A") },
+            },
+        ];
+        let outcomes = vec![outcome(
+            "rust",
+            vec![candidate("rust::struct:A", SymbolKind::Struct), holder],
+        )];
+
+        let (surface, _) = build_surface(&restricted, &outcomes).unwrap();
+        let field = surface.get(&SymbolKey::new("rust::struct:A/field:b")).unwrap();
+        assert_eq!(field.resolved_type_references.len(), 2);
+        let hidden = field
+            .resolved_type_references
+            .iter()
+            .find(|r| r.text == "Hidden<T>")
+            .expect("the reference survives filtering");
+        assert_eq!(
+            hidden.target,
+            TypeRefTarget::External { moniker: "rust::mod:m/struct:Hidden".into() }
+        );
+        let resolved = field
+            .resolved_type_references
+            .iter()
+            .find(|r| r.text == "A")
+            .expect("an in-surface target stays resolved");
+        assert_eq!(
+            resolved.target,
+            TypeRefTarget::Resolved { symbol_key: SymbolKey::new("rust::struct:A") }
+        );
+    }
+
+    #[test]
+    fn one_key_from_two_extractors_is_extraction_incomplete() {
+        let outcomes = vec![
+            outcome("ts", vec![candidate("rust::struct:A", SymbolKind::Struct)]),
+            outcome("rust", vec![candidate("rust::struct:A", SymbolKind::Struct)]),
+        ];
+        let err = build_surface(&policy(), &outcomes).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ExtractionIncomplete);
+        assert!(err.message.contains("rust::struct:A"), "{}", err.message);
+        assert!(err.message.contains("rust"), "{}", err.message);
+        assert!(err.message.contains("ts"), "{}", err.message);
+        assert!(err.details.contains(&ErrorDetail::Extractor("rust".into())));
+        assert!(err.details.contains(&ErrorDetail::Extractor("ts".into())));
+    }
+
+    #[test]
+    fn a_key_repeated_within_one_extractor_is_not_an_ownership_conflict() {
+        let outcomes = vec![outcome(
+            "rust",
+            vec![
+                candidate("rust::struct:A", SymbolKind::Struct),
+                candidate("rust::struct:A", SymbolKind::Struct),
+            ],
+        )];
+        let (surface, _) = build_surface(&policy(), &outcomes).unwrap();
+        assert_eq!(surface.len(), 1);
+    }
+
+    #[test]
+    fn identical_outcomes_produce_identical_bytes() {
+        let outcomes = vec![outcome(
+            "rust",
+            vec![
+                candidate("rust::struct:A", SymbolKind::Struct),
+                candidate("rust::struct:A/field:b", SymbolKind::Field),
+            ],
+        )];
+        let (first, _) = build_surface(&policy(), &outcomes).unwrap();
+        let (second, _) = build_surface(&policy(), &outcomes).unwrap();
+        assert_eq!(first.canonicalize().unwrap().0, second.canonicalize().unwrap().0);
+    }
+
+    #[test]
+    fn outcome_and_candidate_order_do_not_change_the_digest() {
+        let rust = vec![
+            candidate("rust::struct:A", SymbolKind::Struct),
+            candidate("rust::struct:A/field:b", SymbolKind::Field),
+        ];
+        let ts = vec![candidate("ts::iface:Reader", SymbolKind::Interface)];
+
+        let forward =
+            vec![outcome("rust", rust.clone()), outcome("ts", ts.clone())];
+        let reversed = vec![
+            outcome("ts", ts),
+            outcome("rust", rust.into_iter().rev().collect()),
+        ];
+
+        let (a, _) = build_surface(&policy(), &forward).unwrap();
+        let (b, _) = build_surface(&policy(), &reversed).unwrap();
+        assert_eq!(a.canonicalize().unwrap(), b.canonicalize().unwrap());
+        assert_eq!(a.len(), 3);
+    }
+
+    #[test]
+    fn locations_are_collected_but_never_reach_the_surface_bytes() {
+        let with_a = vec![outcome(
+            "rust",
+            vec![located("rust::struct:A", SymbolKind::Struct, "src/a.rs", 3)],
+        )];
+        let with_b = vec![outcome(
+            "rust",
+            vec![located("rust::struct:A", SymbolKind::Struct, "src/moved.rs", 91)],
+        )];
+
+        let (first, first_locations) = build_surface(&policy(), &with_a).unwrap();
+        let (second, second_locations) = build_surface(&policy(), &with_b).unwrap();
+
+        assert_eq!(
+            first_locations[&SymbolKey::new("rust::struct:A")],
+            SourceLocation { path: "src/a.rs".into(), start_line: 3, start_column: 0 }
+        );
+        assert_ne!(first_locations, second_locations);
+        assert_eq!(first.canonicalize().unwrap(), second.canonicalize().unwrap());
+
+        let bytes = String::from_utf8(first.canonicalize().unwrap().0).unwrap();
+        assert!(!bytes.contains("src/a.rs"), "{bytes}");
+        assert!(!bytes.contains("start_line"), "{bytes}");
+    }
+
+    #[test]
+    fn a_filtered_node_contributes_no_location() {
+        let outcomes = vec![outcome(
+            "rust",
+            vec![located("rust::fn:run/local:x", SymbolKind::Local, "src/a.rs", 1)],
+        )];
+        let (_, locations) = build_surface(&policy(), &outcomes).unwrap();
+        assert!(locations.is_empty());
+    }
+
+    fn result_with(digest: &str, locations: BTreeMap<SymbolKey, SourceLocation>) -> ScanResult {
+        ScanResult {
+            surface: Surface::empty(NORMALIZATION_VERSION),
+            surface_bytes: Vec::new(),
+            surface_digest: digest.into(),
+            policy_digest: "p".into(),
+            coverage: CoverageReport { files: Vec::new(), issues: Vec::new() },
+            locations,
+            diagnostics: Vec::new(),
+            resolved_versions: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn sidecar_round_trips_for_a_matching_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RepoPaths::new(dir.path());
+        let mut locations = BTreeMap::new();
+        locations.insert(
+            SymbolKey::new("rust::struct:A"),
+            SourceLocation { path: "src/a.rs".into(), start_line: 3, start_column: 4 },
+        );
+
+        let result = result_with("abc123", locations.clone());
+        write_sidecar(&paths, &result).unwrap();
+
+        let read = read_sidecar(&paths, "abc123").unwrap().expect("sidecar is present");
+        assert_eq!(read.schema_version, SCAN_SCHEMA_VERSION);
+        assert_eq!(read.locations, locations);
+    }
+
+    #[test]
+    fn a_sidecar_for_another_surface_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RepoPaths::new(dir.path());
+        write_sidecar(&paths, &result_with("abc123", BTreeMap::new())).unwrap();
+        assert!(read_sidecar(&paths, "different").unwrap().is_none());
+    }
+
+    #[test]
+    fn an_absent_malformed_or_future_sidecar_reads_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RepoPaths::new(dir.path());
+        assert!(read_sidecar(&paths, "abc123").unwrap().is_none());
+
+        let path = paths.work_dir().join(SIDECAR_FILE);
+        crate::store::write_atomic(&path, b"{ not json").unwrap();
+        assert!(read_sidecar(&paths, "abc123").unwrap().is_none());
+
+        crate::store::write_atomic(
+            &path,
+            br#"{"schema_version":99,"surface_digest":"abc123","locations":{}}"#,
+        )
+        .unwrap();
+        assert!(read_sidecar(&paths, "abc123").unwrap().is_none());
+    }
+
+    #[test]
+    fn sidecar_bytes_are_canonical_and_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RepoPaths::new(dir.path());
+        let mut locations = BTreeMap::new();
+        for (key, path) in [("rust::struct:Z", "src/z.rs"), ("rust::struct:A", "src/a.rs")] {
+            locations.insert(
+                SymbolKey::new(key),
+                SourceLocation { path: path.into(), start_line: 0, start_column: 0 },
+            );
+        }
+        write_sidecar(&paths, &result_with("abc", locations)).unwrap();
+        let text =
+            String::from_utf8(std::fs::read(paths.work_dir().join(SIDECAR_FILE)).unwrap())
+                .unwrap();
+        // Canonical JSON sorts members, so insertion order never reaches disk.
+        assert!(
+            text.find("rust::struct:A").unwrap() < text.find("rust::struct:Z").unwrap(),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn coverage_for_uses_what_each_extractor_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/a.rs"), "fn a() {}").unwrap();
+        std::fs::write(dir.path().join("src/b.rs"), "fn b() {}").unwrap();
+        let policy = policy();
+        let inventory = Inventory::build(dir.path(), &policy).unwrap();
+
+        let mut reported = outcome("rust", Vec::new());
+        reported.processed_files = ["src/a.rs".to_string()].into_iter().collect();
+        let report = coverage_for(&inventory, &[reported.clone()], &policy);
+        assert_eq!(
+            report.issues,
+            vec![CoverageIssue::Unindexed {
+                path: "src/b.rs".into(),
+                extractor_id: "rust".into()
+            }]
+        );
+
+        let mut complete = reported;
+        complete.processed_files.insert("src/b.rs".to_string());
+        assert!(coverage_for(&inventory, &[complete], &policy).issues.is_empty());
+    }
+
+    #[test]
+    fn unsafe_extractor_ids_are_refused_before_any_process_runs() {
+        for id in ["", ".", "..", "../escape", "a/b", "a\\b"] {
+            let err = reject_unsafe_extractor_id(id).unwrap_err();
+            assert_eq!(err.code, ErrorCode::PolicyInvalid, "{id}");
+        }
+        reject_unsafe_extractor_id("rust-analyzer.scip").unwrap();
+    }
+
+    #[test]
+    fn scan_fails_on_an_uncovered_file_before_running_extractors() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/a.rs"), "fn a() {}").unwrap();
+        std::fs::write(dir.path().join("src/tool.py"), "def a(): pass").unwrap();
+
+        let mut policy = policy();
+        // A command that would fail loudly if extraction were ever reached.
+        policy.extractors[0].command = vec!["/nonexistent/symbol-gate-test".into()];
+
+        let err = scan(&RepoPaths::new(dir.path()), &policy).unwrap_err();
+        assert_eq!(err.code, ErrorCode::CoverageUncovered);
+        assert!(err.message.contains("src/tool.py"), "{}", err.message);
+    }
+
+    #[test]
+    fn scan_rejects_an_invalid_policy_before_touching_the_filesystem() {
+        let mut broken = policy();
+        broken.roots.clear();
+        let err = scan(&RepoPaths::new("/nonexistent/repo"), &broken).unwrap_err();
+        assert_eq!(err.code, ErrorCode::PolicyInvalid);
+    }
+}

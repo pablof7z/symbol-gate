@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = ["crates/symbol-gate-core", "crates/symbol-gate"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.81"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+symbol-gate-core = { path = "crates/symbol-gate-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+hex = "0.4"
+thiserror = "2"
+toml = "0.8"
+globset = "0.4"
+walkdir = "2"
+unicode-normalization = "0.1"
+scip = "0.9"
+protobuf = "3"
+ssh-key = { version = "0.6.7", features = ["crypto", "std"] }
+dirs = "5"
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+tempfile = "3"
+getrandom = "0.2"

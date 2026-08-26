@@ -1,0 +1,9 @@
+[package]
+name = "nmp-query"
+description = "Query planning over NIP-29 groups, depending on nmp-nip29 for relay types."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nmp-nip29 = { path = "../nmp-nip29" }

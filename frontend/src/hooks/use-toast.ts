@@ -42,11 +42,15 @@ type Action =
     }
   | {
       type: ActionType["DISMISS_TOAST"]
-      toastId?: ToasterToast["id"]
+      // `| undefined` is explicit because the project builds with
+      // exactOptionalPropertyTypes.
+      toastId?: ToasterToast["id"] | undefined
     }
   | {
       type: ActionType["REMOVE_TOAST"]
-      toastId?: ToasterToast["id"]
+      // `| undefined` is explicit because the project builds with
+      // exactOptionalPropertyTypes.
+      toastId?: ToasterToast["id"] | undefined
     }
 
 interface State {

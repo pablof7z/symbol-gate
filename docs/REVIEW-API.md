@@ -195,6 +195,26 @@ side. Only fields that actually differ appear.
 `approvable` mirrors `Completeness::is_approvable()`. `changes` is empty for
 `added` and `removed`.
 
+#### Carried approvals must be visually distinct
+
+An approval the browser did not just make is **not evidence that a human made
+it**. Extractors are repository-configured commands running as the user, and
+although the engine now reads the persisted session before scanning — closing the
+window where an extractor could approve the very run it was part of — a session
+poisoned during one run is the legitimate prior session at the next. The engine
+cannot fully close that, so the client must not present a carried decision as
+settled fact.
+
+The frontend keeps, **in memory for this browser sitting only**, the set of item
+digests it has itself approved. An item with `decision: "approved"` whose digest
+is not in that set is a *carried* approval and is rendered distinctly from one
+made in this sitting — in the tree row and in the inspector. After a page reload
+every approval is carried, which is the honest answer rather than a defect.
+
+This is presentation, never authority: the set is never persisted, never sent to
+the server, and never affects readiness. The core remains the only judge of what
+is approved.
+
 ### `Readiness`
 
 ```ts
@@ -212,11 +232,27 @@ It is shown only on demand, in the disabled `Sign` button's tooltip.
   mode: "baseline" | "change",
   revision: number,
   surface_digest: string,
-  policy_digest: string,
+  policy: PolicyState,
   readiness: Readiness,
   nodes: TreeNode[],
   items: ReviewItemView[] }
 ```
+
+### `PolicyState`
+
+```ts
+{ digest: string,
+  changed_since_signed: boolean,
+  changed_fields: string[] }
+```
+
+The policy is part of what a signature binds, and a policy edit can be
+consequential while producing **no symbol change at all** — turning a coverage
+failure into silence, or injecting environment into the process that runs on
+every `verify`. A reviewer shown "0 items to review" must not be able to sign
+such a change without seeing it. When `changed_since_signed` is true and `nodes`
+is otherwise unremarkable, the UI states that the policy changed and lists
+`changed_fields`, and `/sign` refuses without `accept_policy_change`.
 
 `revision` is `symbol_gate_core::review::ReviewSession::revision`: a `u64` starting
 at 1 when the session is derived and incremented by the core on every mutation. The
@@ -320,7 +356,7 @@ and `Cache-Control: no-store`.
 | GET | `/presets` | — | `{presets: {id, text}[]}` |
 | POST | `/presets/save` | `{presets: {id, text}[]}` | `{presets: {id, text}[]}` |
 | POST | `/rescan` | `{}` | `MutationResult` (`session_replaced: true`) |
-| POST | `/sign` | `{session_revision, accept_baseline}` | `SignResult` |
+| POST | `/sign` | `{session_revision, accept_baseline, accept_policy_change}` | `SignResult` |
 | GET | `/events` | — | `text/event-stream` |
 
 Notes:
@@ -336,8 +372,12 @@ Notes:
 - `/sign` **always** rescans before invoking the signer. If the rescan changes the
   item set, it returns `stale` and does not sign.
 - `accept_baseline` must be `true` when `mode === "baseline"`; otherwise `/sign`
-  returns `blocked`. This is the single baseline grandfathering confirmation, and
-  the only confirmation in the signing flow.
+  returns `blocked`. This is the single baseline grandfathering confirmation.
+- `accept_policy_change` must be `true` when `policy.changed_since_signed` is
+  true; otherwise `/sign` returns `blocked`. A policy edit that produced no
+  surface change is otherwise invisible to a reviewer looking at an empty diff.
+  These are the only two confirmations in the signing flow; an ordinary reviewed
+  change has none.
 - Presets are user-local, under `UserPaths::client_dir("web")/feedback_presets.json`.
   They are never repository state and never touch policy, review state, or the
   signed surface.

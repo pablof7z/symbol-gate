@@ -6,7 +6,8 @@ import { cn } from "@/lib/utils";
 // the components their owners write.
 describe("cn", () => {
   it("joins conditional class names", () => {
-    expect(cn("a", false && "b", "c")).toBe("a c");
+    const enabled = false as boolean;
+    expect(cn("a", enabled && "b", "c")).toBe("a c");
   });
 
   it("lets a later utility override an earlier one in the same group", () => {

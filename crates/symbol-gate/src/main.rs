@@ -53,6 +53,7 @@ fn run(ctx: &Ctx, cli: &Cli) -> Result<Outcome> {
         Command::Verify(args) => commands::verify::run(ctx, args),
         Command::Trust(args) => commands::trust::run(ctx, &args.command),
         Command::Signer(args) => commands::signer::run(ctx, &args.command),
+        Command::Label(args) => commands::label::run(ctx, &args.command),
         Command::Serve(args) => commands::serve::run(ctx, args),
     }
 }

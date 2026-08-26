@@ -1,0 +1,229 @@
+# Symbol Gate frontend
+
+The browser half of `symbol-gate review`. React 19 + TypeScript + Vite 6 +
+Tailwind CSS 3, built to a static bundle that is embedded in the `symbol-gate`
+Rust binary and served from `127.0.0.1` by the local review process.
+
+The product is the symbol tree. Read
+`openspec/changes/build-symbol-gate-webapp/design.md` and
+`docs/WEBAPP-WORKER-CONTRACT.md` before adding anything to this directory.
+
+## Develop
+
+```sh
+npm install
+npm run dev        # vite dev server on http://127.0.0.1:5173
+npm run typecheck  # tsc --noEmit over src, then over the build configs
+npm run lint       # eslint (flat config)
+npm test           # vitest run
+npm run build      # production bundle into ./dist
+npm run preview    # serve ./dist locally
+```
+
+There is **no Node.js requirement at runtime**. Node exists only to produce
+`dist/`.
+
+## How the bundle reaches the Rust binary
+
+`crates/symbol-gate-web/build.rs` (owned by W-ASSETS) reads `frontend/dist` and
+generates the embedded asset table compiled into `assets.rs`. The Rust build
+hashes the bundle, so **the production build must be byte-reproducible**.
+
+What keeps it reproducible:
+
+- asset filenames are `[name]-[hash]` where the hash is content-derived
+  (`vite.config.ts`), never a timestamp or counter;
+- `build.sourcemap: false`;
+- every dependency in `package.json` is pinned to an exact version — no `^`,
+  no `~` — and `package-lock.json` is committed;
+- nothing in the source reads the clock, the environment, or a random number at
+  build time.
+
+Re-verify determinism after any dependency or config change:
+
+```sh
+npx vite build --outDir dist-a --emptyOutDir
+npx vite build --outDir dist-b --emptyOutDir
+(cd dist-a && find . -type f | sort | xargs shasum -a 256 | shasum -a 256)
+(cd dist-b && find . -type f | sort | xargs shasum -a 256 | shasum -a 256)
+```
+
+The two digests must match. If they do not, the Rust asset embedding will
+produce a different binary on every build; fix the cause, do not paper over it.
+
+## No remote assets
+
+The app loads no remote script, stylesheet, font, image, or analytics — ever.
+
+- Fonts are **system stacks only** (`tailwind.config.ts` → `fontFamily`). Do not
+  self-host a webfont and do not link one.
+- Icons come from `lucide-react`, which compiles to inline SVG components. Do
+  not add an icon library that fetches a sprite sheet.
+- The favicon in `index.html` is an inline `data:` URI.
+- No `<link rel="preconnect">`, no CDN `<script>`, no `@import url(...)`.
+
+Re-verify after any dependency change, from `dist/`:
+
+```sh
+grep -roE "https?://[^\"' )]+" .
+grep -rnoE "//fonts\.|cdn\.|googleapis|gstatic|unpkg|jsdelivr|cdnjs|preconnect|dns-prefetch|@import|analytics|gtag|@font-face|url\(//|url\(http" .
+```
+
+Expected output today, and the only output that may be accepted without
+investigation:
+
+- `http://www.w3.org/...` XML namespace URIs (SVG/MathML namespaces; never
+  fetched);
+- `https://react.dev/errors/` inside React's minified error message text;
+- `preconnect` / `dns-prefetch` as the names of React DOM's
+  `ReactDOM.preconnect` / `ReactDOM.prefetchDNS` APIs, which this application
+  never calls.
+
+Anything else is a regression.
+
+## Content Security Policy
+
+The Rust server sends this as a real response header on every HTML response and
+**the header is the authority** (`docs/REVIEW-API.md`). `index.html` carries the
+same policy in a `<meta http-equiv>` as defence in depth, so that a bundle
+opened outside the server is still constrained.
+
+```
+default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:;
+font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none';
+frame-ancestors 'none'
+```
+
+`style-src` has **no `'unsafe-inline'`**. That is a real constraint on what you
+may add, and it was verified against Chrome rather than assumed:
+
+- ✅ **React inline `style` props are fine.** React applies them through CSSOM
+  (`element.style.foo = …`), which CSP does not police. Radix's positioning
+  transforms and `--radix-*` variables work normally.
+- ✅ **Tailwind is fine.** It compiles to a stylesheet file served from `self`.
+- ❌ **A `<style>` element injected at runtime is blocked**, however it was
+  created. Do not add a CSS-in-JS library (styled-components, emotion, sonner's
+  bundled stylesheet, …). If a candidate library injects `<style>`, drop the
+  library; do not add `'unsafe-inline'`.
+
+Two libraries in the tree contain such an injection path:
+
+| Path | Status |
+| --- | --- |
+| `react-resizable-panels` global drag cursor | **Neutralised.** `src/components/ui/resizable.tsx` calls `disableGlobalCursorStyles()` at module load and puts `cursor-col-resize` / `cursor-row-resize` on the handle instead. Verified absent from the built bundle's live code path. |
+| `react-style-singleton`, via `react-remove-scroll`, via `@radix-ui/react-dialog` | **Live, and blocked by the policy** when a *modal* Dialog opens — that is `Sheet` and `CommandDialog`. Consequence is limited to background scroll-lock and scrollbar-gutter compensation, plus one console CSP report. Focus trapping, dismissal, `aria-modal` and keyboard behaviour are unaffected. Radix's non-modal branch (`<Dialog modal={false}>`) renders no overlay and no `RemoveScroll` at all, so it avoids the injection entirely — at the cost of the focus trap. Do not switch to it without a decision on the accessibility trade-off. |
+
+Nothing else in the bundle creates a stylesheet at runtime. React DOM contains a
+`<style href precedence>` code path that this application never triggers.
+
+## Owned shadcn primitives
+
+`src/components/ui/**` is checked in and owned by this repository. Regenerate a
+file only deliberately; a few have local edits (see above and below).
+
+**One primitive family: Radix UI.** Do not introduce Base UI or React Aria.
+
+Installed on purpose:
+
+`Button`, `Textarea`, `Tabs`, `Popover`, `Command`, `Tooltip`, `ScrollArea`,
+`Collapsible`, `Resizable`, `Sheet`, `Toast` (+ `Toaster`, `useToast`).
+
+Pulled in transitively and kept only for that reason:
+
+- `dialog.tsx` — `Sheet` and `CommandDialog` are both built on
+  `@radix-ui/react-dialog`.
+- `src/hooks/use-toast.ts` — the state store the shadcn `Toast` requires.
+
+**Do not add** `Sidebar`, `Card`, `Data Table`, `Breadcrumb`, `Badge`,
+`Accordion`, `Alert`, `Avatar`, or a `Dialog`-as-confirmation. They are excluded
+because they are generic application chrome that does not represent anything in
+the symbol model: the design forbids sidebars, cards, tables, breadcrumbs,
+persistent counters and decorative badges on the review surface, and the signing
+flow deliberately has no confirmation dialog. Wanting one "for later" is not a
+reason.
+
+Local edits to generated files:
+
+- `resizable.tsx` — `disableGlobalCursorStyles()` plus cursor classes (CSP).
+- `hooks/use-toast.ts` — `toastId?: … | undefined` for
+  `exactOptionalPropertyTypes`.
+
+## Design tokens
+
+Restraint is the design. No gradients, no decorative shadows, no rounded-card
+aesthetic (`--radius` is 2px and nothing may raise it). Hierarchy comes from
+type scale, weight and a low-chroma neutral palette.
+
+All tokens live in `src/styles/globals.css`. `index.html` links that file
+directly, so **do not import `globals.css` from `main.tsx`** — it would ship
+twice.
+
+### Theme
+
+shadcn's own token names (`--background`, `--foreground`, `--muted`,
+`--popover`, `--border`, `--input`, `--primary`, `--secondary`, `--accent`,
+`--destructive`, `--ring`, `--radius`) are defined so the primitives work
+unmodified. Values are HSL triplets, consumed as `hsl(var(--token))`.
+
+Dark mode is supported three ways at once, and `dark:` utilities fire for all
+three: `prefers-color-scheme: dark` (system default), an explicit `.dark` class,
+and an explicit `.light` class that opts back out of the system preference.
+
+### Content roles — use these, do not invent your own
+
+| Token | Tailwind | Use |
+| --- | --- | --- |
+| `--sg-name` | `text-sg-name` + `text-sg-name` size | Symbol names. The dominant content. |
+| `--sg-type` | `text-sg-type` + `text-sg-type` size | Type references and declaration shapes. Dominant with names. |
+| `--sg-secondary` | `text-sg-secondary` | Declaration kind, labels. Must stay quieter than names. |
+| `--sg-muted` | `text-sg-muted` | One-line summaries. |
+
+Type scale (`fontSize`): `sg-name` (0.8125rem/600), `sg-type` (0.8125rem/400),
+`sg-summary` (0.75rem), `sg-secondary` (0.6875rem), `sg-ui` (0.8125rem/500).
+Names and types are set in `font-mono`; prose is `font-sans`.
+
+Spacing: `sg-row` (row height), `sg-indent` (one hierarchy level),
+`sg-gutter`.
+
+### State roles — colour is redundant, the glyph is required
+
+Change type and decision state must **never** be communicated by colour alone.
+Each state ships as a paired token and glyph, and `globals.css` provides a
+ready-made marker class that emits the glyph through `content`, so a marker is
+never blank:
+
+| State | Class | Glyph | Colour token |
+| --- | --- | --- | --- |
+| added | `.sg-marker .sg-marker-added` | `+` | `--sg-added` |
+| removed | `.sg-marker .sg-marker-removed` | `−` (U+2212) | `--sg-removed` |
+| changed | `.sg-marker .sg-marker-changed` | `∼` (U+223C) | `--sg-changed` |
+| approved | `.sg-marker .sg-marker-approved` | `✓` | `--sg-approved` |
+| feedback requested | `.sg-marker .sg-marker-feedback` | `✎` | `--sg-feedback` |
+
+Unchanged context has **no** change marker and pending has **no** decision
+marker; absence is the third state and it must stay visually empty.
+
+The marker is decorative: give it `aria-hidden` and put the accessible name on
+the row itself, so assistive technology hears the state once, from the tree
+semantics, rather than twice.
+
+### Motion
+
+`prefers-reduced-motion: reduce` disables animations, transitions and smooth
+scrolling globally in `globals.css`. Do not re-enable motion locally.
+
+## Test harness
+
+Vitest, `environment: "jsdom"`, `globals: true`. `vitest.setup.ts` registers
+`@testing-library/jest-dom`, React Testing Library's `cleanup`, and the
+`vitest-axe` matchers (`expect(await axe(container)).toHaveNoViolations()`).
+`vitest.config.ts` merges `vite.config.ts`, so the `@/*` alias and the React
+plugin can never drift between the app build and the tests.
+
+Colocate component tests next to the component (`*.test.tsx`).
+`src/lib/utils.test.ts` is only a harness smoke test.
+
+## Path alias
+
+`@/*` → `./src/*`, wired identically in `tsconfig.json`, `tsconfig.node.json`,
+`vite.config.ts` and (through the merge) `vitest.config.ts`.

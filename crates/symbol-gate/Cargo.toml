@@ -11,18 +11,17 @@ name = "symbol-gate"
 path = "src/main.rs"
 
 [features]
-default = []
-# Declared, but not yet wired to a crate: `symbol-gate-web` has no
-# `[workspace.dependencies]` entry, and naming it here would fail to resolve the
-# whole workspace. Declaring the feature name is enough to make
-# `cfg(feature = "web")` known in `commands/serve.rs`. The review web
-# application change completes this by adding
-#     symbol-gate-web = { workspace = true, optional = true }
-# to `[dependencies]` and changing this line to `web = ["dep:symbol-gate-web"]`.
-web = []
+# On by default so an installed `symbol-gate` can serve the review application
+# without a rebuild. The web crate embeds a prebuilt static bundle and adds no
+# third-party dependency, so carrying it costs a larger binary and nothing else;
+# a build with `--no-default-features` still gets the whole command-line review
+# workflow, and `symbol-gate serve` explains what it was built without.
+default = ["web"]
+web = ["dep:symbol-gate-web"]
 
 [dependencies]
 symbol-gate-core.workspace = true
+symbol-gate-web = { workspace = true, optional = true }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -3,7 +3,7 @@
 //! Owned by worker W-HTTP. Public signatures here are frozen.
 
 use std::collections::BTreeMap;
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -252,6 +252,11 @@ fn serve_connection(stream: TcpStream, context: &Context) {
                 // error out of the server itself.
                 if let Some(response) = failure_response(&failure) {
                     let _ = response.write_to(&mut writer);
+                    // A rejected body is never read, so bytes are usually still in
+                    // flight. Closing on top of them resets the connection and the
+                    // client loses the status we just wrote, so whatever already
+                    // arrived is discarded first.
+                    drain_pending(&writer);
                 }
                 return;
             }
@@ -327,6 +332,32 @@ fn hand_off_stream(stream: EventStream, writer: &mut TcpStream, context: &Contex
     if spawned.is_err() {
         context.streams.release(id);
     }
+}
+
+/// Discard whatever the peer has already sent, without ever waiting for more.
+///
+/// Non-blocking on purpose: the worker is on its way back to the accept loop and
+/// must not spend its read timeout waiting on a client it has already answered.
+fn drain_pending(socket: &TcpStream) {
+    /// Enough for a rejected request's opening bytes; a client with more than
+    /// this outstanding is not one worth being polite to.
+    const DRAIN_LIMIT: usize = 64 * 1024;
+
+    if socket.set_nonblocking(true).is_err() {
+        return;
+    }
+    // `&TcpStream` reads from the same socket without taking ownership of it.
+    let mut source = socket;
+    let mut scratch = [0u8; 4096];
+    let mut drained = 0usize;
+    while drained < DRAIN_LIMIT {
+        match source.read(&mut scratch) {
+            Ok(0) => break,
+            Ok(read) => drained += read,
+            Err(_) => break,
+        }
+    }
+    let _ = socket.set_nonblocking(false);
 }
 
 /// The response a client's unparsable request earns, if any.
@@ -426,7 +457,7 @@ mod tests {
                 ),
                 "/boom" => return Err(Error::new(ErrorCode::Io, "/secret/path leaked")),
                 "/events" => {
-                    return match self.sink.try_subscribe(Event::new("hello", "{\"revision\":1}")) {
+                    return match self.sink.subscribe(Event::new("hello", "{\"revision\":1}")) {
                         Some(stream) => Ok(Outcome::Stream(stream)),
                         None => Ok(Outcome::Respond(
                             Response::new(Status::ServiceUnavailable).close(),
@@ -505,6 +536,15 @@ mod tests {
         fn send(&mut self, raw: &[u8]) {
             self.writer.write_all(raw).expect("write request");
             self.writer.flush().unwrap();
+        }
+
+        /// Send without requiring the peer to still be listening.
+        ///
+        /// A request the server rejects mid-read is exactly the case where the
+        /// write half dies before the last byte goes out.
+        fn send_best_effort(&mut self, raw: &[u8]) {
+            let _ = self.writer.write_all(raw);
+            let _ = self.writer.flush();
         }
 
         fn read_response(&mut self) -> Option<Parsed> {
@@ -662,15 +702,39 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_content_length_cannot_desynchronize_a_keep_alive_connection() {
+        let server = TestServer::start(config());
+        // If `+5` were read as "no body", the five bytes would still be in the
+        // stream and `GET /` would be parsed as the next request on this connection.
+        let mut conn = server.connect();
+        conn.send_best_effort(b"POST /echo HTTP/1.1\r\nContent-Length: +5\r\n\r\nGET /");
+
+        let response = conn.read_response().expect("response");
+        assert_eq!(response.status, 400);
+        assert_eq!(response.headers.get("connection").map(String::as_str), Some("close"));
+        // Nothing further is served on it: the leftover bytes get no second answer.
+        assert!(conn.read_to_end().is_empty());
+
+        for header in ["Content-Length: -5", "Content-Length: five", "Content-Length: 5.0"] {
+            let mut conn = server.connect();
+            conn.send_best_effort(format!("POST /echo HTTP/1.1\r\n{header}\r\n\r\nhello").as_bytes());
+            assert_eq!(conn.read_response().expect("response").status, 400, "accepted {header}");
+        }
+    }
+
+    #[test]
     fn oversized_request_line_and_header_block_are_rejected() {
         let server = TestServer::start(config());
 
+        // Eight times the request-line limit: rejected on the bounded read, so the
+        // rest of it is never buffered.
         let mut conn = server.connect();
         let mut raw = b"GET /".to_vec();
-        raw.extend(vec![b'a'; 32 * 1024]);
+        raw.extend(vec![b'a'; 64 * 1024]);
         raw.extend_from_slice(b" HTTP/1.1\r\n\r\n");
-        conn.send(&raw);
-        assert_eq!(conn.read_response().expect("response").status, 400);
+        conn.send_best_effort(&raw);
+        let status = conn.read_response().map(|response| response.status);
+        assert_eq!(status, Some(400), "oversized request line: {status:?}");
 
         let mut conn = server.connect();
         let mut raw = b"GET /hello HTTP/1.1\r\n".to_vec();
@@ -678,8 +742,7 @@ mod tests {
             raw.extend_from_slice(format!("X-Pad{index}: {}\r\n", "a".repeat(900)).as_bytes());
         }
         raw.extend_from_slice(b"\r\n");
-        // The server may close before the whole block is written; that is the point.
-        let _ = conn.writer.write_all(&raw);
+        conn.send_best_effort(&raw);
         let status = conn.read_response().map(|response| response.status);
         assert!(status.is_none() || status == Some(400), "{status:?}");
 

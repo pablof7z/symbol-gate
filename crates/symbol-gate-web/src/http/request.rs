@@ -654,6 +654,30 @@ mod tests {
     }
 
     #[test]
+    fn non_numeric_content_length_is_rejected_rather_than_defaulted() {
+        // Defaulting any of these to zero would leave the declared bytes in the
+        // stream, and the next keep-alive read would parse them as a request line.
+        for header in [
+            "Content-Length: +5",
+            "Content-Length: -5",
+            "Content-Length: 5.0",
+            "Content-Length: 0x5",
+            "Content-Length: five",
+            "Content-Length: 1a",
+            "Content-Length: 5 5",
+            "Content-Length:",
+            "Content-Length: 99999999999999999999999999",
+        ] {
+            let raw = format!("POST /x HTTP/1.1\r\n{header}\r\n\r\nhello");
+            let err = parse(&raw).unwrap_err();
+            assert_eq!(err.code, ErrorCode::Malformed, "accepted {header}");
+        }
+        // Leading zeros are still bare digits, so they parse as the length they are.
+        let request = parse("POST /x HTTP/1.1\r\nContent-Length: 005\r\n\r\nhello").unwrap().unwrap();
+        assert_eq!(request.body, b"hello");
+    }
+
+    #[test]
     fn smuggling_shaped_headers_are_rejected() {
         assert!(parse("GET / HTTP/1.1\r\nContent-Length : 0\r\n\r\n").is_err());
         assert!(parse("GET / HTTP/1.1\r\nHost: a\r\n b\r\n\r\n").is_err());

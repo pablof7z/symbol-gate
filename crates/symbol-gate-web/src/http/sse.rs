@@ -176,16 +176,14 @@ impl EventSink {
         self.inner.max_streams
     }
 
-    /// Take a new stream to hand back from a handler.
+    /// Take a new stream to hand back from a handler, or `None` when the stream
+    /// cap is already reached.
     ///
-    /// Registers unconditionally. Prefer [`EventSink::try_subscribe`], which
-    /// honors the stream cap and lets the handler answer 503 instead.
-    pub fn subscribe(&self, hello: Event) -> EventStream {
-        self.register(hello)
-    }
-
-    /// Take a new stream, or `None` when the stream cap is already reached.
-    pub fn try_subscribe(&self, hello: Event) -> Option<EventStream> {
+    /// `None` is a capacity answer, not a failure: the handler renders a 503 and
+    /// the client retries. Returning a bare `EventStream` would have forced the
+    /// cap to be either ignored or enforced by a panic, and neither is something
+    /// a browser should be able to trigger.
+    pub fn subscribe(&self, hello: Event) -> Option<EventStream> {
         // Counted under the same lock the registration takes, so two connections
         // arriving together cannot both see the last free slot.
         let mut subscribers = match self.inner.subscribers.lock() {
@@ -198,13 +196,12 @@ impl EventSink {
         Some(self.insert(&mut subscribers, hello))
     }
 
-    /// Register a subscriber, ignoring the cap.
-    fn register(&self, hello: Event) -> EventStream {
-        let mut subscribers = match self.inner.subscribers.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        self.insert(&mut subscribers, hello)
+    /// Deprecated alias for [`EventSink::subscribe`].
+    ///
+    /// Kept only because it was announced to callers before `subscribe` grew its
+    /// `Option`; the two are now the same function.
+    pub fn try_subscribe(&self, hello: Event) -> Option<EventStream> {
+        self.subscribe(hello)
     }
 
     /// Insert one subscriber into an already-locked registry.
@@ -371,8 +368,8 @@ mod tests {
     #[test]
     fn publish_reaches_every_subscriber() {
         let sink = EventSink::new();
-        let first = sink.subscribe(Event::new("hello", "{\"revision\":1}"));
-        let second = sink.subscribe(Event::new("hello", "{\"revision\":1}"));
+        let first = sink.subscribe(Event::new("hello", "{\"revision\":1}")).unwrap();
+        let second = sink.subscribe(Event::new("hello", "{\"revision\":1}")).unwrap();
         assert_eq!(sink.subscriber_count(), 2);
 
         sink.publish(&Event::new("session", "{\"revision\":2}"));
@@ -389,8 +386,8 @@ mod tests {
     #[test]
     fn dropping_a_stream_lowers_the_subscriber_count() {
         let sink = EventSink::new();
-        let first = sink.subscribe(Event::new("hello", "{}"));
-        let second = sink.subscribe(Event::new("hello", "{}"));
+        let first = sink.subscribe(Event::new("hello", "{}")).unwrap();
+        let second = sink.subscribe(Event::new("hello", "{}")).unwrap();
         assert_eq!(sink.subscriber_count(), 2);
         drop(second);
         assert_eq!(sink.subscriber_count(), 1);
@@ -401,7 +398,7 @@ mod tests {
     #[test]
     fn publishing_to_a_stalled_subscriber_never_blocks() {
         let sink = EventSink::new();
-        let _stalled = sink.subscribe(Event::new("hello", "{}"));
+        let _stalled = sink.subscribe(Event::new("hello", "{}")).unwrap();
         assert_eq!(sink.subscriber_count(), 1);
 
         // Far past the queue depth, with nothing ever reading the receiver.
@@ -419,15 +416,20 @@ mod tests {
     #[test]
     fn max_streams_is_enforced() {
         let sink = EventSink::with_max_streams(2);
-        let first = sink.try_subscribe(Event::new("hello", "{}"));
-        let second = sink.try_subscribe(Event::new("hello", "{}"));
+        let first = sink.subscribe(Event::new("hello", "{}"));
+        let second = sink.subscribe(Event::new("hello", "{}"));
         assert!(first.is_some() && second.is_some());
         assert!(!sink.has_capacity());
+
+        // At the cap the answer is `None`, not a panic: a browser opening one
+        // connection too many must not be able to take a thread down.
+        assert!(sink.subscribe(Event::new("hello", "{}")).is_none());
         assert!(sink.try_subscribe(Event::new("hello", "{}")).is_none());
+        assert_eq!(sink.subscriber_count(), 2, "a refused stream left a subscriber behind");
 
         drop(second);
         assert!(sink.has_capacity());
-        let third = sink.try_subscribe(Event::new("hello", "{}"));
+        let third = sink.subscribe(Event::new("hello", "{}"));
         assert!(third.is_some());
         assert_eq!(sink.subscriber_count(), 2);
     }
@@ -435,7 +437,7 @@ mod tests {
     #[test]
     fn a_closed_stream_writes_its_head_and_stops() {
         let sink = EventSink::new();
-        let stream = sink.subscribe(Event::new("hello", "{\"revision\":7}"));
+        let stream = sink.subscribe(Event::new("hello", "{\"revision\":7}")).unwrap();
         stream.closer().close();
 
         let mut out = Vec::new();

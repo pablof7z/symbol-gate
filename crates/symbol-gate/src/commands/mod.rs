@@ -5,6 +5,7 @@
 
 pub mod feedback;
 pub mod init;
+pub mod label;
 pub mod notes;
 pub mod review;
 pub mod scan;

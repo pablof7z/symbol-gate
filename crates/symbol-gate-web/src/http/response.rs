@@ -30,8 +30,20 @@ pub enum Status {
     Conflict,
     /// 413 Payload Too Large.
     PayloadTooLarge,
+    /// 422 Unprocessable Content.
+    ///
+    /// A well-formed request refused on the current state's merits — a missing
+    /// source-owned summary, a session not ready to sign. The reviewer's move,
+    /// not a client bug and not ours.
+    UnprocessableContent,
     /// 500 Internal Server Error.
     InternalServerError,
+    /// 502 Bad Gateway.
+    ///
+    /// An external process this server delegated to failed, was unavailable, or
+    /// was cancelled. Neither our fault nor the client's, so it must not read as
+    /// an application error.
+    BadGateway,
     /// 503 Service Unavailable.
     ///
     /// The one answer to a request for an event stream when every stream slot is
@@ -53,7 +65,9 @@ impl Status {
             Status::MethodNotAllowed => 405,
             Status::Conflict => 409,
             Status::PayloadTooLarge => 413,
+            Status::UnprocessableContent => 422,
             Status::InternalServerError => 500,
+            Status::BadGateway => 502,
             Status::ServiceUnavailable => 503,
         }
     }
@@ -71,7 +85,9 @@ impl Status {
             Status::MethodNotAllowed => "Method Not Allowed",
             Status::Conflict => "Conflict",
             Status::PayloadTooLarge => "Payload Too Large",
+            Status::UnprocessableContent => "Unprocessable Content",
             Status::InternalServerError => "Internal Server Error",
+            Status::BadGateway => "Bad Gateway",
             Status::ServiceUnavailable => "Service Unavailable",
         }
     }
@@ -315,8 +331,29 @@ mod tests {
 
     #[test]
     fn status_codes_and_reasons_are_stable() {
-        assert_eq!(Status::ServiceUnavailable.code(), 503);
-        assert_eq!(Status::PayloadTooLarge.code(), 413);
-        assert_eq!(Status::MethodNotAllowed.reason(), "Method Not Allowed");
+        for (status, code, reason) in [
+            (Status::Ok, 200, "OK"),
+            (Status::MethodNotAllowed, 405, "Method Not Allowed"),
+            (Status::PayloadTooLarge, 413, "Payload Too Large"),
+            (Status::UnprocessableContent, 422, "Unprocessable Content"),
+            (Status::InternalServerError, 500, "Internal Server Error"),
+            (Status::BadGateway, 502, "Bad Gateway"),
+            (Status::ServiceUnavailable, 503, "Service Unavailable"),
+        ] {
+            assert_eq!(status.code(), code);
+            assert_eq!(status.reason(), reason);
+            // Every one of these carries an error envelope the frontend renders.
+            assert!(status.allows_body());
+        }
+    }
+
+    #[test]
+    fn the_new_statuses_render_a_body_the_frontend_can_read() {
+        for status in [Status::UnprocessableContent, Status::BadGateway] {
+            let text = render(&Response::json(status, b"{\"error\":{}}".to_vec()), true);
+            assert!(text.starts_with(&format!("HTTP/1.1 {} {}\r\n", status.code(), status.reason())));
+            assert!(text.contains("Content-Length: 12\r\n"));
+            assert!(text.ends_with("{\"error\":{}}"));
+        }
     }
 }

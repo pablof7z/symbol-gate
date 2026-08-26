@@ -86,9 +86,12 @@ impl Projection {
 
 /// Project one engine snapshot into the deterministic review tree.
 ///
-/// Fails closed. A session item whose symbol is in neither surface, two items
-/// for one symbol, or a parent cycle are all errors: none of them can be
-/// rendered honestly, and a partial tree is a tree that hides review work.
+/// Fails closed with [`ErrorCode::Malformed`]. A session item whose symbol is in
+/// neither surface, two items for one symbol, and a parent cycle are all
+/// errors: none can be rendered honestly, and a partial tree is a tree that
+/// hides review work. Not `SessionMissing` — the session exists — and not
+/// `SessionStale`, whose remedy is to re-read and retry; re-reading cannot
+/// reconcile a session with surfaces it does not describe.
 pub fn project(snapshot: &EngineSnapshot) -> Result<Projection> {
     let merged = Merged::build(snapshot)?;
 
@@ -99,10 +102,10 @@ pub fn project(snapshot: &EngineSnapshot) -> Result<Projection> {
     for item in &snapshot.session.items {
         if !merged.contains(&item.symbol_key) {
             return Err(Error::new(
-                ErrorCode::SessionMissing,
+                ErrorCode::Malformed,
                 format!(
                     "review item {} concerns {}, which is in neither the current nor the \
-                     approved surface; the session is stale relative to these surfaces",
+                     approved surface; the session does not describe these surfaces",
                     item.id, item.symbol_key
                 ),
             )
@@ -472,6 +475,7 @@ mod tests {
                 previous_surface_digest: None,
                 current_surface_digest: "current".into(),
                 policy_digest: "policy".into(),
+                revision: 1,
                 items,
             },
             current,
@@ -1085,7 +1089,7 @@ mod tests {
         );
 
         let error = project(&snapshot).expect_err("a dropped item is a symbol signed unreviewed");
-        assert_eq!(error.code, ErrorCode::SessionMissing);
+        assert_eq!(error.code, ErrorCode::Malformed);
         assert!(error.message.contains("rust::pkg:absent"), "{}", error.message);
     }
 

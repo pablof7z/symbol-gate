@@ -69,6 +69,9 @@ pub enum Command {
     /// The user-local signer configuration.
     Signer(SignerArgs),
 
+    /// Signed labels attached to exact symbols.
+    Label(LabelArgs),
+
     /// Serve the review application for this repository.
     Serve(ServeArgs),
 }
@@ -89,6 +92,7 @@ impl Command {
             Command::Verify(_) => "verify".into(),
             Command::Trust(args) => format!("trust {}", args.command.name()),
             Command::Signer(args) => format!("signer {}", args.command.name()),
+            Command::Label(args) => format!("label {}", args.command.name()),
             Command::Serve(_) => "serve".into(),
         }
     }
@@ -120,6 +124,59 @@ pub struct ReviewArgs {
     /// The review subcommand; omitted, `review` opens the review application.
     #[command(subcommand)]
     pub command: Option<ReviewCommand>,
+}
+
+/// The `label` command group.
+#[derive(Debug, Args)]
+pub struct LabelArgs {
+    /// The label subcommand.
+    #[command(subcommand)]
+    pub command: LabelCommand,
+}
+
+/// A `label` subcommand.
+#[derive(Debug, Subcommand)]
+pub enum LabelCommand {
+    /// Attach labels to one exact symbol, replacing any it already carries.
+    ///
+    /// A label is part of the signed policy and part of that symbol's canonical
+    /// content, so setting one moves the policy digest — `verify` answers
+    /// `policy_changed` until the change is signed — and reopens that one symbol
+    /// for review. It never creates a parent, a grouping, or a node of any kind.
+    ///
+    /// With no values this clears the symbol's labels, exactly like `clear`.
+    Set {
+        /// Canonical symbol key, for example `rust::pkg:a/struct:B`.
+        #[arg(value_parser = parse_symbol_key)]
+        symbol_key: SymbolKey,
+        /// Label values; sorted and deduplicated before they are written.
+        value: Vec<String>,
+    },
+
+    /// Remove every label from one exact symbol.
+    Clear {
+        /// Canonical symbol key, for example `rust::pkg:a/struct:B`.
+        #[arg(value_parser = parse_symbol_key)]
+        symbol_key: SymbolKey,
+    },
+
+    /// List the labels recorded in the signed policy.
+    List {
+        /// Show only the labels attached to this exact symbol.
+        #[arg(long = "symbol", value_name = "SYMBOL_KEY", value_parser = parse_symbol_key)]
+        symbol: Option<SymbolKey>,
+    },
+}
+
+impl LabelCommand {
+    /// The stable subcommand name.
+    pub fn name(&self) -> &'static str {
+        match self {
+            LabelCommand::Set { .. } => "set",
+            LabelCommand::Clear { .. } => "clear",
+            LabelCommand::List { .. } => "list",
+        }
+    }
 }
 
 /// Arguments to `symbol-gate serve`.

@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "api_version": 1,
+  "state": "blocked",
+  "blocking": {
+    "code": "approval_evidence_invalid",
+    "message": "The signed baseline in .symbol-gate/approvals/current.json names a surface digest that no longer matches its own statement bytes. The previous surface cannot be trusted as a starting point.",
+    "remedy": "symbol-gate verify --trusted-key <path>"
+  }
+}

@@ -1,0 +1,1130 @@
+{
+  "schema_version": 1,
+  "api_version": 1,
+  "state": "ready",
+  "session": {
+    "repository": {
+      "id": "sg-d1ea8d072583d1e29986a983ce605fad",
+      "display_name": "nmp-client"
+    },
+    "mode": "change",
+    "revision": 4,
+    "surface_digest": "99c8fbdcfd04277fdc568f2b4bee7efa6d4e94955b7f1a972051cdc2ec90f135",
+    "policy_digest": "0021b15dde44dadd49bb823a28f23ca8c3dc1e20d50a1f4ad1894e6965788b73",
+    "readiness": {
+      "ready": false,
+      "pending": [
+        "item-dd3032321cd1e96f",
+        "item-75e6026c1927c597",
+        "item-f904dc537431d6ae",
+        "item-f26beb11e03d9b4b",
+        "item-7be7e2da9d183be6",
+        "item-fc5532f8426dd4b8",
+        "item-d9a89c89ac2502f8",
+        "item-376e0bee191ef2fa",
+        "item-9e42657c52c2072a",
+        "item-2351c1a25924ce9a",
+        "item-394f33f3c556c60e",
+        "item-f7cdf2230c71206c",
+        "item-21f01f3070412aef",
+        "item-62842053227e7d03",
+        "item-1fcf6232887e03ef",
+        "item-d9a32f06658c4090",
+        "item-6ae540891dbaf136",
+        "item-f78e4c5392436ec8"
+      ],
+      "feedback_requested": [
+        "item-cdb8b5127c3abcab"
+      ],
+      "incomplete": [
+        "item-f26beb11e03d9b4b"
+      ],
+      "blocking_reason": "18 items are still awaiting a decision, 1 item has unresolved feedback, and 1 symbol is missing a required summary."
+    },
+    "nodes": [
+      {
+        "key": "ts::pkg:@nmp%2Fclient",
+        "parent_key": null,
+        "name": "@nmp/client",
+        "kind": "package",
+        "visibility": "public",
+        "summary": "Browser client for relay addressing and NIP-29 groups.",
+        "shape": {
+          "form": "container",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": true
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:legacy",
+        "parent_key": "ts::pkg:@nmp%2Fclient",
+        "name": "legacy",
+        "kind": "namespace",
+        "visibility": "public",
+        "summary": "Pre-NIP-29 group shapes retained for migration.",
+        "shape": {
+          "form": "container",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "removed",
+        "reviewable": true,
+        "item_id": "item-dd3032321cd1e96f",
+        "has_children": true
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:legacy/class:LegacyGroup",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:legacy",
+        "name": "LegacyGroup",
+        "kind": "class",
+        "visibility": "public",
+        "summary": "A group as it was modelled before NIP-29.",
+        "shape": {
+          "form": "type_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "removed",
+        "reviewable": true,
+        "item_id": "item-0a97c34fed13d1ca",
+        "has_children": true
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:legacy/class:LegacyGroup/prop:id",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:legacy/class:LegacyGroup",
+        "name": "id",
+        "kind": "property",
+        "visibility": "public",
+        "summary": "Unscoped group name.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "string",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "removed",
+        "reviewable": true,
+        "item_id": "item-75e6026c1927c597",
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29",
+        "parent_key": "ts::pkg:@nmp%2Fclient",
+        "name": "nip29",
+        "kind": "namespace",
+        "visibility": "public",
+        "summary": "NIP-29 group vocabulary.",
+        "shape": {
+          "form": "container",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-38303657dca3fe03",
+        "has_children": true
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/alias:GroupEvent",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29",
+        "name": "GroupEvent",
+        "kind": "type_alias",
+        "visibility": "public",
+        "summary": "Every event kind that changes group membership.",
+        "shape": {
+          "form": "type_decl",
+          "declared_type": "JoinEvent | LeaveEvent | BanEvent",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "JoinEvent",
+            "target": {
+              "kind": "unresolved"
+            }
+          },
+          {
+            "role": "declared_type",
+            "text": "LeaveEvent",
+            "target": {
+              "kind": "unresolved"
+            }
+          },
+          {
+            "role": "declared_type",
+            "text": "BanEvent",
+            "target": {
+              "kind": "unresolved"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-f904dc537431d6ae",
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/alias:GroupId",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29",
+        "name": "GroupId",
+        "kind": "type_alias",
+        "visibility": "public",
+        "summary": "A group identifier scoped to the relay that hosts it.",
+        "shape": {
+          "form": "type_decl",
+          "declared_type": "string & { readonly __brand: unique symbol }",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-b57259eacecda337",
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/iface:GroupStore",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29",
+        "name": "GroupStore",
+        "kind": "interface",
+        "visibility": "public",
+        "summary": null,
+        "shape": {
+          "form": "contract_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-f26beb11e03d9b4b",
+        "has_children": true
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/iface:GroupStore/method:load",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29/iface:GroupStore",
+        "name": "load",
+        "kind": "method",
+        "visibility": "public",
+        "summary": "Load one group, or nothing when the store has never seen it.",
+        "shape": {
+          "form": "callable",
+          "return_type": "Promise<SimpleGroup | undefined>",
+          "arity": 1,
+          "modifiers": [
+            "async"
+          ],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "return_type",
+            "text": "SimpleGroup",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-7be7e2da9d183be6",
+        "has_children": true
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/iface:GroupStore/method:load/param:groupId",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29/iface:GroupStore/method:load",
+        "name": "groupId",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": "Group to load.",
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "GroupId",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "GroupId",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/alias:GroupId"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-fc5532f8426dd4b8",
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29",
+        "name": "SimpleGroup",
+        "kind": "class",
+        "visibility": "public",
+        "summary": "A NIP-29 group with a single owner and one home relay.",
+        "shape": {
+          "form": "type_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "implements",
+            "text": "Serializable",
+            "target": {
+              "kind": "external",
+              "moniker": "npm:@nmp/core@3.1::Serializable"
+            }
+          }
+        ],
+        "labels": [
+          "groups"
+        ],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-d9a89c89ac2502f8",
+        "has_children": true
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/tparam:TRelay",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup",
+        "name": "TRelay",
+        "kind": "type_parameter",
+        "visibility": "unspecified",
+        "summary": "Relay representation this group is addressed by.",
+        "shape": {
+          "form": "parameter_decl",
+          "modifiers": [],
+          "bounds": [
+            "RelayUrl"
+          ]
+        },
+        "type_references": [
+          {
+            "role": "bound",
+            "text": "RelayUrl",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-376e0bee191ef2fa",
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/ctor:constructor",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup",
+        "name": "constructor",
+        "kind": "constructor",
+        "visibility": "public",
+        "summary": "Build a group from its home relay.",
+        "shape": {
+          "form": "callable",
+          "arity": 1,
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-9e42657c52c2072a",
+        "has_children": true
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/ctor:constructor/param:relay",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/ctor:constructor",
+        "name": "relay",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": null,
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "TRelay",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-2351c1a25924ce9a",
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/prop:members",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup",
+        "name": "members",
+        "kind": "property",
+        "visibility": "private",
+        "summary": "Public keys currently inside the group.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "ReadonlySet<string>",
+          "modifiers": [
+            "readonly"
+          ],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-394f33f3c556c60e",
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/prop:relay",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup",
+        "name": "relay",
+        "kind": "property",
+        "visibility": "protected",
+        "summary": "Relay that owns this group's state.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "TRelay",
+          "modifiers": [
+            "readonly"
+          ],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-f7cdf2230c71206c",
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#0",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup",
+        "name": "publish",
+        "kind": "method",
+        "visibility": "public",
+        "summary": "Announce this group to one relay.",
+        "shape": {
+          "form": "callable",
+          "return_type": "Promise<void>",
+          "arity": 1,
+          "modifiers": [
+            "async"
+          ],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [
+          "publish"
+        ],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-21f01f3070412aef",
+        "has_children": true
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#0/param:relay",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#0",
+        "name": "relay",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": "Relay the announcement is offered to.",
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "RelayUrl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "RelayUrl",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-62842053227e7d03",
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#1",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup",
+        "name": "publish",
+        "kind": "method",
+        "visibility": "public",
+        "summary": "Announce this group to a relay set.",
+        "shape": {
+          "form": "callable",
+          "return_type": "Promise<void>",
+          "arity": 2,
+          "modifiers": [
+            "async"
+          ],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [
+          "publish"
+        ],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-1fcf6232887e03ef",
+        "has_children": true
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#1/param:relays",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#1",
+        "name": "relays",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": "Relays the announcement is offered to.",
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "readonly RelayUrl[]",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "RelayUrl",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-d9a32f06658c4090",
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#1/param:options",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#1",
+        "name": "options",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": "Timeout and retry behaviour.",
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "PublishOptions",
+          "default_value": "{}",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "PublishOptions",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "ts::pkg:@nmp%2Fclient/ns:relay/iface:PublishOptions"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-6ae540891dbaf136",
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:relay",
+        "parent_key": "ts::pkg:@nmp%2Fclient",
+        "name": "relay",
+        "kind": "namespace",
+        "visibility": "public",
+        "summary": "Relay addresses and publishing options.",
+        "shape": {
+          "form": "container",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": true
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:relay/iface:PublishOptions",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:relay",
+        "name": "PublishOptions",
+        "kind": "interface",
+        "visibility": "public",
+        "summary": "How hard the client tries before reporting a publish failure.",
+        "shape": {
+          "form": "contract_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-cdb8b5127c3abcab",
+        "has_children": true
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:relay/iface:PublishOptions/prop:retries",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:relay/iface:PublishOptions",
+        "name": "retries",
+        "kind": "property",
+        "visibility": "public",
+        "summary": "How many times a refused publish is retried.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "number",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:relay/iface:PublishOptions/prop:timeoutMs",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:relay/iface:PublishOptions",
+        "name": "timeoutMs",
+        "kind": "property",
+        "visibility": "public",
+        "summary": "How long to wait before giving up.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "number | undefined",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-f78e4c5392436ec8",
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:relay",
+        "name": "RelayUrl",
+        "kind": "class",
+        "visibility": "public",
+        "summary": "A validated relay websocket address.",
+        "shape": {
+          "form": "type_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": true
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl/prop:host",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl",
+        "name": "host",
+        "kind": "property",
+        "visibility": "public",
+        "summary": "Host portion of the relay address, without a scheme.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "string",
+          "modifiers": [
+            "readonly"
+          ],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl/prop:secure",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl",
+        "name": "secure",
+        "kind": "property",
+        "visibility": "public",
+        "summary": "Whether the connection must be TLS.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "boolean",
+          "modifiers": [
+            "readonly"
+          ],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-99920ef921a3e1a2",
+        "has_children": false
+      },
+      {
+        "key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl/method:toString",
+        "parent_key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl",
+        "name": "toString",
+        "kind": "method",
+        "visibility": "public",
+        "summary": "Render the address as a websocket URL.",
+        "shape": {
+          "form": "callable",
+          "return_type": "string",
+          "arity": 0,
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      }
+    ],
+    "items": [
+      {
+        "id": "item-dd3032321cd1e96f",
+        "digest": "dd3032321cd1e96fe407dfe048994c32735c37e6f8bba452481a2bd645f64705",
+        "operation": "removed",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:legacy",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/20baca3c3bc6b05ce3de3148755c3272.md"
+      },
+      {
+        "id": "item-0a97c34fed13d1ca",
+        "digest": "0a97c34fed13d1ca0208bbe2306c5fe54f0fc3bbe93474a09857d8ec6277bf5b",
+        "operation": "removed",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:legacy/class:LegacyGroup",
+        "decision": "approved",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/da1b4a0da9f485809eb9230efd528b8d.md"
+      },
+      {
+        "id": "item-75e6026c1927c597",
+        "digest": "75e6026c1927c59769d0003c22005c83ad1d15804c334e2067b1c2957a29f57f",
+        "operation": "removed",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:legacy/class:LegacyGroup/prop:id",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/0c2600d39109ef0cdeacfd8397eb5eba.md"
+      },
+      {
+        "id": "item-38303657dca3fe03",
+        "digest": "38303657dca3fe037f37d6597e3f85446892dd6f17515d39a8477d1a11f2ead7",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29",
+        "decision": "approved",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/e47122b2f632d62fd3c41e110bb62e08.md"
+      },
+      {
+        "id": "item-f904dc537431d6ae",
+        "digest": "f904dc537431d6ae0908f404d037254dc43a1dd0926d03262386fb421fd6c9b4",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/alias:GroupEvent",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/4a899c17d19cb7b35a50372cdc90de2a.md"
+      },
+      {
+        "id": "item-b57259eacecda337",
+        "digest": "b57259eacecda33736b7ab5e8ffa5a9f96220eb4377de86ce0f6f449d16ea81b",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/alias:GroupId",
+        "decision": "approved",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/6ebc2542881523dbc9ca16de31545ea8.md"
+      },
+      {
+        "id": "item-d9a89c89ac2502f8",
+        "digest": "d9a89c89ac2502f8a971939a6b9dc524b5af0864beb5aac5e4453d41975d1014",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [
+          {
+            "message": "This distinction looks unnecessary. Can these concepts be combined with `Group`?"
+          }
+        ],
+        "note_path": ".symbol-gate/notes/c2091f3c7512d4ef617e2b059921e0ce.md"
+      },
+      {
+        "id": "item-9e42657c52c2072a",
+        "digest": "9e42657c52c2072a11b9c9699963844b51e0707b08504bba4ab8798601999fd8",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/ctor:constructor",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/1be3a50997be50c6162596a4594a02aa.md"
+      },
+      {
+        "id": "item-2351c1a25924ce9a",
+        "digest": "2351c1a25924ce9a7d92a851a8ea7c2d1eded3b288a68a91bb2969e814788edb",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/ctor:constructor/param:relay",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/8fe2baaec441994c6c79ffdf99cfed06.md"
+      },
+      {
+        "id": "item-21f01f3070412aef",
+        "digest": "21f01f3070412aef92e65f0a8fbc6a2331e247857f759cdadf28648b96239231",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#0",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/e1e8d310a6e31ffa466faee71b02df1c.md"
+      },
+      {
+        "id": "item-62842053227e7d03",
+        "digest": "62842053227e7d039ff59897ac43c6f416ae8896682f1e50b0620e644c079d22",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#0/param:relay",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/56a27a116b6bfaf823a68bff90cef0a1.md"
+      },
+      {
+        "id": "item-1fcf6232887e03ef",
+        "digest": "1fcf6232887e03ef969ad46a6353b25c348e0276cf15ce20360c2eb13b665cb7",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#1",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/c50612c976b0e6a4a01f83a8bf5409b2.md"
+      },
+      {
+        "id": "item-6ae540891dbaf136",
+        "digest": "6ae540891dbaf136f2a265bb13e7614763f8e8e86a6e784e84671f7fccbe8504",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#1/param:options",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/31c74518721a8d501d94c030e5060ba7.md"
+      },
+      {
+        "id": "item-d9a32f06658c4090",
+        "digest": "d9a32f06658c409077019c477e349a172fb690cb1e86122cf9a98c3f11167e42",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/method:publish#1/param:relays",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/242d7e925f0e9980eb5c209cfe537072.md"
+      },
+      {
+        "id": "item-394f33f3c556c60e",
+        "digest": "394f33f3c556c60e6ea8f92094f2637df6850dc437c5eaed80793f0ef6db0ecf",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/prop:members",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/ce321e00f82fa551514beb1ca7ef640a.md"
+      },
+      {
+        "id": "item-f7cdf2230c71206c",
+        "digest": "f7cdf2230c71206c2dbddba76d600dd86f9e9906209ecb1fea1565324c039ec5",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/prop:relay",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/91476bcb56cf5a8be23ae3648c275bff.md"
+      },
+      {
+        "id": "item-376e0bee191ef2fa",
+        "digest": "376e0bee191ef2fa7da20ca5420b0becc751cf4258fa6635dc20b0e5f5ba5b60",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/class:SimpleGroup/tparam:TRelay",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/09c602015294d6fb9911ae946f640e92.md"
+      },
+      {
+        "id": "item-f26beb11e03d9b4b",
+        "digest": "f26beb11e03d9b4bc6d806a65b00d3828efac6faf7e35ba9e9d8ad046f9a5fe8",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/iface:GroupStore",
+        "decision": "pending",
+        "approvable": false,
+        "completeness": {
+          "state": "missing_summary",
+          "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/iface:GroupStore"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/7b7cfc028fa7ad388ec26850d716d8f0.md"
+      },
+      {
+        "id": "item-7be7e2da9d183be6",
+        "digest": "7be7e2da9d183be6b8635681a7aec2d4fb477c691426c24d5f86b1a9697ac9df",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/iface:GroupStore/method:load",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/43bba3414018a7f170a41542fb6c7dad.md"
+      },
+      {
+        "id": "item-fc5532f8426dd4b8",
+        "digest": "fc5532f8426dd4b89e37287c27385be2445470503af775bcc88d5c910b18a149",
+        "operation": "added",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:nip29/iface:GroupStore/method:load/param:groupId",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/47a04d7351b79bef59416643a56f72aa.md"
+      },
+      {
+        "id": "item-99920ef921a3e1a2",
+        "digest": "99920ef921a3e1a25e9d6a64326dcfe4d8adf380bc2e13091ef2ee455907605a",
+        "operation": "changed",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:relay/class:RelayUrl/prop:secure",
+        "decision": "approved",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [
+          {
+            "field": "visibility",
+            "before": "private",
+            "after": "public"
+          }
+        ],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/b4f4c37cfd263268108dc05f65849b45.md"
+      },
+      {
+        "id": "item-cdb8b5127c3abcab",
+        "digest": "cdb8b5127c3abcab8cf3673b2b7cc9010bbc8018577540cef55dadf755db0d22",
+        "operation": "changed",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:relay/iface:PublishOptions",
+        "decision": "feedback_requested",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [
+          {
+            "field": "summary",
+            "before": "Options for publishing.",
+            "after": "How hard the client tries before reporting a publish failure."
+          }
+        ],
+        "feedback": {
+          "message": "Find a name that makes the role obvious without this extra terminology — `PublishOptions` says nothing that `PublishPolicy` would not say better."
+        },
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/ace53429cb1b606b2654e606175d81e5.md"
+      },
+      {
+        "id": "item-f78e4c5392436ec8",
+        "digest": "f78e4c5392436ec8c3f1ac17c3b732b2dfb3a527a3a6f24b49761510f69f18f2",
+        "operation": "changed",
+        "symbol_key": "ts::pkg:@nmp%2Fclient/ns:relay/iface:PublishOptions/prop:timeoutMs",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [
+          {
+            "field": "shape.declared_type",
+            "before": "number",
+            "after": "number | undefined"
+          }
+        ],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/b1653feb7eafa2a9512bd947ce3ffd2c.md"
+      }
+    ]
+  }
+}

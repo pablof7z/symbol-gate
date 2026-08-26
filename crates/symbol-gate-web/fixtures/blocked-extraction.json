@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "api_version": 1,
+  "state": "blocked",
+  "blocking": {
+    "code": "extraction_failed",
+    "message": "The rust extractor exited with status 101 while indexing crates/nmp-nip29/src/simple_group.rs. No surface was produced, so there is nothing to review.",
+    "remedy": "symbol-gate scan"
+  }
+}

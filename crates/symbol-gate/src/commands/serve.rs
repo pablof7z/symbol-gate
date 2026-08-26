@@ -4,11 +4,6 @@
 //! carries no server: the web crate is optional, and a binary built without it
 //! says so rather than pretending to serve.
 
-// The `web` feature is declared by the symbol-gate-web change rather than by
-// this crate's manifest, so `cfg(feature = "web")` is an unknown value here
-// until that lands. Remove this once the feature exists.
-#![allow(unexpected_cfgs)]
-
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -55,14 +50,23 @@ pub fn serve(ctx: &Ctx, port: Option<u16>, open_browser: bool) -> Result<Outcome
     )
 }
 
-// The `web` feature and its dependency are declared by the symbol-gate-web change.
+// The `web` feature's dependency is declared by the symbol-gate-web change.
+//
+// `serve` returns `symbol_gate_core::Result`, not `anyhow::Result`: letting the
+// core error survive the boundary keeps its `ErrorCode` intact for the exit-code
+// mapping instead of flattening it into a string. `?` coerces it here.
 #[cfg(feature = "web")]
 fn launch_review_server(
     repo_root: PathBuf,
     open_browser: bool,
     port: Option<u16>,
 ) -> anyhow::Result<()> {
-    symbol_gate_web::serve(symbol_gate_web::ReviewServerOptions { repo_root, open_browser, port })
+    symbol_gate_web::serve(symbol_gate_web::ReviewServerOptions {
+        repo_root,
+        open_browser,
+        port,
+    })?;
+    Ok(())
 }
 
 #[cfg(not(feature = "web"))]

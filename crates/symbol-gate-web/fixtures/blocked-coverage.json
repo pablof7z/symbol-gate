@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "api_version": 1,
+  "state": "blocked",
+  "blocking": {
+    "code": "coverage_uncovered",
+    "message": "3 in-scope source files are claimed by no configured extractor: crates/nmp-nip29/build.rs, scripts/gen_relays.py, web/src/relay.ts. Reviewing now would sign a surface that silently omits them.",
+    "remedy": "symbol-gate status"
+  }
+}

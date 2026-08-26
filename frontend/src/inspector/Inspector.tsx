@@ -1,0 +1,444 @@
+import * as React from "react";
+
+import { Button } from "@/components/ui/button";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { cn } from "@/lib/utils";
+
+import { CanonicalFacts, FactList, FactRow, FactValue } from "./CanonicalFacts";
+import type {
+  ReviewItemView,
+  Shape,
+  SymbolAncestor,
+  SymbolKind,
+  SymbolView,
+  TreeNode,
+  TypeRefRole,
+  TypeReference,
+  Visibility,
+} from "./deps";
+import { buildTypeResolver, firstResolver, visibilityLabel } from "./factFormat";
+import type { TypeResolver } from "./factFormat";
+import { InspectorTabs } from "./InspectorTabs";
+import type { InspectorTab } from "./InspectorTabs";
+import { SymbolHeader } from "./SymbolHeader";
+
+/** What the panel is currently describing. */
+export type InspectorSubject =
+  /** Nothing selected. */
+  | { kind: "empty" }
+  /**
+   * A row of the projected tree. `item` is the review item the node names
+   * through `item_id`, or `null` for unchanged context.
+   */
+  | { kind: "node"; node: TreeNode; item?: ReviewItemView | null }
+  /**
+   * A symbol reached by following a type reference, from `GET /symbol`. `item`
+   * is non-null when that symbol is itself a current review item, in which case
+   * its ordinary decision controls apply.
+   */
+  | { kind: "symbol"; symbol: SymbolView; item?: ReviewItemView | null };
+
+/** Passed to the approval and feedback controls owned by F-DECISIONS. */
+export interface DecisionSlotContext {
+  /**
+   * The one item this panel decides. There is never a second: no parent, child,
+   * sibling, label peer, or referenced type is represented here.
+   */
+  item: ReviewItemView;
+  symbolKey: string;
+  symbolName: string;
+}
+
+/** Passed to the Markdown note editor owned by F-NOTES. */
+export interface NotesSlotContext {
+  symbolKey: string;
+  symbolName: string;
+  /** `note_path` from the item, when the selected symbol has one. */
+  notePath: string | null;
+}
+
+/** Passed to the inline labels / label popover owned by F-NOTES. */
+export interface LabelsSlotContext {
+  symbolKey: string;
+  labels: string[];
+  /**
+   * False for a symbol that comes from the approved surface — a removed node or
+   * an approved-surface reference. A label edit regenerates a *current* item,
+   * so there is nothing to regenerate for those.
+   */
+  editable: boolean;
+}
+
+export interface InspectorSlots {
+  /**
+   * Rendered at the end of the Review tab, and **only** when the subject
+   * resolves to a review item. Unchanged context and out-of-projection
+   * references never call it, which is how the panel guarantees it exposes no
+   * approval action for them.
+   */
+  renderDecisions?: (context: DecisionSlotContext) => React.ReactNode;
+  /**
+   * Rendered as the Notes tab's content. When it is absent the Notes tab is not
+   * rendered at all — an empty second tab would be chrome.
+   */
+  renderNotes?: (context: NotesSlotContext) => React.ReactNode;
+  /** Rendered in the header in place of the plain label list. */
+  renderLabels?: (context: LabelsSlotContext) => React.ReactNode;
+}
+
+export interface InspectorProps {
+  subject: InspectorSubject;
+  slots?: InspectorSlots;
+  /** Controlled tab. Hoist it so the Sheet/split swap keeps the reviewer's tab. */
+  tab?: InspectorTab;
+  defaultTab?: InspectorTab;
+  onTabChange?: (tab: InspectorTab) => void;
+  /**
+   * Resolves a type name that appears inside a canonical value to a symbol key.
+   *
+   * The panel already resolves the selected symbol's own `type_references`.
+   * Pass this to resolve names the selected symbol does not reference — most
+   * importantly the *before* side of a change, whose types belong to the
+   * previous surface. It is consulted after the local references.
+   */
+  resolveType?: TypeResolver;
+  /** Opens a symbol by canonical key. Type names are inert without it. */
+  onNavigateToSymbol?: (symbolKey: string) => void;
+  /**
+   * Returns to the previously inspected symbol. Rendered as a control whenever
+   * it is supplied. Tree scroll and expansion are untouched because the panel
+   * neither owns nor re-renders the tree.
+   */
+  onNavigateBack?: () => void;
+  backLabel?: string;
+  className?: string;
+}
+
+interface Resolved {
+  key: string;
+  name: string;
+  symbolKind: SymbolKind;
+  visibility: Visibility;
+  summary: string | null;
+  shape: Shape;
+  typeReferences: TypeReference[];
+  labels: string[];
+  /** Non-null only when the tree does not already show the ancestry. */
+  ancestors: SymbolAncestor[] | null;
+  inProjection: boolean;
+  /** From the current surface rather than the approved one. */
+  current: boolean;
+  item: ReviewItemView | null;
+}
+
+function resolveSubject(subject: InspectorSubject): Resolved | null {
+  if (subject.kind === "empty") return null;
+
+  if (subject.kind === "node") {
+    const { node } = subject;
+    return {
+      key: node.key,
+      name: node.name,
+      symbolKind: node.kind,
+      visibility: node.visibility,
+      summary: node.summary,
+      shape: node.shape,
+      typeReferences: node.type_references,
+      labels: node.labels,
+      // A projected node's ancestors are the rows above it in the tree. The
+      // panel repeating them would be the duplicated qualified path the design
+      // rules out.
+      ancestors: null,
+      inProjection: true,
+      current: node.presence === "current",
+      item: subject.item ?? null,
+    };
+  }
+
+  const { symbol } = subject;
+  return {
+    key: symbol.key,
+    name: symbol.name,
+    symbolKind: symbol.kind,
+    visibility: symbol.visibility,
+    summary: symbol.summary,
+    shape: symbol.shape,
+    typeReferences: symbol.type_references,
+    labels: symbol.labels,
+    // Outside the projection there is no hierarchy on screen to read the
+    // ancestry from, so showing it is the only way to disambiguate the name.
+    ancestors: symbol.in_projection ? null : symbol.ancestors,
+    inProjection: symbol.in_projection,
+    current: symbol.source === "current",
+    item: subject.item ?? null,
+  };
+}
+
+// Roles the tree row already renders as part of the symbol's compact shape.
+// Repeating them in the panel would say nothing the reviewer cannot see.
+const ROLES_ALREADY_IN_ROW: readonly TypeRefRole[] = ["declared_type", "return_type", "payload"];
+
+const ROLE_LABELS: Readonly<Record<TypeRefRole, string>> = {
+  declared_type: "type",
+  return_type: "returns",
+  payload: "payload",
+  bound: "bounds",
+  implements: "implements",
+  extends: "extends",
+};
+
+const ROLE_ORDER: readonly TypeRefRole[] = [
+  "declared_type",
+  "return_type",
+  "payload",
+  "bound",
+  "implements",
+  "extends",
+];
+
+/**
+ * The selected-symbol panel.
+ *
+ * It is secondary to the tree by construction: it holds the selected symbol's
+ * decision, the canonical facts that actually changed, notes, labels and type
+ * navigation, and nothing else. No source path, no line number, no copied
+ * declaration, no generated rationale, no importance score, no related-symbols
+ * section, and no control for any item other than the selected one.
+ */
+export function Inspector({
+  subject,
+  slots,
+  tab,
+  defaultTab = "review",
+  onTabChange,
+  resolveType,
+  onNavigateToSymbol,
+  onNavigateBack,
+  backLabel = "Back",
+  className,
+}: InspectorProps) {
+  const resolved = resolveSubject(subject);
+
+  const localResolver = React.useMemo(
+    () => buildTypeResolver(resolved?.typeReferences ?? []),
+    [resolved?.typeReferences],
+  );
+  const resolver = React.useMemo(
+    () => (resolveType === undefined ? localResolver : firstResolver(localResolver, resolveType)),
+    [localResolver, resolveType],
+  );
+
+  const back =
+    onNavigateBack === undefined ? null : (
+      <Button
+        variant="ghost"
+        size="sm"
+        className="-ml-2 h-6 self-start px-2 text-[0.6875rem] text-[hsl(var(--sg-secondary))]"
+        onClick={onNavigateBack}
+        data-testid="inspector-back"
+      >
+        {backLabel}
+      </Button>
+    );
+
+  if (resolved === null) {
+    return (
+      <section
+        aria-label="Selected symbol"
+        className={cn("flex h-full min-h-0 flex-col p-4", className)}
+        data-testid="inspector"
+        data-state="empty"
+      >
+        {back}
+        <p
+          className="text-[0.75rem] text-[hsl(var(--sg-muted))]"
+          data-testid="inspector-empty"
+        >
+          Select a symbol.
+        </p>
+      </section>
+    );
+  }
+
+  const { item } = resolved;
+  const navigation = {
+    resolveType: resolver,
+    ...(onNavigateToSymbol !== undefined ? { onNavigateToSymbol } : {}),
+  };
+
+  const facts = symbolFacts(resolved, navigation);
+
+  const reviewContent = (
+    <div className="space-y-4" data-testid="inspector-review">
+      {item !== null && item.changes.length > 0 ? (
+        <CanonicalFacts changes={item.changes} {...navigation} />
+      ) : null}
+
+      {facts.length > 0 ? (
+        <section aria-label="Symbol facts">
+          <FactList testId="symbol-facts">{facts}</FactList>
+        </section>
+      ) : null}
+
+      {item === null ? (
+        <p
+          className="text-[0.6875rem] text-[hsl(var(--sg-muted))]"
+          data-testid="inspector-read-only"
+        >
+          {resolved.inProjection
+            ? "Unchanged context. Nothing to decide here."
+            : "Not part of the current review."}
+        </p>
+      ) : (
+        slots?.renderDecisions?.({
+          item,
+          symbolKey: resolved.key,
+          symbolName: resolved.name,
+        })
+      )}
+    </div>
+  );
+
+  const notesSlot = slots?.renderNotes;
+
+  return (
+    <section
+      aria-label="Selected symbol"
+      className={cn("flex h-full min-h-0 flex-col gap-3 p-4", className)}
+      data-testid="inspector"
+      data-symbol-key={resolved.key}
+      data-in-projection={resolved.inProjection}
+      data-reviewable={item !== null}
+    >
+      {back}
+
+      <SymbolHeader
+        name={resolved.name}
+        kind={resolved.symbolKind}
+        summary={resolved.summary}
+        summaryMissing={item?.completeness.state === "missing_summary"}
+        operation={item?.operation ?? null}
+        labels={resolved.labels}
+        {...(resolved.ancestors !== null ? { ancestors: resolved.ancestors } : {})}
+        {...(slots?.renderLabels !== undefined
+          ? {
+              labelsSlot: slots.renderLabels({
+                symbolKey: resolved.key,
+                labels: resolved.labels,
+                editable: resolved.current,
+              }),
+            }
+          : {})}
+      />
+
+      <ScrollArea className="min-h-0 flex-1">
+        {notesSlot === undefined ? (
+          reviewContent
+        ) : (
+          <InspectorTabs
+            {...(tab !== undefined ? { value: tab } : { defaultValue: defaultTab })}
+            {...(onTabChange !== undefined ? { onValueChange: onTabChange } : {})}
+            review={reviewContent}
+            notes={
+              <div data-testid="inspector-notes">
+                {notesSlot({
+                  symbolKey: resolved.key,
+                  symbolName: resolved.name,
+                  notePath: item?.note_path ?? null,
+                })}
+              </div>
+            }
+          />
+        )}
+      </ScrollArea>
+    </section>
+  );
+}
+
+/**
+ * The canonical facts the tree row cannot carry.
+ *
+ * Row anatomy already shows name, compact shape, kind, labels and summary, so
+ * none of those appear here. What is left is visibility, modifiers, bounds and
+ * default value — and, only when there is no tree row to read them from, the
+ * declared/return/payload types and the parameter count.
+ */
+function symbolFacts(
+  resolved: Resolved,
+  navigation: { resolveType: TypeResolver; onNavigateToSymbol?: (key: string) => void },
+): React.ReactNode[] {
+  const rows: React.ReactNode[] = [];
+  const { shape, inProjection } = resolved;
+
+  const visibility = visibilityLabel(resolved.visibility);
+  if (visibility !== null) {
+    rows.push(
+      <FactRow key="visibility" label="visibility">
+        <span className="font-mono">{visibility}</span>
+      </FactRow>,
+    );
+  }
+
+  if (shape.modifiers.length > 0) {
+    rows.push(
+      <FactRow key="modifiers" label="modifiers">
+        <span className="font-mono">{shape.modifiers.join(" ")}</span>
+      </FactRow>,
+    );
+  }
+
+  const byRole = new Map<TypeRefRole, TypeReference[]>();
+  for (const reference of resolved.typeReferences) {
+    if (inProjection && ROLES_ALREADY_IN_ROW.includes(reference.role)) continue;
+    const existing = byRole.get(reference.role);
+    if (existing === undefined) byRole.set(reference.role, [reference]);
+    else existing.push(reference);
+  }
+
+  for (const role of ROLE_ORDER) {
+    const references = byRole.get(role);
+    if (references === undefined || references.length === 0) continue;
+    rows.push(
+      <FactRow key={`role-${role}`} label={ROLE_LABELS[role]}>
+        <span data-testid="type-reference" data-role={role}>
+          {references.map((reference, index) => (
+            <React.Fragment key={`${reference.text}-${index}`}>
+              {index > 0 ? <span aria-hidden="true">, </span> : null}
+              <FactValue value={reference.text} {...navigation} />
+            </React.Fragment>
+          ))}
+        </span>
+      </FactRow>,
+    );
+  }
+
+  // `shape.bounds` restates the `bound` references as plain strings; when the
+  // navigable form is present the plain one would be the same fact twice.
+  if (shape.bounds.length > 0 && !byRole.has("bound")) {
+    rows.push(
+      <FactRow key="bounds" label="bounds">
+        <span className="font-mono">{shape.bounds.join(" + ")}</span>
+      </FactRow>,
+    );
+  }
+
+  if (shape.default_value !== undefined && shape.default_value.length > 0) {
+    rows.push(
+      <FactRow key="default" label="default value">
+        <span className="font-mono">{shape.default_value}</span>
+      </FactRow>,
+    );
+  }
+
+  // In the projection every named parameter is its own row, so the count is
+  // already on screen.
+  if (!inProjection && shape.arity !== undefined) {
+    rows.push(
+      <FactRow key="arity" label="parameter count">
+        <span className="font-mono">{String(shape.arity)}</span>
+      </FactRow>,
+    );
+  }
+
+  return rows;
+}

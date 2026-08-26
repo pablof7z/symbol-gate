@@ -1,0 +1,2249 @@
+{
+  "schema_version": 1,
+  "api_version": 1,
+  "state": "ready",
+  "session": {
+    "repository": {
+      "id": "sg-c67f21b612490ba6701f26a6049c8a2b",
+      "display_name": "nostr-mesh-protocol"
+    },
+    "mode": "change",
+    "revision": 7,
+    "surface_digest": "8370f295c8d9938721d7c9664e3d30e07909dfe9624df75e90a4621b5d00cddc",
+    "policy_digest": "350bba9c3c76be5c6249c97e3e4a2edb52b5f72fb3ee18538d30ba5c2d23866c",
+    "readiness": {
+      "ready": false,
+      "pending": [
+        "item-cfc78008fc6e9f1e",
+        "item-77eee5aedc26944d",
+        "item-e0dcb75be70809b9",
+        "item-d80a03784c815eae",
+        "item-3dd4f052946d9e1c",
+        "item-0bc338df5242f1c5",
+        "item-f45f87aefbea874d",
+        "item-5bc2e2af7399f330",
+        "item-ccdb9e29df3c8ac9",
+        "item-2b382ad09b5b9138",
+        "item-87ae71d5f365599e",
+        "item-adbac48be7a24ede",
+        "item-23c2fba2f6ad6ffe",
+        "item-3f115acde31106bf",
+        "item-e87d1c10341221ab",
+        "item-66d7cbff0e36d3a5",
+        "item-42fb3054c6c188d5",
+        "item-e50318ac582f3887",
+        "item-72009437074c58b6",
+        "item-353109e0388c25f8",
+        "item-80346bfb8bbf039c",
+        "item-3cbe66dc67a2e721",
+        "item-98a474f9e89b64f6",
+        "item-9117fb26729b56cc",
+        "item-0828bace979c4e6a",
+        "item-65ed4ac285e9cee3",
+        "item-39c68999d93a95c9",
+        "item-a700e37ef3afb08d",
+        "item-b46577d383450366",
+        "item-15570318b78f1554"
+      ],
+      "feedback_requested": [
+        "item-e617cb779cc2fa96",
+        "item-12e6fd6aec9b4916"
+      ],
+      "incomplete": [
+        "item-3dd4f052946d9e1c"
+      ],
+      "blocking_reason": "30 items are still awaiting a decision, 2 items have unresolved feedback, and 1 symbol is missing a required summary."
+    },
+    "nodes": [
+      {
+        "key": "rust::pkg:nmp-nip29",
+        "parent_key": null,
+        "name": "nmp-nip29",
+        "kind": "package",
+        "visibility": "public",
+        "summary": "Relay addressing and NIP-29 group vocabulary.",
+        "shape": {
+          "form": "container",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/const:PROTOCOL_VERSION",
+        "parent_key": "rust::pkg:nmp-nip29",
+        "name": "PROTOCOL_VERSION",
+        "kind": "constant",
+        "visibility": "public",
+        "summary": "The wire protocol version this crate speaks.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "u32",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/static:DEFAULT_RELAY_HOST",
+        "parent_key": "rust::pkg:nmp-nip29",
+        "name": "DEFAULT_RELAY_HOST",
+        "kind": "static",
+        "visibility": "public",
+        "summary": "The default relay used when a request names none.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "&'static str",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:cursor",
+        "parent_key": "rust::pkg:nmp-nip29",
+        "name": "cursor",
+        "kind": "module",
+        "visibility": "public",
+        "summary": "Borrowed positions inside a page of results.",
+        "shape": {
+          "form": "container",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-cfc78008fc6e9f1e",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor",
+        "parent_key": "rust::pkg:nmp-nip29/mod:cursor",
+        "name": "Cursor",
+        "kind": "struct",
+        "visibility": "public",
+        "summary": "A borrowed position inside a page of results.",
+        "shape": {
+          "form": "type_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-77eee5aedc26944d",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor/lparam:'a",
+        "parent_key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor",
+        "name": "'a",
+        "kind": "lifetime_parameter",
+        "visibility": "unspecified",
+        "summary": null,
+        "shape": {
+          "form": "parameter_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor/tparam:T",
+        "parent_key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor",
+        "name": "T",
+        "kind": "type_parameter",
+        "visibility": "unspecified",
+        "summary": null,
+        "shape": {
+          "form": "parameter_decl",
+          "modifiers": [],
+          "bounds": [
+            "Sized"
+          ]
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor/field:remaining",
+        "parent_key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor",
+        "name": "remaining",
+        "kind": "field",
+        "visibility": "public",
+        "summary": "Items still to be yielded.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "&'a [T]",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor/field:offset",
+        "parent_key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor",
+        "name": "offset",
+        "kind": "field",
+        "visibility": "module",
+        "summary": "Zero-based index of the next item.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "usize",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:group",
+        "parent_key": "rust::pkg:nmp-nip29",
+        "name": "group",
+        "kind": "module",
+        "visibility": "public",
+        "summary": "NIP-29 group identity.",
+        "shape": {
+          "form": "container",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:group/struct:GroupId",
+        "parent_key": "rust::pkg:nmp-nip29/mod:group",
+        "name": "GroupId",
+        "kind": "struct",
+        "visibility": "public",
+        "summary": "A group identifier scoped to the relay that hosts it.",
+        "shape": {
+          "form": "type_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:group/struct:GroupId/field:name",
+        "parent_key": "rust::pkg:nmp-nip29/mod:group/struct:GroupId",
+        "name": "name",
+        "kind": "field",
+        "visibility": "public",
+        "summary": "Relay-local group name.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "String",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:group/struct:GroupId/field:home",
+        "parent_key": "rust::pkg:nmp-nip29/mod:group/struct:GroupId",
+        "name": "home",
+        "kind": "field",
+        "visibility": "public",
+        "summary": "Relay that owns this group's state.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "RelayUrl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "RelayUrl",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-8d70696c4dc61573",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:group/enum:Membership",
+        "parent_key": "rust::pkg:nmp-nip29/mod:group",
+        "name": "Membership",
+        "kind": "enum",
+        "visibility": "public",
+        "summary": "How a public key relates to a group.",
+        "shape": {
+          "form": "type_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [
+          "groups"
+        ],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-e0dcb75be70809b9",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:group/enum:Membership/variant:Invited",
+        "parent_key": "rust::pkg:nmp-nip29/mod:group/enum:Membership",
+        "name": "Invited",
+        "kind": "enum_variant",
+        "visibility": "public",
+        "summary": "Invited by the owner, with the invite event that says so.",
+        "shape": {
+          "form": "variant",
+          "payload": "(PublicKey, EventId)",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "payload",
+            "text": "PublicKey",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:identity/struct:PublicKey"
+            }
+          },
+          {
+            "role": "payload",
+            "text": "EventId",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:identity/alias:EventId"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-d80a03784c815eae",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:group/enum:Membership/variant:Joined",
+        "parent_key": "rust::pkg:nmp-nip29/mod:group/enum:Membership",
+        "name": "Joined",
+        "kind": "enum_variant",
+        "visibility": "public",
+        "summary": "An accepted member.",
+        "shape": {
+          "form": "variant",
+          "payload": "PublicKey",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "payload",
+            "text": "PublicKey",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:identity/struct:PublicKey"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:group/enum:Membership/variant:Banned",
+        "parent_key": "rust::pkg:nmp-nip29/mod:group/enum:Membership",
+        "name": "Banned",
+        "kind": "enum_variant",
+        "visibility": "public",
+        "summary": "Refused entry until the ban is lifted.",
+        "shape": {
+          "form": "variant",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:identity",
+        "parent_key": "rust::pkg:nmp-nip29",
+        "name": "identity",
+        "kind": "module",
+        "visibility": "public",
+        "summary": "Public key identity and event identifiers.",
+        "shape": {
+          "form": "container",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-246880810f681715",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:identity/alias:EventId",
+        "parent_key": "rust::pkg:nmp-nip29/mod:identity",
+        "name": "EventId",
+        "kind": "type_alias",
+        "visibility": "public",
+        "summary": "The 32-byte identifier of a signed event.",
+        "shape": {
+          "form": "type_decl",
+          "declared_type": "[u8; 32]",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-a7d370df90dc55c1",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:identity/struct:KeyFingerprint",
+        "parent_key": "rust::pkg:nmp-nip29/mod:identity",
+        "name": "KeyFingerprint",
+        "kind": "struct",
+        "visibility": "public",
+        "summary": null,
+        "shape": {
+          "form": "type_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-3dd4f052946d9e1c",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:identity/struct:PublicKey",
+        "parent_key": "rust::pkg:nmp-nip29/mod:identity",
+        "name": "PublicKey",
+        "kind": "struct",
+        "visibility": "public",
+        "summary": "A 32-byte Nostr public key.",
+        "shape": {
+          "form": "type_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-0bc338df5242f1c5",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:identity/struct:PublicKey/field:bytes",
+        "parent_key": "rust::pkg:nmp-nip29/mod:identity/struct:PublicKey",
+        "name": "bytes",
+        "kind": "field",
+        "visibility": "public",
+        "summary": "Raw key material, always exactly 32 bytes.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "[u8; 32]",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-f45f87aefbea874d",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:legacy",
+        "parent_key": "rust::pkg:nmp-nip29",
+        "name": "legacy",
+        "kind": "module",
+        "visibility": "public",
+        "summary": "Pre-NIP-29 group shapes retained for migration.",
+        "shape": {
+          "form": "container",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "removed",
+        "reviewable": true,
+        "item_id": "item-5bc2e2af7399f330",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:legacy/struct:LegacyGroup",
+        "parent_key": "rust::pkg:nmp-nip29/mod:legacy",
+        "name": "LegacyGroup",
+        "kind": "struct",
+        "visibility": "public",
+        "summary": "A group as it was modelled before NIP-29.",
+        "shape": {
+          "form": "type_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "removed",
+        "reviewable": true,
+        "item_id": "item-a25c173d73713c18",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:legacy/struct:LegacyGroup/field:id",
+        "parent_key": "rust::pkg:nmp-nip29/mod:legacy/struct:LegacyGroup",
+        "name": "id",
+        "kind": "field",
+        "visibility": "public",
+        "summary": "Unscoped group name.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "String",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "removed",
+        "reviewable": true,
+        "item_id": "item-ccdb9e29df3c8ac9",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:legacy/struct:LegacyGroup/field:relay",
+        "parent_key": "rust::pkg:nmp-nip29/mod:legacy/struct:LegacyGroup",
+        "name": "relay",
+        "kind": "field",
+        "visibility": "public",
+        "summary": "Relay host, before relay addresses were a type.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "String",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "removed",
+        "reviewable": true,
+        "item_id": "item-2b382ad09b5b9138",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:legacy/fn:migrate_legacy",
+        "parent_key": "rust::pkg:nmp-nip29/mod:legacy",
+        "name": "migrate_legacy",
+        "kind": "function",
+        "visibility": "package",
+        "summary": "Rewrite a legacy group as a NIP-29 group identity.",
+        "shape": {
+          "form": "callable",
+          "return_type": "GroupId",
+          "arity": 1,
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "removed",
+        "reviewable": true,
+        "item_id": "item-87ae71d5f365599e",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:legacy/fn:migrate_legacy/param:source",
+        "parent_key": "rust::pkg:nmp-nip29/mod:legacy/fn:migrate_legacy",
+        "name": "source",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": null,
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "LegacyGroup",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "removed",
+        "reviewable": true,
+        "item_id": "item-adbac48be7a24ede",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:publish",
+        "parent_key": "rust::pkg:nmp-nip29",
+        "name": "publish",
+        "kind": "module",
+        "visibility": "public",
+        "summary": "Publishing requests and receipts.",
+        "shape": {
+          "form": "container",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishReceipt",
+        "parent_key": "rust::pkg:nmp-nip29/mod:publish",
+        "name": "PublishReceipt",
+        "kind": "struct",
+        "visibility": "public",
+        "summary": "Proof that a relay accepted a published event.",
+        "shape": {
+          "form": "type_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-23c2fba2f6ad6ffe",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishReceipt/field:event_id",
+        "parent_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishReceipt",
+        "name": "event_id",
+        "kind": "field",
+        "visibility": "public",
+        "summary": "Identifier the relay assigned to the accepted event.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "EventId",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "EventId",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:identity/alias:EventId"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-3f115acde31106bf",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest",
+        "parent_key": "rust::pkg:nmp-nip29/mod:publish",
+        "name": "PublishRequest",
+        "kind": "struct",
+        "visibility": "public",
+        "summary": "A request to publish an event to a relay set.",
+        "shape": {
+          "form": "type_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [
+          "publish"
+        ],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/field:created_at",
+        "parent_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest",
+        "name": "created_at",
+        "kind": "field",
+        "visibility": "public",
+        "summary": "When the request was built.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "TimestampMillis",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "TimestampMillis",
+            "target": {
+              "kind": "unresolved"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/field:relays",
+        "parent_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest",
+        "name": "relays",
+        "kind": "field",
+        "visibility": "public",
+        "summary": "Relays the event is offered to.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "Vec<RelayUrl>",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "RelayUrl",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/prop:relay_count",
+        "parent_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest",
+        "name": "relay_count",
+        "kind": "property",
+        "visibility": "public",
+        "summary": "Number of relays this request fans out to.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "usize",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": true,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send",
+        "parent_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest",
+        "name": "send",
+        "kind": "method",
+        "visibility": "public",
+        "summary": "Offer this request to the relay set and await one receipt.",
+        "shape": {
+          "form": "callable",
+          "return_type": "PublishReceipt",
+          "arity": 3,
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "return_type",
+            "text": "PublishReceipt",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishReceipt"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-e617cb779cc2fa96",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send/param:relay",
+        "parent_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send",
+        "name": "relay",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": "Relay to prefer, or every configured relay when absent.",
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "Option<RelayUrl>",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "RelayUrl",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-e87d1c10341221ab",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send/param:include_origin",
+        "parent_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send",
+        "name": "include_origin",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": "Whether the originating relay is added to the set.",
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "bool",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-66d7cbff0e36d3a5",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send/param:page_size",
+        "parent_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send",
+        "name": "page_size",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": "Largest number of events to accept per relay.",
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "u32",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-42fb3054c6c188d5",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:relay",
+        "parent_key": "rust::pkg:nmp-nip29",
+        "name": "relay",
+        "kind": "module",
+        "visibility": "public",
+        "summary": "Relay addresses.",
+        "shape": {
+          "form": "container",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl",
+        "parent_key": "rust::pkg:nmp-nip29/mod:relay",
+        "name": "RelayUrl",
+        "kind": "struct",
+        "visibility": "public",
+        "summary": "A validated relay websocket address, always carried by value.",
+        "shape": {
+          "form": "type_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-33bb8fa51f8ac98e",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/field:host",
+        "parent_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl",
+        "name": "host",
+        "kind": "field",
+        "visibility": "public",
+        "summary": "Host portion of the relay address, without a scheme.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "String",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/field:port",
+        "parent_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl",
+        "name": "port",
+        "kind": "field",
+        "visibility": "public",
+        "summary": "Explicit port, when the address carried one.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "u16",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "removed",
+        "reviewable": true,
+        "item_id": "item-e50318ac582f3887",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/field:secure",
+        "parent_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl",
+        "name": "secure",
+        "kind": "field",
+        "visibility": "public",
+        "summary": "Whether the connection must be TLS.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "bool",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/method:as_url",
+        "parent_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl",
+        "name": "as_url",
+        "kind": "method",
+        "visibility": "public",
+        "summary": "Render the address as a websocket URL.",
+        "shape": {
+          "form": "callable",
+          "return_type": "String",
+          "arity": 0,
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/method:connect",
+        "parent_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl",
+        "name": "connect",
+        "kind": "method",
+        "visibility": "public",
+        "summary": "Open a socket to this relay.",
+        "shape": {
+          "form": "callable",
+          "return_type": "()",
+          "arity": 1,
+          "modifiers": [
+            "async"
+          ],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-72009437074c58b6",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/method:connect/param:timeout_ms",
+        "parent_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/method:connect",
+        "name": "timeout_ms",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": "How long to wait before giving up.",
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "u32",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:simple_group",
+        "parent_key": "rust::pkg:nmp-nip29",
+        "name": "simple_group",
+        "kind": "module",
+        "visibility": "public",
+        "summary": "Creating and publishing simple NIP-29 groups.",
+        "shape": {
+          "form": "container",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-19af6a7808d0ff68",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError",
+        "parent_key": "rust::pkg:nmp-nip29/mod:simple_group",
+        "name": "CreateSimpleGroupError",
+        "kind": "enum",
+        "visibility": "public",
+        "summary": "Why creating a simple group failed.",
+        "shape": {
+          "form": "type_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-12e6fd6aec9b4916",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError/variant:MissingEventId",
+        "parent_key": "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError",
+        "name": "MissingEventId",
+        "kind": "enum_variant",
+        "visibility": "public",
+        "summary": "The relay accepted the group but returned no event id.",
+        "shape": {
+          "form": "variant",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-353109e0388c25f8",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError/variant:RelayRejected",
+        "parent_key": "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError",
+        "name": "RelayRejected",
+        "kind": "enum_variant",
+        "visibility": "public",
+        "summary": "The named relay refused the creation event.",
+        "shape": {
+          "form": "variant",
+          "payload": "RelayUrl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "payload",
+            "text": "RelayUrl",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-80346bfb8bbf039c",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup",
+        "parent_key": "rust::pkg:nmp-nip29/mod:simple_group",
+        "name": "SimpleGroup",
+        "kind": "struct",
+        "visibility": "public",
+        "summary": "A NIP-29 group with a single owner and one home relay.",
+        "shape": {
+          "form": "type_decl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "implements",
+            "text": "serde::Serialize",
+            "target": {
+              "kind": "external",
+              "moniker": "crates.io/serde@1.0::serde::ser::Serialize"
+            }
+          }
+        ],
+        "labels": [
+          "groups"
+        ],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-3cbe66dc67a2e721",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/field:relay",
+        "parent_key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup",
+        "name": "relay",
+        "kind": "field",
+        "visibility": "public",
+        "summary": "Relay that owns this group's state.",
+        "shape": {
+          "form": "data_member",
+          "declared_type": "RelayUrl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "RelayUrl",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-98a474f9e89b64f6",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/method:publish",
+        "parent_key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup",
+        "name": "publish",
+        "kind": "method",
+        "visibility": "public",
+        "summary": "Build the request that announces this group.",
+        "shape": {
+          "form": "callable",
+          "return_type": "PublishRequest",
+          "arity": 1,
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "return_type",
+            "text": "PublishRequest",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest"
+            }
+          }
+        ],
+        "labels": [
+          "publish"
+        ],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-9117fb26729b56cc",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/method:publish/param:destination_relays",
+        "parent_key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/method:publish",
+        "name": "destination_relays",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": "Relays the announcement is offered to.",
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "Vec<RelayUrl>",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "RelayUrl",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-0828bace979c4e6a",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group",
+        "parent_key": "rust::pkg:nmp-nip29/mod:simple_group",
+        "name": "create_simple_group",
+        "kind": "function",
+        "visibility": "public",
+        "summary": "Create a simple group owned by one key on one relay.",
+        "shape": {
+          "form": "callable",
+          "return_type": "Result<SimpleGroup, CreateSimpleGroupError>",
+          "arity": 3,
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "return_type",
+            "text": "SimpleGroup",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup"
+            }
+          },
+          {
+            "role": "return_type",
+            "text": "CreateSimpleGroupError",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-65ed4ac285e9cee3",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:group_id",
+        "parent_key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group",
+        "name": "group_id",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": "Identity the new group will carry.",
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "GroupId",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "GroupId",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:group/struct:GroupId"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-39c68999d93a95c9",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:relay",
+        "parent_key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group",
+        "name": "relay",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": "Relay that will host the group.",
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "RelayUrl",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "RelayUrl",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-a700e37ef3afb08d",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:owner",
+        "parent_key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group",
+        "name": "owner",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": "Key permitted to administer the group.",
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "PublicKey",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "PublicKey",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:identity/struct:PublicKey"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-b46577d383450366",
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:store",
+        "parent_key": "rust::pkg:nmp-nip29",
+        "name": "store",
+        "kind": "module",
+        "visibility": "package",
+        "summary": "Persistence contract for group state.",
+        "shape": {
+          "form": "container",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:store/trait:GroupStore",
+        "parent_key": "rust::pkg:nmp-nip29/mod:store",
+        "name": "GroupStore",
+        "kind": "trait",
+        "visibility": "public",
+        "summary": "The contract a group store must satisfy.",
+        "shape": {
+          "form": "contract_decl",
+          "modifiers": [],
+          "bounds": [
+            "Send",
+            "Sync"
+          ]
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": true,
+        "item_id": "item-15570318b78f1554",
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:store/trait:GroupStore/tparam:K",
+        "parent_key": "rust::pkg:nmp-nip29/mod:store/trait:GroupStore",
+        "name": "K",
+        "kind": "type_parameter",
+        "visibility": "unspecified",
+        "summary": "Key type the store indexes groups by.",
+        "shape": {
+          "form": "parameter_decl",
+          "modifiers": [],
+          "bounds": [
+            "Eq"
+          ]
+        },
+        "type_references": [],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:store/trait:GroupStore/method:load",
+        "parent_key": "rust::pkg:nmp-nip29/mod:store/trait:GroupStore",
+        "name": "load",
+        "kind": "method",
+        "visibility": "public",
+        "summary": "Load one group, or nothing when the store has never seen it.",
+        "shape": {
+          "form": "callable",
+          "return_type": "Option<SimpleGroup>",
+          "arity": 1,
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "return_type",
+            "text": "SimpleGroup",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": true
+      },
+      {
+        "key": "rust::pkg:nmp-nip29/mod:store/trait:GroupStore/method:load/param:group_id",
+        "parent_key": "rust::pkg:nmp-nip29/mod:store/trait:GroupStore/method:load",
+        "name": "group_id",
+        "kind": "parameter",
+        "visibility": "unspecified",
+        "summary": "Group to load.",
+        "shape": {
+          "form": "parameter_decl",
+          "declared_type": "GroupId",
+          "modifiers": [],
+          "bounds": []
+        },
+        "type_references": [
+          {
+            "role": "declared_type",
+            "text": "GroupId",
+            "target": {
+              "kind": "resolved",
+              "symbol_key": "rust::pkg:nmp-nip29/mod:group/struct:GroupId"
+            }
+          }
+        ],
+        "labels": [],
+        "generated": false,
+        "presence": "current",
+        "reviewable": false,
+        "item_id": null,
+        "has_children": false
+      }
+    ],
+    "items": [
+      {
+        "id": "item-cfc78008fc6e9f1e",
+        "digest": "cfc78008fc6e9f1e5025ee8f240ad89476c9201eadeebedbb6f811e568003052",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:cursor",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/84e50a35ac61dded67201720728f33d5.md"
+      },
+      {
+        "id": "item-77eee5aedc26944d",
+        "digest": "77eee5aedc26944d9a9da63eb2c186c9a21d89d7e8870d080e1829d2ffad47f2",
+        "operation": "changed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [
+          {
+            "field": "parent_key",
+            "before": "rust::pkg:nmp-nip29",
+            "after": "rust::pkg:nmp-nip29/mod:cursor"
+          }
+        ],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/8968ad6f23aa4bfd6b57dff82c2ef6eb.md"
+      },
+      {
+        "id": "item-e0dcb75be70809b9",
+        "digest": "e0dcb75be70809b9a9d8e1c8bd3fc4125842f47485bfe6f2344a1346dafb27c0",
+        "operation": "changed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:group/enum:Membership",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [
+          {
+            "field": "labels",
+            "before": null,
+            "after": "groups"
+          }
+        ],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/7d1f3aa47e157353628293c3c0f796d2.md"
+      },
+      {
+        "id": "item-d80a03784c815eae",
+        "digest": "d80a03784c815eae8fa011b1e89dcc84fa568ff1e1583e28d9f13188ea988852",
+        "operation": "changed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:group/enum:Membership/variant:Invited",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [
+          {
+            "field": "resolved_type_references",
+            "before": "PublicKey",
+            "after": "EventId, PublicKey"
+          },
+          {
+            "field": "shape.payload",
+            "before": "PublicKey",
+            "after": "(PublicKey, EventId)"
+          }
+        ],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/a9481e55f73f2a9c553978a22b763cfa.md"
+      },
+      {
+        "id": "item-8d70696c4dc61573",
+        "digest": "8d70696c4dc6157388857631553f130a876b69a2e69d3ef94617a717a663a223",
+        "operation": "changed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:group/struct:GroupId/field:home",
+        "decision": "approved",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [
+          {
+            "field": "visibility",
+            "before": "private",
+            "after": "public"
+          }
+        ],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/57ecf3a5a84096b0fb184b1f06866da8.md"
+      },
+      {
+        "id": "item-246880810f681715",
+        "digest": "246880810f681715ce6d0cf73106b875b08db03183bd6c948384add61daa6e95",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:identity",
+        "decision": "approved",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/889f3eae7d3d7ce8c6d9e91e5b03b6e4.md"
+      },
+      {
+        "id": "item-a7d370df90dc55c1",
+        "digest": "a7d370df90dc55c16e153bfe0a99ef80d61616b85ace938d38669a2bb811b7ae",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:identity/alias:EventId",
+        "decision": "approved",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/e9b6f063be7a0886ecf505620d85f6ba.md"
+      },
+      {
+        "id": "item-3dd4f052946d9e1c",
+        "digest": "3dd4f052946d9e1cc54bfd1fae337c67e67d8de1d284259dd8a3a45d19ca962d",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:identity/struct:KeyFingerprint",
+        "decision": "pending",
+        "approvable": false,
+        "completeness": {
+          "state": "missing_summary",
+          "symbol_key": "rust::pkg:nmp-nip29/mod:identity/struct:KeyFingerprint"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/40ab6a214bffaad2fd4bd8660cc3a170.md"
+      },
+      {
+        "id": "item-0bc338df5242f1c5",
+        "digest": "0bc338df5242f1c56e357a45469882ea4135d5eb5076e3a691979aae0a4264cc",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:identity/struct:PublicKey",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/15ec8fca546054d656d32bd616a5540c.md"
+      },
+      {
+        "id": "item-f45f87aefbea874d",
+        "digest": "f45f87aefbea874d092a620729213eaa3ddd1fbdf878c33147a4294e07727af8",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:identity/struct:PublicKey/field:bytes",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/4c4e7e0cc25d3fd5fb573bded6aadf71.md"
+      },
+      {
+        "id": "item-5bc2e2af7399f330",
+        "digest": "5bc2e2af7399f3307b3fb1e346fd2decc7e01586a75fb4ca6c23c66de7ef8049",
+        "operation": "removed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:legacy",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/7dfa93fe87dfbca55d4154ecf43dde2f.md"
+      },
+      {
+        "id": "item-87ae71d5f365599e",
+        "digest": "87ae71d5f365599e9f436c9e395c9bebaff128232c77dd59f55a9226890b925b",
+        "operation": "removed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:legacy/fn:migrate_legacy",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/a3f71f5a1617d7feb656a99cb7d26f7a.md"
+      },
+      {
+        "id": "item-adbac48be7a24ede",
+        "digest": "adbac48be7a24edeacbb492bb027b64db4870ca86c4ef0d76b32985c7ece2791",
+        "operation": "removed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:legacy/fn:migrate_legacy/param:source",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/07b444b8be59f76da1510aa7b2360902.md"
+      },
+      {
+        "id": "item-a25c173d73713c18",
+        "digest": "a25c173d73713c18a4ad9ac40caa9e9a28b933a796f6e620ab82d184fec8c860",
+        "operation": "removed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:legacy/struct:LegacyGroup",
+        "decision": "approved",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/e26d5a7c112dfd1a01f3cd2abca059ba.md"
+      },
+      {
+        "id": "item-ccdb9e29df3c8ac9",
+        "digest": "ccdb9e29df3c8ac9313ac4391d2855da10f9b1e206a3712eb8af7442923d2858",
+        "operation": "removed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:legacy/struct:LegacyGroup/field:id",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/1e61c1a3421c43d871a844a3b8502587.md"
+      },
+      {
+        "id": "item-2b382ad09b5b9138",
+        "digest": "2b382ad09b5b91385938ac5b65e6ccef9da3b4888bc81eeddefa24b1c7956299",
+        "operation": "removed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:legacy/struct:LegacyGroup/field:relay",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/403cd5a0f4bf4a0ae93cd81456de0dc7.md"
+      },
+      {
+        "id": "item-23c2fba2f6ad6ffe",
+        "digest": "23c2fba2f6ad6ffef18de0ddba5a0b1d2e8e5a3d0e5fb7944dfa5b3ebf1e6bd2",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishReceipt",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/f2c8e77c337167551ab3f75ed0f23711.md"
+      },
+      {
+        "id": "item-3f115acde31106bf",
+        "digest": "3f115acde31106bf6dd7cae461f56afd749835ad45a4dfa222302f47384028d8",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishReceipt/field:event_id",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/48cb72603d1f27e3775d460e67b774df.md"
+      },
+      {
+        "id": "item-e617cb779cc2fa96",
+        "digest": "e617cb779cc2fa96d861743ec1e6312117d0c9637c17d54be36f7d6a6ad1e5fa",
+        "operation": "changed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send",
+        "decision": "feedback_requested",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [
+          {
+            "field": "shape.arity",
+            "before": "2",
+            "after": "3"
+          },
+          {
+            "field": "shape.return_type",
+            "before": "()",
+            "after": "PublishReceipt"
+          },
+          {
+            "field": "visibility",
+            "before": "module",
+            "after": "public"
+          }
+        ],
+        "feedback": {
+          "message": "`send` now returns a receipt instead of a unit. Say in the summary what a caller is expected to do with the receipt, or find a name that makes the return obvious."
+        },
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/1e022fdb5635c807243739627267e51b.md"
+      },
+      {
+        "id": "item-66d7cbff0e36d3a5",
+        "digest": "66d7cbff0e36d3a5f8b57e74c9f91b0f3f07876892515abce95786dd3bc19433",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send/param:include_origin",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/b3cac5868b5e1dd76ccd4fe5522b47ac.md"
+      },
+      {
+        "id": "item-42fb3054c6c188d5",
+        "digest": "42fb3054c6c188d5afe973ecde76f6d65b9cce625ce18b180232b6316b024f21",
+        "operation": "changed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send/param:page_size",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [
+          {
+            "field": "position_within_parent",
+            "before": "1",
+            "after": "2"
+          }
+        ],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/f98113c6e865e77e97ed3d553348b8ba.md"
+      },
+      {
+        "id": "item-e87d1c10341221ab",
+        "digest": "e87d1c10341221ab0a7276e69de667dd9d8b5abb18f6fd6fa665514e99dcbe05",
+        "operation": "changed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send/param:relay",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [
+          {
+            "field": "resolved_type_references",
+            "before": "RelayUrl",
+            "after": "Option<RelayUrl>"
+          },
+          {
+            "field": "shape.declared_type",
+            "before": "RelayUrl",
+            "after": "Option<RelayUrl>"
+          }
+        ],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/5559dc54926a995fa8cb269f4a3ca5d4.md"
+      },
+      {
+        "id": "item-33bb8fa51f8ac98e",
+        "digest": "33bb8fa51f8ac98e043ad8f04ee8cdf4d272bedb6f7206f04f7d203276dd03f7",
+        "operation": "changed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl",
+        "decision": "approved",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [
+          {
+            "field": "summary",
+            "before": "A validated relay websocket address.",
+            "after": "A validated relay websocket address, always carried by value."
+          }
+        ],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/a0cf17473376af04db3acf51aeed3b9f.md"
+      },
+      {
+        "id": "item-e50318ac582f3887",
+        "digest": "e50318ac582f38879eec2949fb52ce8dd7b291ea144883250ff322ceb14d1913",
+        "operation": "removed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/field:port",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/58393eb6533ec3d766e99c53070c83f0.md"
+      },
+      {
+        "id": "item-72009437074c58b6",
+        "digest": "72009437074c58b6fe7340ea90a9b23a0feb295e734e86169c5af812fecffc90",
+        "operation": "changed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/method:connect",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [
+          {
+            "field": "shape.modifiers",
+            "before": null,
+            "after": "async"
+          }
+        ],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/f42d7d079cdea1a8170df1ff50de23d6.md"
+      },
+      {
+        "id": "item-19af6a7808d0ff68",
+        "digest": "19af6a7808d0ff68764566fb57a784e3729859c82296824938ed35f623f9d150",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group",
+        "decision": "approved",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/fb8296a3823ec17f2b1a7fb4dd4e1f63.md"
+      },
+      {
+        "id": "item-12e6fd6aec9b4916",
+        "digest": "12e6fd6aec9b491619e13ec987d3c9af4143ce74aa707fe3da516c487e6e7fbb",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError",
+        "decision": "feedback_requested",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": {
+          "message": "Explain why this needs to exist instead of using an existing concept. `PublishError` already covers relay refusal."
+        },
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/58760ed0ea615035fac8b999e958f240.md"
+      },
+      {
+        "id": "item-353109e0388c25f8",
+        "digest": "353109e0388c25f82f8dbc839b257f2aa769ce81f1526c573e1ddbe48f3a03f4",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError/variant:MissingEventId",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/22b1562f5acdce042a0cf2c8be5a073d.md"
+      },
+      {
+        "id": "item-80346bfb8bbf039c",
+        "digest": "80346bfb8bbf039c1fae9017731b04403818d1ef8bf1b78091bb04b076b4de64",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError/variant:RelayRejected",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/222b6810cdacc131797f5cc78e284b0c.md"
+      },
+      {
+        "id": "item-65ed4ac285e9cee3",
+        "digest": "65ed4ac285e9cee3d04976730c73ddbbff28f1b72487b341355f5913a61f01b5",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/5df036b6b3feb1bcef3dfa8439ea52e2.md"
+      },
+      {
+        "id": "item-39c68999d93a95c9",
+        "digest": "39c68999d93a95c90f861a42673a27470b9c9b216a3faabcf4d4daea242dfd79",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:group_id",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/4f8832a1bc8aa3fca69be804a0b981fb.md"
+      },
+      {
+        "id": "item-b46577d383450366",
+        "digest": "b46577d383450366e95f5ea05d9aaaa5998fab93bc8169b4ff7fd367c24be0c9",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:owner",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/a831a9698ddcf149b3e255eabedc7023.md"
+      },
+      {
+        "id": "item-a700e37ef3afb08d",
+        "digest": "a700e37ef3afb08d0e297eff1b2047bd433b1fd909ca11db7169aaba1e78f033",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:relay",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/073997de75c94f8de64a026b9a0371aa.md"
+      },
+      {
+        "id": "item-3cbe66dc67a2e721",
+        "digest": "3cbe66dc67a2e72158c2eba983fbd9c0686409c89b6e42e617244324d46dbc01",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [
+          {
+            "message": "This distinction looks unnecessary. Can these concepts be combined with `Group`?"
+          }
+        ],
+        "note_path": ".symbol-gate/notes/d549fd59c9151b07b63853d57a80a962.md"
+      },
+      {
+        "id": "item-98a474f9e89b64f6",
+        "digest": "98a474f9e89b64f63bd614a738b096e7cae834fe649935d2fa217fc2e1c3904b",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/field:relay",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/05aa6ed5a76fd3454596154a462acc10.md"
+      },
+      {
+        "id": "item-9117fb26729b56cc",
+        "digest": "9117fb26729b56cc7403fd787b3ee9ba0b2d5211a2de72816e847b5cea9098f2",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/method:publish",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/3b2c5dc349e216e6cb69900e6f490376.md"
+      },
+      {
+        "id": "item-0828bace979c4e6a",
+        "digest": "0828bace979c4e6ac275b89baae87c34ccc40c7c0e5c51c12fd98081d3d223a3",
+        "operation": "added",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/method:publish/param:destination_relays",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/cae8fcf9cc62cabc3762f19273de9ad4.md"
+      },
+      {
+        "id": "item-15570318b78f1554",
+        "digest": "15570318b78f1554b163746b3d13c1de56475f03ce6a6cf6e549d9a1f5f020a0",
+        "operation": "changed",
+        "symbol_key": "rust::pkg:nmp-nip29/mod:store/trait:GroupStore",
+        "decision": "pending",
+        "approvable": true,
+        "completeness": {
+          "state": "complete"
+        },
+        "changes": [
+          {
+            "field": "shape.bounds",
+            "before": "Send",
+            "after": "Send, Sync"
+          }
+        ],
+        "feedback": null,
+        "carried_feedback": [],
+        "note_path": ".symbol-gate/notes/54d07a01b67738ad1dfc68cec7783c4d.md"
+      }
+    ]
+  }
+}

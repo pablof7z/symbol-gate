@@ -16,8 +16,8 @@ test.describe("12.1 the complete actual context of a changed chain", () => {
     const chain = [RUST.crate, RUST.groupModule, RUST.membership, RUST.membershipInvited];
 
     for (const key of chain) {
+      await app.tree.scrollUntilRendered(key);
       const row = app.tree.row(key);
-      await row.scrollIntoViewIfNeeded();
       await expect(row, `${key} must be a row in the tree`).toBeVisible();
     }
 
@@ -36,8 +36,8 @@ test.describe("12.1 the complete actual context of a changed chain", () => {
   });
 
   test("a removed branch appears in its former actual location", async ({ app }) => {
+    await app.tree.scrollUntilRendered(RUST.legacyGroup);
     const removed = app.tree.row(RUST.legacyGroup);
-    await removed.scrollIntoViewIfNeeded();
     await expect(removed).toBeVisible();
     // Under the module it belonged to, not in a "Removed" section.
     await expect(app.tree.row(RUST.legacyModule)).toBeVisible();
@@ -66,8 +66,8 @@ test.describe("12.2 one-line summaries directly in the tree", () => {
 
   for (const { key, summary } of containers) {
     test(`${key.split("/").pop() ?? key} shows its summary on its own row`, async ({ app }) => {
+      await app.tree.scrollUntilRendered(key);
       const row = app.tree.row(key);
-      await row.scrollIntoViewIfNeeded();
       // In the row's rendered text, not only in a tooltip or the inspector.
       await expect(row).toContainText(summary);
       // And exposed to assistive technology on the same row.
@@ -76,8 +76,8 @@ test.describe("12.2 one-line summaries directly in the tree", () => {
   }
 
   test("a required summary that is missing is stated plainly, not hidden", async ({ app }) => {
+    await app.tree.scrollUntilRendered(RUST.keyFingerprint);
     const row = app.tree.row(RUST.keyFingerprint);
-    await row.scrollIntoViewIfNeeded();
     // The symbol is still shown. It is never hidden for lacking a summary.
     await expect(row).toBeVisible();
     await expect(row).toContainText("summary missing");
@@ -89,10 +89,10 @@ test.describe("12.3 parameters as first-class rows", () => {
   test("every named parameter of a callable is its own row", async ({ app }) => {
     const params = [RUST.createGroupIdParam, RUST.createRelayParam, RUST.createOwnerParam];
 
-    await app.tree.row(RUST.createSimpleGroup).scrollIntoViewIfNeeded();
+    await app.tree.scrollUntilRendered(RUST.createSimpleGroup);
     for (const key of params) {
+      await app.tree.scrollUntilRendered(key);
       const row = app.tree.row(key);
-      await row.scrollIntoViewIfNeeded();
       await expect(row, `${key} must be its own tree row`).toBeVisible();
       // A child of the callable, one level deeper.
       await expect(row).toHaveAttribute("aria-level", "4");
@@ -100,14 +100,14 @@ test.describe("12.3 parameters as first-class rows", () => {
   });
 
   test("a parameter row carries its declared type inline", async ({ app }) => {
+    await app.tree.scrollUntilRendered(RUST.createRelayParam);
     const row = app.tree.row(RUST.createRelayParam);
-    await row.scrollIntoViewIfNeeded();
     await expect(row).toContainText("relay");
     await expect(row).toContainText("RelayUrl");
   });
 
   test("a method's parameters sit under the method, not under its type", async ({ app }) => {
-    await app.tree.row(RUST.send).scrollIntoViewIfNeeded();
+    await app.tree.scrollUntilRendered(RUST.send);
     const method = await app.tree.row(RUST.send).getAttribute("aria-level");
     const param = await app.tree.row(RUST.sendRelayParam).getAttribute("aria-level");
     expect(Number(param)).toBe(Number(method) + 1);

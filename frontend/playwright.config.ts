@@ -28,7 +28,9 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: process.env["CI"] === "true",
   retries: 0,
-  workers: process.env["CI"] === "true" ? 2 : undefined,
+  // `exactOptionalPropertyTypes` forbids an explicit `undefined` here, so the
+  // "let Playwright decide" case is spelled as its default rather than omitted.
+  workers: process.env["CI"] === "true" ? 2 : "50%",
   timeout: 60_000,
   expect: { timeout: 10_000 },
 
@@ -40,9 +42,11 @@ export default defineConfig({
     // and the screenshots.
     viewport: { width: 1440, height: 900 },
     deviceScaleFactor: 1,
-    // `globals.css` keys its motion suppression off this, and a screenshot of a
-    // half-finished transition is the classic flaky visual test.
-    reducedMotion: "reduce",
+    // Through `contextOptions`: this Playwright's `use` type does not carry
+    // `reducedMotion` directly. `globals.css` keys its motion suppression off
+    // it, and a screenshot of a half-finished transition is the classic flaky
+    // visual test.
+    contextOptions: { reducedMotion: "reduce" },
     colorScheme: "light",
     locale: "en-US",
     timezoneId: "UTC",

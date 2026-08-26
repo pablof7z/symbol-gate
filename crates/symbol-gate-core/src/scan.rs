@@ -176,19 +176,25 @@ pub fn build_surface(
     ordered.sort_by(|a, b| a.extractor_id.cmp(&b.extractor_id));
 
     // Ownership is checked over every candidate, before any filter runs: two
-    // extractors claiming one symbol is a scope error whether or not the
-    // symbol would have been reviewable.
-    let mut owners: BTreeMap<&SymbolKey, BTreeSet<&str>> = BTreeMap::new();
+    // extractors claiming one symbol is a scope error whether or not the symbol
+    // would have been reviewable. Every *occurrence* is counted, not just the
+    // set of producing extractors: `survivors` and `Surface::new` are both maps
+    // keyed by symbol, so a key produced twice — even twice by one extractor —
+    // silently overwrites, and the losing declaration then vanishes from the
+    // surface with no diff item, no review work, and no error. The gate would
+    // sign a surface that does not describe the repository.
+    let mut producers: BTreeMap<&SymbolKey, Vec<&str>> = BTreeMap::new();
     for outcome in &ordered {
         for candidate in &outcome.candidates {
-            owners
-                .entry(&candidate.node.key)
-                .or_default()
-                .insert(outcome.extractor_id.as_str());
+            producers.entry(&candidate.node.key).or_default().push(outcome.extractor_id.as_str());
         }
     }
-    if let Some((key, ids)) = owners.iter().find(|(_, ids)| ids.len() > 1) {
-        let listed: Vec<&str> = ids.iter().copied().collect();
+    // The cross-extractor case is the more specific diagnosis, so it is reported
+    // first even though the count check below would also catch it.
+    if let Some((key, ids)) = producers.iter().find(|(_, ids)| {
+        ids.iter().collect::<BTreeSet<_>>().len() > 1
+    }) {
+        let listed: Vec<&str> = ids.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
         return Err(Error::new(
             ErrorCode::ExtractionIncomplete,
             format!(
@@ -199,6 +205,20 @@ pub fn build_surface(
         )
         .with_detail(ErrorDetail::Symbol(key.to_string()))
         .with_details(listed.into_iter().map(|id| ErrorDetail::Extractor(id.to_string()))));
+    }
+    if let Some((key, ids)) = producers.iter().find(|(_, ids)| ids.len() > 1) {
+        let id = ids[0];
+        return Err(Error::new(
+            ErrorCode::ExtractionIncomplete,
+            format!(
+                "extractor `{id}` produced canonical key `{key}` {} times; each declaration \
+                 must have its own key, and a repeated one would silently replace the \
+                 declaration it collides with",
+                ids.len()
+            ),
+        )
+        .with_detail(ErrorDetail::Symbol(key.to_string()))
+        .with_detail(ErrorDetail::Extractor(id.to_string())));
     }
 
     let mut survivors: BTreeMap<SymbolKey, SymbolCandidate> = BTreeMap::new();
@@ -212,8 +232,15 @@ pub fn build_surface(
             {
                 continue;
             }
+            if !policy.include_test_code && candidate.is_test {
+                continue;
+            }
             survivors.insert(candidate.node.key.clone(), candidate.clone());
         }
+    }
+
+    if !policy.include_test_code {
+        drop_test_descendants(&mut survivors, &ordered);
     }
 
     let present: BTreeSet<SymbolKey> = survivors.keys().cloned().collect();
@@ -221,7 +248,12 @@ pub fn build_surface(
     let mut nodes = Vec::with_capacity(survivors.len());
     let mut locations = BTreeMap::new();
     for (key, candidate) in survivors {
-        let SymbolCandidate { mut node, location } = candidate;
+        let SymbolCandidate { mut node, location, is_test: _ } = candidate;
+
+        // A node whose key does not render from its own kind and name would be
+        // re-keyed by any adapter that normalizes first, turning one unchanged
+        // declaration into a remove plus an add.
+        node.check_key_agreement()?;
 
         if let Some(parent) = node.parent_key.take() {
             node.parent_key = nearest_surviving(&parent, &present);
@@ -258,6 +290,49 @@ fn nearest_surviving(parent: &SymbolKey, present: &BTreeSet<SymbolKey>) -> Optio
     std::iter::once(parent.clone())
         .chain(parent.ancestors())
         .find(|candidate| present.contains(candidate))
+}
+
+/// Drop everything declared inside a test container.
+///
+/// A `#[cfg(test)] mod tests;` is marked at its own declaration, but the module
+/// body usually lives in another file whose contents carry no marker of their
+/// own. Excluding the module without its descendants would leave a crate's test
+/// functions in the surface as parentless roots — more confusing than leaving
+/// them in. Ancestry is walked through `parent_key` rather than by key-string
+/// prefix, because a filtered-out intermediate parent is reattached elsewhere.
+fn drop_test_descendants(
+    survivors: &mut BTreeMap<SymbolKey, SymbolCandidate>,
+    outcomes: &[&ExtractorOutcome],
+) {
+    let mut test_keys: BTreeSet<SymbolKey> = BTreeSet::new();
+    let mut parents: BTreeMap<SymbolKey, SymbolKey> = BTreeMap::new();
+    for outcome in outcomes {
+        for candidate in &outcome.candidates {
+            if candidate.is_test {
+                test_keys.insert(candidate.node.key.clone());
+            }
+            if let Some(parent) = &candidate.node.parent_key {
+                parents.insert(candidate.node.key.clone(), parent.clone());
+            }
+        }
+    }
+    if test_keys.is_empty() {
+        return;
+    }
+    survivors.retain(|key, _| {
+        let mut current = key.clone();
+        // Bounded by the ancestor chain, which shortens on every step.
+        for _ in 0..64 {
+            if test_keys.contains(&current) {
+                return false;
+            }
+            match parents.get(&current) {
+                Some(parent) => current = parent.clone(),
+                None => break,
+            }
+        }
+        true
+    });
 }
 
 /// Verify that extractor-reported coverage accounts for every in-scope file.
@@ -323,6 +398,7 @@ mod tests {
 
     fn policy() -> Policy {
         Policy {
+            include_test_code: false,
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-test".into(),
             normalization_version: NORMALIZATION_VERSION,
@@ -361,6 +437,9 @@ mod tests {
             position_within_parent: None,
             visibility: Visibility::Public,
             summary: Some("A thing.".into()),
+            extended_documentation: None,
+            examples: Vec::new(),
+            doc_links: Vec::new(),
             shape: Shape::default(),
             resolved_type_references: Vec::new(),
             labels: Vec::new(),
@@ -369,11 +448,12 @@ mod tests {
     }
 
     fn candidate(key: &str, kind: SymbolKind) -> SymbolCandidate {
-        SymbolCandidate { node: node(key, kind), location: None }
+        SymbolCandidate { node: node(key, kind), location: None , is_test: false}
     }
 
     fn located(key: &str, kind: SymbolKind, path: &str, line: u32) -> SymbolCandidate {
         SymbolCandidate {
+            is_test: false,
             node: node(key, kind),
             location: Some(SourceLocation {
                 path: path.into(),
@@ -589,17 +669,111 @@ mod tests {
         assert!(err.details.contains(&ErrorDetail::Extractor("ts".into())));
     }
 
+    /// One extractor emitting a key twice used to pass the ownership check (one
+    /// id, one-element set) and then overwrite in `survivors`, deleting a real
+    /// declaration with no diff item and no error.
     #[test]
-    fn a_key_repeated_within_one_extractor_is_not_an_ownership_conflict() {
+    fn a_key_repeated_within_one_extractor_is_extraction_incomplete() {
+        let mut second = candidate("rust::struct:A", SymbolKind::Struct);
+        second.node.summary = Some("A different declaration that happens to collide.".into());
+        let outcomes = vec![outcome(
+            "rust",
+            vec![candidate("rust::struct:A", SymbolKind::Struct), second],
+        )];
+        let err = build_surface(&policy(), &outcomes).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ExtractionIncomplete);
+        assert!(err.message.contains("rust::struct:A"), "{}", err.message);
+        assert!(err.message.contains("2 times"), "{}", err.message);
+        assert!(err.details.contains(&ErrorDetail::Symbol("rust::struct:A".into())));
+        assert!(err.details.contains(&ErrorDetail::Extractor("rust".into())));
+    }
+
+    /// The duplicate is counted before the kind filter, so a repeat that would
+    /// have been filtered out is still a broken extractor.
+    #[test]
+    fn a_repeated_key_is_reported_even_for_a_filtered_kind() {
+        let outcomes = vec![outcome(
+            "rust",
+            vec![
+                candidate("rust::fn:run/local:x", SymbolKind::Local),
+                candidate("rust::fn:run/local:x", SymbolKind::Local),
+            ],
+        )];
+        let err = build_surface(&policy(), &outcomes).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ExtractionIncomplete);
+    }
+
+    /// Two extractors keep the more specific diagnosis.
+    #[test]
+    fn a_cross_extractor_duplicate_still_names_both_extractors() {
+        let outcomes = vec![
+            outcome(
+                "rust",
+                vec![
+                    candidate("rust::struct:A", SymbolKind::Struct),
+                    candidate("rust::struct:A", SymbolKind::Struct),
+                ],
+            ),
+            outcome("ts", vec![candidate("rust::struct:A", SymbolKind::Struct)]),
+        ];
+        let err = build_surface(&policy(), &outcomes).unwrap_err();
+        assert!(err.message.contains("more than one extractor"), "{}", err.message);
+    }
+
+    #[test]
+    fn distinct_keys_from_one_extractor_are_untouched() {
         let outcomes = vec![outcome(
             "rust",
             vec![
                 candidate("rust::struct:A", SymbolKind::Struct),
-                candidate("rust::struct:A", SymbolKind::Struct),
+                candidate("rust::struct:B", SymbolKind::Struct),
             ],
         )];
         let (surface, _) = build_surface(&policy(), &outcomes).unwrap();
-        assert_eq!(surface.len(), 1);
+        assert_eq!(surface.len(), 2);
+    }
+
+    /// A node keyed from an unnormalized name disagrees with its own key, and a
+    /// later adapter that normalizes first would re-key it into remove+add.
+    #[test]
+    fn a_key_that_disagrees_with_its_own_name_is_extraction_incomplete() {
+        let mut decomposed = candidate("rust::struct:cafe\u{301}", SymbolKind::Struct);
+        decomposed.node.name = "cafe\u{301}".into();
+        let err = build_surface(&policy(), &[outcome("rust", vec![decomposed])]).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ExtractionIncomplete);
+        assert!(err.message.contains("cafe\u{301}"), "{}", err.message);
+        assert!(err.details.contains(&ErrorDetail::Symbol("rust::struct:cafe\u{301}".into())));
+
+        // Keyed from the normalized name, the same declaration is accepted.
+        let mut composed = candidate("rust::struct:caf\u{e9}", SymbolKind::Struct);
+        composed.node.name = "cafe\u{301}".into();
+        let (surface, _) = build_surface(&policy(), &[outcome("rust", vec![composed])]).unwrap();
+        assert_eq!(surface.nodes[0].name, "caf\u{e9}");
+    }
+
+    #[test]
+    fn a_key_built_from_unnormalized_whitespace_is_extraction_incomplete() {
+        let mut spaced = candidate("rust::struct:a  b", SymbolKind::Struct);
+        spaced.node.name = "a  b".into();
+        let err = build_surface(&policy(), &[outcome("rust", vec![spaced])]).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ExtractionIncomplete);
+    }
+
+    /// An invisible character in a name is escaped for the reviewer, so a key
+    /// built from the raw name no longer agrees with it.
+    #[test]
+    fn a_key_built_from_an_unescaped_invisible_name_is_extraction_incomplete() {
+        let mut deceptive = candidate("rust::struct:admin\u{200b}Check", SymbolKind::Struct);
+        deceptive.node.name = "admin\u{200b}Check".into();
+        let err = build_surface(&policy(), &[outcome("rust", vec![deceptive])]).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ExtractionIncomplete);
+
+        let mut escaped =
+            candidate("rust::struct:admin\\u{200B}Check", SymbolKind::Struct);
+        escaped.node.name = "admin\u{200b}Check".into();
+        let (surface, _) = build_surface(&policy(), &[outcome("rust", vec![escaped])]).unwrap();
+        // The reviewer sees the escape, and it is distinct from a plain name.
+        assert_eq!(surface.nodes[0].name, "admin\\u{200B}Check");
     }
 
     #[test]

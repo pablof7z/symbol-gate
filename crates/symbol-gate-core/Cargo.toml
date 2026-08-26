@@ -18,9 +18,18 @@ walkdir.workspace = true
 unicode-normalization.workspace = true
 scip.workspace = true
 protobuf.workspace = true
-ssh-key.workspace = true
+k256.workspace = true
+bech32.workspace = true
 dirs.workspace = true
 getrandom.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# Integration tests must build a signed approval event, and `SignerConfig` has
+# no in-process variant by design. Exposing k256 to dev targets keeps the
+# shipping crate with exactly one signing path.
+k256.workspace = true
+
+[[example]]
+name = "test-signer"
+path = "examples/test-signer.rs"

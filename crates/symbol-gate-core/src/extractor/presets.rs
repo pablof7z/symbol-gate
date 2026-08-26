@@ -33,7 +33,9 @@ const UNDETECTED_DIRS: &[&str] = &[".git", "dist", "node_modules", "target", "ve
 /// Upper bound on immediate subdirectories examined by [`detect`].
 ///
 /// Detection is an `init` convenience, not a scope decision, so it is capped
-/// rather than allowed to walk an arbitrarily wide repository root.
+/// rather than allowed to probe an arbitrarily wide repository root. The cap
+/// applies to the sorted names, not to the order `read_dir` returned them in:
+/// which subdirectories fall inside it must not depend on the filesystem.
 const MAX_DETECT_SUBDIRECTORIES: usize = 512;
 
 /// A first-party preset's identity and default configuration.
@@ -165,13 +167,19 @@ fn detection_dirs(root: &Path) -> Result<Vec<PathBuf>> {
             continue;
         }
         names.insert(name);
-        if names.len() >= MAX_DETECT_SUBDIRECTORIES {
-            break;
-        }
     }
 
+    // The cap is applied after sorting, never during collection: taking the
+    // first 512 names `read_dir` happened to yield made detection depend on
+    // filesystem order, so two runs over one tree could propose different
+    // presets — in a policy the user is then asked to approve.
     let mut dirs = vec![root.to_path_buf()];
-    dirs.extend(names.into_iter().map(|name| root.join(name)));
+    dirs.extend(
+        names
+            .into_iter()
+            .take(MAX_DETECT_SUBDIRECTORIES)
+            .map(|name| root.join(name)),
+    );
     Ok(dirs)
 }
 
@@ -306,6 +314,7 @@ mod tests {
 
     fn policy_with(extractor: ExtractorConfig) -> Policy {
         Policy {
+            include_test_code: false,
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-presets-test".into(),
             normalization_version: NORMALIZATION_VERSION,
@@ -433,6 +442,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         touch(&dir.path().join("a").join("b"), "Cargo.toml");
         assert!(detect(dir.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn detection_applies_its_cap_after_sorting() {
+        // Regression for S8: the cap used to stop collection at whatever 512
+        // names `read_dir` yielded first, so two runs over one tree could propose
+        // different presets — in a policy the user is then asked to approve.
+        let dir = tempfile::tempdir().unwrap();
+        let overflow = MAX_DETECT_SUBDIRECTORIES + 8;
+        for index in 0..overflow {
+            std::fs::create_dir(dir.path().join(format!("dir-{index:04}"))).unwrap();
+        }
+        // First in sorted order, so always inside the cap.
+        touch(&dir.path().join("dir-0000"), "Cargo.toml");
+        // Past the cap in sorted order, so deterministically outside it.
+        touch(&dir.path().join(format!("dir-{:04}", overflow - 1)), "tsconfig.json");
+
+        let found: Vec<&str> = detect(dir.path()).unwrap().iter().map(|p| p.id).collect();
+        assert_eq!(found, vec![RUST_PRESET]);
+        // The decisive property: the same answer every time, not a coin flip on
+        // directory order.
+        for _ in 0..3 {
+            let again: Vec<&str> = detect(dir.path()).unwrap().iter().map(|p| p.id).collect();
+            assert_eq!(again, found);
+        }
     }
 
     #[test]

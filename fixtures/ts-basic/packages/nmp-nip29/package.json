@@ -1,0 +1,7 @@
+{
+  "name": "@nmp/nip29",
+  "version": "0.1.0",
+  "description": "Relay addressing and NIP-29 group vocabulary shared across the fixture workspace.",
+  "license": "Apache-2.0",
+  "main": "src/index.ts"
+}

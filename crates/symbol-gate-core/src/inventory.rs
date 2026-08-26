@@ -95,7 +95,10 @@ pub struct Inventory {
     pub source_files: Vec<String>,
     /// Extractor ids claiming each file, sorted per entry.
     pub claims: BTreeMap<String, Vec<String>>,
-    /// Files skipped because a signed exclusion matched, sorted.
+    /// Paths skipped because a signed exclusion matched, sorted.
+    ///
+    /// An entry with a trailing `/` is a directory that was pruned wholesale and
+    /// never descended into; anything else is one excluded file that was reached.
     pub excluded: Vec<String>,
 }
 
@@ -123,7 +126,24 @@ impl Inventory {
 
         for declared_root in &policy.roots {
             let base = resolve_root(root, declared_root)?;
-            for entry in walkdir::WalkDir::new(&base).follow_links(false) {
+            // Pruning, not filtering: an excluded directory is never descended
+            // into, so a warm `target/` or a `node_modules/` does not cost a
+            // full walk on every scan and every verify. The directory is still
+            // recorded, so the report says what was skipped without enumerating
+            // it; excluded *files* outside a pruned directory are still reached
+            // and recorded one by one below.
+            let pruned: std::cell::RefCell<BTreeSet<String>> =
+                std::cell::RefCell::new(BTreeSet::new());
+            let walk = walkdir::WalkDir::new(&base).follow_links(false).into_iter().filter_entry(
+                |entry| match pruned_directory(entry, root, &exclude_set) {
+                    Some(path) => {
+                        pruned.borrow_mut().insert(path);
+                        false
+                    }
+                    None => true,
+                },
+            );
+            for entry in walk {
                 let entry = entry.map_err(walk_error)?;
                 let file_type = entry.file_type();
                 // A symlink is never source: following one leaves the repository's
@@ -158,6 +178,7 @@ impl Inventory {
                 source_files.insert(path.clone());
                 claims.insert(path, ids);
             }
+            excluded.extend(pruned.into_inner());
         }
 
         Ok(Inventory {
@@ -210,9 +231,12 @@ fn compile_globs(patterns: &[String]) -> Result<GlobSet> {
 
 /// Resolve a declared root against the repository root, refusing escapes.
 ///
-/// Rejection is textual rather than by canonicalization: a symlinked root that
-/// resolves outside the repository is still walked as its declared path, and
-/// nothing under it is followed.
+/// Rejection is textual rather than by canonicalization, so a root that merely
+/// contains links is still walked as its declared path. The root itself may not
+/// be a symlink: `walkdir` follows a symlinked root regardless of
+/// `follow_links(false)` (its `follow_root_links` option defaults to true), so
+/// `src -> /etc` would otherwise pull files from outside the repository into the
+/// inventory under fabricated repository-relative paths.
 fn resolve_root(root: &Path, declared: &str) -> Result<PathBuf> {
     let escape = || {
         Error::new(
@@ -232,14 +256,43 @@ fn resolve_root(root: &Path, declared: &str) -> Result<PathBuf> {
             }
         }
     }
-    if !base.exists() {
-        return Err(Error::new(
+    let metadata = std::fs::symlink_metadata(&base).map_err(|_| {
+        Error::new(
             ErrorCode::PolicyInvalid,
             format!("policy root `{declared}` does not exist under {}", root.display()),
+        )
+        .with_detail(ErrorDetail::File(declared.to_string()))
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err(Error::new(
+            ErrorCode::PolicyInvalid,
+            format!("policy root `{declared}` is a symlink; a source root must be a real directory"),
         )
         .with_detail(ErrorDetail::File(declared.to_string())));
     }
     Ok(base)
+}
+
+/// The recordable path of a directory excluded wholesale, or `None` to descend.
+///
+/// Only directories are pruned, and only when an exclusion matches the directory
+/// itself. `**/target/**` names a directory's *contents*, so the trailing-slash
+/// form is probed too; a file-shaped pattern such as `**/*.log` matches neither
+/// and correctly prunes nothing. The returned path keeps its trailing slash so a
+/// report can tell "this directory was skipped" from "this file was excluded".
+fn pruned_directory(
+    entry: &walkdir::DirEntry,
+    root: &Path,
+    exclude: &GlobSet,
+) -> Option<String> {
+    // Depth 0 is the declared root: pruning it would silently empty the scope.
+    if entry.depth() == 0 || !entry.file_type().is_dir() {
+        return None;
+    }
+    let relative = entry.path().strip_prefix(root).ok()?;
+    let path = crate::store::to_slash(relative);
+    let directory = format!("{path}/");
+    (exclude.is_match(&path) || exclude.is_match(&directory)).then_some(directory)
 }
 
 /// A walk failure is an I/O failure: scope must never be silently truncated.
@@ -400,6 +453,7 @@ mod tests {
 
     fn policy(roots: &[&str], extractors: Vec<ExtractorConfig>) -> Policy {
         Policy {
+            include_test_code: false,
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-test".into(),
             normalization_version: NORMALIZATION_VERSION,
@@ -568,13 +622,74 @@ mod tests {
         let inventory = Inventory::build(dir.path(), &policy).unwrap();
         assert_eq!(inventory.source_files, vec!["src/lib.rs".to_string()]);
         assert_eq!(inventory.claims.len(), 1);
+        // Pruned wholesale, so the report names the directories rather than
+        // enumerating a tree it deliberately never walked.
         assert_eq!(
             inventory.excluded,
-            vec![
-                "src/node_modules/dep/index.js".to_string(),
-                "src/target/debug/build.rs".to_string(),
-            ]
+            vec!["src/node_modules/".to_string(), "src/target/".to_string()]
         );
+    }
+
+    #[test]
+    fn an_excluded_file_outside_a_pruned_directory_is_still_named() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "src/lib.rs", "fn a() {}");
+        write(dir.path(), "src/generated.rs", "fn g() {}");
+        let mut policy = policy(&["src"], vec![extractor("rust", &["**/*.rs"])]);
+        policy.exclude.push("**/generated.rs".into());
+        policy = policy.normalized();
+
+        let inventory = Inventory::build(dir.path(), &policy).unwrap();
+        assert_eq!(inventory.source_files, vec!["src/lib.rs".to_string()]);
+        assert!(inventory.excluded.contains(&"src/generated.rs".to_string()));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn excluded_directories_are_never_descended_into() {
+        // Regression for S7. Proved by making descent *fail*: an unreadable
+        // directory under `src/target/` makes the walk error out, so a build that
+        // succeeds is a build that never looked inside.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "src/lib.rs", "fn a() {}");
+        let unreadable = dir.path().join("src/target/debug/locked");
+        std::fs::create_dir_all(&unreadable).unwrap();
+        std::fs::write(unreadable.join("x.rs"), "fn x() {}").unwrap();
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        // Root ignores the mode bits, which would make this assert nothing.
+        if std::fs::read_dir(&unreadable).is_ok() {
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            eprintln!("skipping: this process can read a 0o000 directory");
+            return;
+        }
+
+        let policy = policy(&["src"], vec![extractor("rust", &["**/*.rs"])]);
+        let inventory = Inventory::build(dir.path(), &policy).unwrap();
+        assert_eq!(inventory.source_files, vec!["src/lib.rs".to_string()]);
+        assert_eq!(inventory.excluded, vec!["src/target/".to_string()]);
+
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_symlinked_root_is_rejected() {
+        // Regression for S6: `walkdir` follows a symlinked root regardless of
+        // `follow_links(false)`, so `src -> outside` would pull files from beyond
+        // the repository into the inventory under fabricated relative paths.
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "outside/secret.rs", "fn secret() {}");
+        std::os::unix::fs::symlink(dir.path().join("outside"), dir.path().join("src"))
+            .unwrap();
+        let policy = policy(&["src"], vec![extractor("rust", &["**/*.rs"])]);
+
+        let err = Inventory::build(dir.path(), &policy).unwrap_err();
+        assert_eq!(err.code, ErrorCode::PolicyInvalid);
+        assert!(err.message.contains("symlink"), "{}", err.message);
+        assert!(err.message.contains("src"), "{}", err.message);
     }
 
     #[test]

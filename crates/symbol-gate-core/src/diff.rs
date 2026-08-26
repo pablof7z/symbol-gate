@@ -42,7 +42,28 @@ pub struct DiffItem {
     pub digest: String,
 }
 
+/// Hex characters of the item digest that appear in the item id.
+///
+/// 128 bits. The attacker controls declaration names, therefore the content of
+/// `after`, therefore the digest preimage; the reviewer approves *by id* and
+/// `ReviewSession` resolves that id by search. A 64-bit id put a birthday
+/// collision between two symbols of the attacker's own choosing at ~2^32 hashes,
+/// which is minutes of laptop time — craft a benign symbol and a backdoored
+/// sibling whose items collide, and the lookup decides which one the approval
+/// lands on. Widening is one of two independent mitigations; the other is that
+/// `ReviewSession` refuses a session with colliding ids at all.
+const ID_HEX_LEN: usize = 32;
+
 impl DiffItem {
+    /// The item id a given item digest produces.
+    ///
+    /// Exposed so that a caller resolving an item by id can check that the id it
+    /// matched really belongs to the digest the item carries, rather than
+    /// trusting the search.
+    pub fn id_for_digest(digest: &str) -> String {
+        format!("item-{}", &digest[..ID_HEX_LEN.min(digest.len())])
+    }
+
     /// Compute the item digest and derive the item id from it.
     pub fn finalize(mut self) -> Result<Self> {
         let digest = crate::canonical::digest_of(&serde_json::json!({
@@ -51,7 +72,7 @@ impl DiffItem {
             "before": self.before,
             "after": self.after,
         }))?;
-        self.id = format!("item-{}", &digest[..16]);
+        self.id = Self::id_for_digest(&digest);
         self.digest = digest;
         Ok(self)
     }
@@ -181,6 +202,15 @@ pub fn changed_fields(before: &CanonicalNode, after: &CanonicalNode) -> Vec<Stri
     if before.summary != after.summary {
         names.push("summary".into());
     }
+    if before.extended_documentation != after.extended_documentation {
+        names.push("extended_documentation".into());
+    }
+    if before.examples != after.examples {
+        names.push("examples".into());
+    }
+    if before.doc_links != after.doc_links {
+        names.push("doc_links".into());
+    }
     if before.shape != after.shape {
         names.push("shape".into());
         names.extend(changed_shape_fields(&before.shape, &after.shape));
@@ -217,9 +247,6 @@ fn changed_shape_fields(before: &Shape, after: &Shape) -> Vec<String> {
     if before.default_value != after.default_value {
         names.push("shape.default_value".into());
     }
-    if before.arity != after.arity {
-        names.push("shape.arity".into());
-    }
     if before.modifiers != after.modifiers {
         names.push("shape.modifiers".into());
     }
@@ -247,6 +274,9 @@ mod tests {
             position_within_parent: None,
             visibility: Visibility::Public,
             summary: Some("A thing.".into()),
+            extended_documentation: None,
+            examples: Vec::new(),
+            doc_links: Vec::new(),
             shape: Shape::default(),
             resolved_type_references: Vec::new(),
             labels: Vec::new(),
@@ -379,6 +409,20 @@ mod tests {
     }
 
     #[test]
+    fn an_item_id_is_bound_to_its_full_digest() {
+        let diff = SurfaceDiff::compute(
+            &surface(vec![]),
+            &surface(vec![node("rust::struct:A", "A", SymbolKind::Struct)]),
+        )
+        .unwrap();
+        let item = &diff.items[0];
+        assert_eq!(DiffItem::id_for_digest(&item.digest), item.id);
+        // 128 bits, not 64: a birthday collision over attacker-chosen names is
+        // ~2^64 hashes rather than ~2^32.
+        assert_eq!(item.id.len(), "item-".len() + 32);
+    }
+
+    #[test]
     fn item_ids_are_short_hex_and_unique() {
         let signed = surface(vec![node("rust::struct:A", "A", SymbolKind::Struct)]);
         let current = surface(vec![
@@ -391,7 +435,7 @@ mod tests {
         let mut ids: Vec<&str> = Vec::new();
         for item in &diff.items {
             let hex = item.id.strip_prefix("item-").expect("item id prefix");
-            assert_eq!(hex.len(), 16);
+            assert_eq!(hex.len(), 32);
             assert!(hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
             assert!(item.digest.starts_with(hex));
             ids.push(&item.id);
@@ -418,7 +462,6 @@ mod tests {
 
     #[test]
     fn adding_a_parameter_leaves_the_method_alone() {
-        // The method's own `shape.arity` is held constant on both sides: this
         // asserts the diff never derives a parent change from a new child, not
         // that a real arity change would go unreported.
         let method = node("rust::struct:S/method:go", "go", SymbolKind::Method);
@@ -482,6 +525,36 @@ mod tests {
     }
 
     #[test]
+    fn changed_fields_names_an_extended_documentation_change() {
+        let before = node("rust::struct:A", "A", SymbolKind::Struct);
+        let mut after = before.clone();
+        after.extended_documentation = Some("More detail.".into());
+        assert_eq!(changed_fields(&before, &after), vec!["extended_documentation".to_string()]);
+    }
+
+    #[test]
+    fn changed_fields_names_an_examples_change() {
+        let before = node("rust::struct:A", "A", SymbolKind::Struct);
+        let mut after = before.clone();
+        after.examples = vec![crate::symbol::DocExample {
+            info_string: "rust".into(),
+            code: "let x = 1;".into(),
+        }];
+        assert_eq!(changed_fields(&before, &after), vec!["examples".to_string()]);
+    }
+
+    #[test]
+    fn changed_fields_names_a_doc_links_change() {
+        let before = node("rust::struct:A", "A", SymbolKind::Struct);
+        let mut after = before.clone();
+        after.doc_links = vec![crate::symbol::DocLink {
+            text: "Other".into(),
+            target: crate::symbol::DocLinkTarget::Unresolved,
+        }];
+        assert_eq!(changed_fields(&before, &after), vec!["doc_links".to_string()]);
+    }
+
+    #[test]
     fn changed_fields_names_a_visibility_change() {
         let before = node("rust::struct:A", "A", SymbolKind::Struct);
         let mut after = before.clone();
@@ -531,7 +604,6 @@ mod tests {
             return_type: Some("R".into()),
             payload: Some("P".into()),
             default_value: Some("V".into()),
-            arity: Some(2),
             modifiers: vec!["async".into()],
             bounds: vec!["Send".into()],
         };
@@ -539,7 +611,6 @@ mod tests {
             changed_fields(&before, &after),
             vec![
                 "shape".to_string(),
-                "shape.arity".to_string(),
                 "shape.bounds".to_string(),
                 "shape.declared_type".to_string(),
                 "shape.default_value".to_string(),

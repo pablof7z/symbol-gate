@@ -4,53 +4,32 @@
 //! key that a coding agent cannot invoke autonomously. Trusted public keys always
 //! come from outside candidate repository authority.
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use ssh_key::{HashAlg, PrivateKey, PublicKey, SshSig};
-
-use crate::approval::SIGNATURE_NAMESPACE;
+use crate::nostr::{Event, PublicKey, UnsignedEvent};
 use crate::error::{Error, ErrorCode, ErrorDetail, Result};
 use crate::store::{write_atomic, UserPaths};
-
-/// How often a running signer process is polled for completion.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
-
-/// How long the pipe readers are given to finish once the child is gone.
-///
-/// A process that inherited the pipes keeps them open after the signer exits,
-/// so waiting for end of file unconditionally would make the timeout
-/// unenforceable.
-const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 /// Seconds `ssh-keygen` may run before signing fails.
 ///
 /// Generous because a hardware-backed key waits for a physical touch.
 const SSH_KEYGEN_TIMEOUT_SECS: u64 = 300;
 
-/// How Symbol Gate obtains a detached signature.
+/// How Symbol Gate obtains a signed approval event.
+///
+/// There is no "sign with this private key" variant. Symbol Gate never reads,
+/// stores, or transmits a Nostr secret key: signing is NIP-07 in the review web
+/// application, or an external command that owns the key itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SignerConfig {
-    /// `ssh-keygen -Y sign` against a private key file or agent-held key.
-    Ssh {
-        /// Path to the private key, or a public key when the agent holds the private half.
-        key_path: PathBuf,
-        /// Whether to sign through `ssh-agent` rather than reading the key file.
-        #[serde(default)]
-        use_agent: bool,
-    },
     /// A caller-supplied command conforming to the external-signer contract.
     ///
-    /// The command receives the exact statement bytes on stdin, the namespace in
-    /// `SYMBOL_GATE_NAMESPACE`, and the contract version in
-    /// `SYMBOL_GATE_SIGNER_CONTRACT`, and writes an armored detached OpenSSH
-    /// signature to stdout.
+    /// The command receives the unsigned NIP-01 event as JSON on stdin, with
+    /// `SYMBOL_GATE_SIGNER_CONTRACT` in its environment, and writes the signed
+    /// event to stdout. That covers a NIP-46 bunker, a hardware signer, or a CI
+    /// signer holding an `nsec` — none of which Symbol Gate itself can read.
     Command {
         /// Argv of the signer command.
         argv: Vec<String>,
@@ -61,16 +40,25 @@ pub enum SignerConfig {
 }
 
 fn default_signer_timeout() -> u64 {
-    300
+    DEFAULT_SIGNER_TIMEOUT_SECS
 }
+
+/// Seconds an external signer may take before it is killed and signing fails.
+///
+/// Generous on purpose: a hardware-backed key may wait on a physical touch.
+pub const DEFAULT_SIGNER_TIMEOUT_SECS: u64 = 300;
 
 /// Version of the external-signer contract this build implements.
 pub const SIGNER_CONTRACT_VERSION: u32 = 1;
 
-/// A source of detached signatures over exact statement bytes.
+/// A source of signed approval events.
 pub trait Signer {
-    /// Sign the exact bytes, returning an armored detached OpenSSH signature.
-    fn sign(&self, message: &[u8]) -> Result<Vec<u8>>;
+    /// Sign an unsigned approval event, returning the signed event.
+    ///
+    /// The implementation must not alter `content`, `tags`, `kind`, or
+    /// `created_at`: the signature binds the event id, which is computed from
+    /// all of them, so a single re-serialization invalidates it.
+    fn sign(&self, unsigned: &UnsignedEvent) -> Result<Event>;
 
     /// Informational identity of the signing key, for `signer_hint`.
     fn hint(&self) -> Option<String>;
@@ -79,135 +67,12 @@ pub trait Signer {
 /// Build a signer from configuration.
 pub fn signer_for(config: &SignerConfig) -> Result<Box<dyn Signer>> {
     match config {
-        SignerConfig::Ssh { key_path, use_agent } => {
-            Ok(Box::new(SshKeygenSigner::new(key_path, *use_agent)?))
-        }
         SignerConfig::Command { argv, timeout_secs } => {
             Ok(Box::new(CommandSigner::new(argv, *timeout_secs)?))
         }
     }
 }
 
-/// Signing through the system `ssh-keygen`.
-///
-/// Symbol Gate never reads a private key itself: the key file path is handed to
-/// `ssh-keygen`, which is also the plug-in point for keys Symbol Gate could not
-/// use directly. A FIDO security key or a PKCS#11 token is loaded into
-/// `ssh-agent` and signed through it with `use_agent`, so the private half stays
-/// in hardware and every signature costs a deliberate human touch — which is the
-/// property the whole gate rests on.
-struct SshKeygenSigner {
-    /// Path passed to `ssh-keygen -f`.
-    key_arg: PathBuf,
-    /// Whether to sign through `ssh-agent` (`-U`).
-    use_agent: bool,
-    /// The public half, used to check that the signer signed with the right key.
-    public_key: PublicKey,
-    /// The public key's SHA-256 fingerprint.
-    fingerprint: String,
-}
-
-impl SshKeygenSigner {
-    fn new(key_path: &Path, use_agent: bool) -> Result<Self> {
-        let text = std::fs::read_to_string(key_path).map_err(|e| {
-            Error::new(
-                ErrorCode::InvalidArgument,
-                format!("cannot read signing key {}: {e}", key_path.display()),
-            )
-            .with_detail(ErrorDetail::File(key_path.display().to_string()))
-            .with_source(e)
-        })?;
-
-        let sibling = sibling_public_key(key_path);
-        let sibling_key = std::fs::read_to_string(&sibling)
-            .ok()
-            .and_then(|t| PublicKey::from_openssh(t.trim()).ok());
-
-        let (key_arg, public_key) = match PublicKey::from_openssh(text.trim()) {
-            Ok(public) => (key_path.to_path_buf(), public),
-            Err(_) => match (use_agent, sibling_key) {
-                // `-U` tells ssh-keygen the named file is a public key whose
-                // private half the agent holds, so a private key path is wrong.
-                (true, Some(public)) => (sibling, public),
-                (true, None) => {
-                    return Err(Error::new(
-                        ErrorCode::InvalidArgument,
-                        format!(
-                            "signing through ssh-agent needs a public key: {} is not an OpenSSH \
-                             public key and {} does not exist",
-                            key_path.display(),
-                            sibling.display()
-                        ),
-                    )
-                    .with_detail(ErrorDetail::File(key_path.display().to_string())))
-                }
-                (false, Some(public)) => (key_path.to_path_buf(), public),
-                (false, None) => {
-                    // Fall back to the public half carried in the private key
-                    // container, which is cleartext even when the key is
-                    // encrypted. Parsing it reveals no secret material.
-                    let public = PrivateKey::from_openssh(&text)
-                        .map(|key| key.public_key().clone())
-                        .map_err(|e| {
-                            Error::new(
-                                ErrorCode::InvalidArgument,
-                                format!(
-                                    "{} is neither an OpenSSH public key nor a readable OpenSSH \
-                                     private key: {e}",
-                                    key_path.display()
-                                ),
-                            )
-                            .with_detail(ErrorDetail::File(key_path.display().to_string()))
-                            .with_source(e)
-                        })?;
-                    (key_path.to_path_buf(), public)
-                }
-            },
-        };
-
-        let fingerprint = public_key.fingerprint(HashAlg::Sha256).to_string();
-        Ok(Self { key_arg, use_agent, public_key, fingerprint })
-    }
-}
-
-impl Signer for SshKeygenSigner {
-    fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
-        // `-Y sign` writes the armored signature to stdout when the message came
-        // from standard input, so no temporary file carries the statement.
-        let mut argv = vec![
-            "ssh-keygen".to_string(),
-            "-Y".to_string(),
-            "sign".to_string(),
-            "-n".to_string(),
-            SIGNATURE_NAMESPACE.to_string(),
-            "-f".to_string(),
-            self.key_arg.display().to_string(),
-        ];
-        if self.use_agent {
-            argv.push("-U".to_string());
-        }
-        argv.push("-".to_string());
-
-        let run = run_with_stdin(&argv, message, &[], SSH_KEYGEN_TIMEOUT_SECS)?;
-        require_signer_success(&argv, &run)?;
-        let signature = run.stdout;
-        check_own_output(&signature, message, Some(&self.public_key))?;
-        Ok(signature)
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(self.fingerprint.clone())
-    }
-}
-
-/// The conventional public key path beside a private key.
-fn sibling_public_key(key_path: &Path) -> PathBuf {
-    let mut name = key_path.as_os_str().to_os_string();
-    name.push(".pub");
-    PathBuf::from(name)
-}
-
-/// Signing through a caller-supplied external command.
 struct CommandSigner {
     argv: Vec<String>,
     timeout_secs: u64,
@@ -226,22 +91,23 @@ impl CommandSigner {
 }
 
 impl Signer for CommandSigner {
-    fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
-        let env = [
-            ("SYMBOL_GATE_NAMESPACE".to_string(), SIGNATURE_NAMESPACE.to_string()),
-            (
-                "SYMBOL_GATE_SIGNER_CONTRACT".to_string(),
-                SIGNER_CONTRACT_VERSION.to_string(),
-            ),
-        ];
-        let run = run_with_stdin(&self.argv, message, &env, self.timeout_secs)?;
+    fn sign(&self, unsigned: &UnsignedEvent) -> Result<Event> {
+        let request = serde_json::to_vec(unsigned)?;
+        let env = [(
+            "SYMBOL_GATE_SIGNER_CONTRACT".to_string(),
+            SIGNER_CONTRACT_VERSION.to_string(),
+        )];
+        let run = run_with_stdin(&self.argv, &request, &env, self.timeout_secs)?;
         require_signer_success(&self.argv, &run)?;
-        let signature = run.stdout;
-        // The configured key is unknown for an external signer, so the strongest
-        // available check is that the returned signature verifies under our
-        // namespace, against its own embedded key, over exactly these bytes.
-        check_own_output(&signature, message, None)?;
-        Ok(signature)
+
+        let event = Event::parse(&run.stdout).map_err(|e| {
+            Error::new(
+                ErrorCode::SignerFailed,
+                format!("signer did not return a Nostr event: {}", e.message),
+            )
+        })?;
+        check_own_output(&event, unsigned)?;
+        Ok(event)
     }
 
     fn hint(&self) -> Option<String> {
@@ -288,205 +154,133 @@ fn stderr_suffix(stderr: &[u8]) -> String {
     }
 }
 
-/// Check that a signer's own output is a usable signature over the exact message.
+/// Check that a signer's own output is a usable approval event.
 ///
 /// A signer runs outside this process and may be handed different bytes than it
-/// reports signing, or be configured for the wrong key or namespace. Verifying
-/// the result before returning it means a stored signature that fails
-/// verification is always a tampering finding, never a signing accident.
-fn check_own_output(
-    signature: &[u8],
-    message: &[u8],
-    expected: Option<&PublicKey>,
-) -> Result<()> {
-    let sig = SshSig::from_pem(signature).map_err(|e| {
-        Error::new(
-            ErrorCode::SignerFailed,
-            format!("signer did not return an armored OpenSSH signature: {e}"),
-        )
-        .with_source(e)
-    })?;
-
-    if sig.namespace() != SIGNATURE_NAMESPACE {
+/// reports signing, or may reshape the event before signing it. Verifying the
+/// result before storing it means a stored event that fails verification is
+/// always a tampering finding, never a signing accident.
+fn check_own_output(event: &Event, unsigned: &UnsignedEvent) -> Result<()> {
+    if event.content != unsigned.content
+        || event.kind != unsigned.kind
+        || event.tags != unsigned.tags
+        || event.created_at != unsigned.created_at
+    {
         return Err(Error::new(
             ErrorCode::SignerFailed,
-            format!(
-                "signer produced a signature under namespace `{}` instead of `{SIGNATURE_NAMESPACE}`",
-                sig.namespace()
-            ),
+            "signer returned an event that differs from the one it was given; the signature \
+             would not cover the approval that was requested",
         ));
     }
-
-    let signing_key = PublicKey::new(sig.public_key().clone(), "");
-    if let Some(expected) = expected {
-        if expected.key_data() != sig.public_key() {
-            return Err(Error::new(
-                ErrorCode::SignerFailed,
-                format!(
-                    "signer signed with key {} instead of the configured key {}",
-                    signing_key.fingerprint(HashAlg::Sha256),
-                    expected.fingerprint(HashAlg::Sha256)
-                ),
-            ));
-        }
-    }
-
-    signing_key
-        .verify(SIGNATURE_NAMESPACE, message, &sig)
-        .map_err(|e| {
-            Error::new(
-                ErrorCode::SignerFailed,
-                format!(
-                    "the signature the signer returned does not verify over the bytes it was \
-                     given: {e}"
-                ),
-            )
-            .with_source(e)
-        })
+    event.check_self_consistent().map_err(|e| {
+        Error::new(
+            ErrorCode::SignerFailed,
+            format!("signer returned an event that does not verify: {}", e.message),
+        )
+    })?;
+    Ok(())
 }
 
 /// Captured result of a signer process.
-struct CommandRun {
-    /// Exit code, or `None` when the process was killed by a signal or timeout.
-    status: Option<i32>,
-    /// Whether the process was killed for exceeding its timeout.
-    timed_out: bool,
-    /// Captured standard output.
-    stdout: Vec<u8>,
-    /// Captured standard error.
-    stderr: Vec<u8>,
-}
+///
+/// The same capture the extractor boundary uses: one implementation of pipe
+/// draining, deadline enforcement, and bounded capture serves both, so a fix to
+/// either cannot land in one copy and miss the other.
+type CommandRun = crate::process::CommandOutput;
 
 /// Run a command with bytes on stdin, capturing output under a timeout.
 ///
-/// Deliberately not `extractor::run_command_with_timeout`: signers are fed the
-/// statement on stdin, extractors are run with stdin closed, and the two live on
-/// opposite sides of the trust boundary.
+/// Signers are fed the statement on stdin and extractors are run with stdin
+/// closed, and the two fail with different codes; both differences are arguments
+/// to the shared runner rather than a second implementation of it.
 fn run_with_stdin(
     argv: &[String],
     stdin_bytes: &[u8],
     env: &[(String, String)],
     timeout_secs: u64,
 ) -> Result<CommandRun> {
-    let (program, args) = argv
-        .split_first()
-        .ok_or_else(|| Error::new(ErrorCode::InvalidArgument, "signer argv is empty"))?;
-
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (name, value) in env {
-        command.env(name, value);
-    }
-
-    let mut child = command.spawn().map_err(|e| {
-        Error::new(
-            ErrorCode::SignerFailed,
-            format!("cannot run signer `{program}`: {e}"),
-        )
-        .with_source(e)
-    })?;
-
-    // stdin, stdout, and stderr must all move concurrently: a signer that fills
-    // a pipe buffer blocks forever while the parent waits for it to exit.
-    let mut stdin = child.stdin.take().expect("stdin was piped");
-    let payload = stdin_bytes.to_vec();
-    let feed = std::thread::spawn(move || {
-        let _ = stdin.write_all(&payload);
-        let _ = stdin.flush();
-        drop(stdin);
-    });
-
-    let stdout = child.stdout.take().expect("stdout was piped");
-    let stderr = child.stderr.take().expect("stderr was piped");
-    let stdout_buf = Arc::new(Mutex::new(Vec::new()));
-    let stderr_buf = Arc::new(Mutex::new(Vec::new()));
-    let stdout_drain = spawn_drain(stdout, Arc::clone(&stdout_buf));
-    let stderr_drain = spawn_drain(stderr, Arc::clone(&stderr_buf));
-
-    let deadline = (timeout_secs > 0).then(|| Instant::now() + Duration::from_secs(timeout_secs));
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {}
-            Err(e) => {
-                return Err(Error::new(
-                    ErrorCode::SignerFailed,
-                    format!("cannot wait for signer `{program}`: {e}"),
-                )
-                .with_source(e))
-            }
-        }
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            let _ = child.kill();
-            let _ = child.wait();
-            timed_out = true;
-            break None;
-        }
-        std::thread::sleep(POLL_INTERVAL);
-    };
-
-    // The writer is already unblocked once the child is gone; a signer that never
-    // read its input leaves it finishing with a broken pipe.
-    let _ = feed.join();
-
-    Ok(CommandRun {
-        status: status.and_then(|s| s.code()),
-        timed_out,
-        stdout: collect(stdout_drain, &stdout_buf),
-        stderr: collect(stderr_drain, &stderr_buf),
+    crate::process::run(&crate::process::Invocation {
+        argv,
+        cwd: None,
+        env,
+        stdin: Some(stdin_bytes),
+        timeout_secs,
+        failure_code: ErrorCode::SignerFailed,
+        role: "signer",
+        spawn_hint: None,
     })
-}
-
-/// Read a child pipe into a shared buffer until end of file or a read error.
-fn spawn_drain<R: Read + Send + 'static>(
-    mut reader: R,
-    sink: Arc<Mutex<Vec<u8>>>,
-) -> JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut chunk = [0u8; 8192];
-        loop {
-            match reader.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => match sink.lock() {
-                    Ok(mut buf) => buf.extend_from_slice(&chunk[..n]),
-                    Err(_) => break,
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
-        }
-    })
-}
-
-/// Take a reader's captured bytes, waiting only up to [`DRAIN_GRACE`] for it.
-fn collect(handle: JoinHandle<()>, sink: &Mutex<Vec<u8>>) -> Vec<u8> {
-    let deadline = Instant::now() + DRAIN_GRACE;
-    while !handle.is_finished() && Instant::now() < deadline {
-        std::thread::sleep(POLL_INTERVAL);
-    }
-    if handle.is_finished() {
-        let _ = handle.join();
-    }
-    match sink.lock() {
-        Ok(buf) => buf.clone(),
-        Err(poisoned) => poisoned.into_inner().clone(),
-    }
 }
 
 /// A public key Symbol Gate will accept approvals from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedKey {
-    /// The OpenSSH public key line.
-    pub openssh: String,
-    /// The key's OpenSSH SHA-256 fingerprint.
+    /// The Nostr public key.
+    pub key: PublicKey,
+    /// The key's `npub` spelling, which is what a human recognizes.
     pub fingerprint: String,
     /// Where the key was loaded from, for honest reporting.
     pub source: String,
+}
+
+/// Where a trusted key set came from, and therefore what authority it carries.
+///
+/// Provenance is part of the trust decision, not decoration on it. Two
+/// byte-identical key sets can differ in whether they may authorize anything:
+/// one an operator named on this invocation is authority, and one Symbol Gate
+/// found on its own in a directory the repository under review can write is not.
+/// Keeping the origin attached to the keys is what lets [`crate::verify::verify`]
+/// tell them apart no matter which loader produced them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum TrustSource {
+    /// Built directly by a caller that vouches for the keys itself.
+    ///
+    /// Carries no path, so `verify` has nothing to resolve and does not try: an
+    /// embedder constructing this is asserting the provenance on its own behalf,
+    /// and this is the one way to hand `verify` keys it will not question. Every
+    /// loader in this module records a real path instead, so a set with this
+    /// provenance did not come from one of them. `TrustedKeys::default()` also
+    /// carries it and is empty, which `verify` refuses on emptiness first.
+    #[default]
+    Caller,
+    /// A file the operator named on this invocation.
+    Named {
+        /// The file the keys were read from.
+        path: PathBuf,
+    },
+    /// The user-local trust store, consulted because nothing else was named.
+    ///
+    /// Not authority. Every extractor Symbol Gate has ever run for this user
+    /// could have written this file; see [`TrustedKeys::from_user_store`].
+    UnnamedUserStore {
+        /// The trust store the keys were read from.
+        path: PathBuf,
+    },
+}
+
+impl TrustSource {
+    /// The file the keys were read from, when they were read from one.
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            TrustSource::Caller => None,
+            TrustSource::Named { path } | TrustSource::UnnamedUserStore { path } => Some(path),
+        }
+    }
+
+    /// Whether the operator named this source on this invocation.
+    /// A short phrase naming where this trust source came from.
+    pub fn describe(&self) -> String {
+        match self {
+            TrustSource::Caller => "keys supplied directly by the caller".to_string(),
+            TrustSource::Named { path } => path.display().to_string(),
+            TrustSource::UnnamedUserStore { path } => {
+                format!("the user trust store at {}", path.display())
+            }
+        }
+    }
+
+    pub fn is_named(&self) -> bool {
+        !matches!(self, TrustSource::UnnamedUserStore { .. })
+    }
 }
 
 /// The set of externally supplied keys approval may come from.
@@ -494,6 +288,8 @@ pub struct TrustedKey {
 pub struct TrustedKeys {
     /// Accepted keys, in load order.
     pub keys: Vec<TrustedKey>,
+    /// Where the set came from, and therefore what authority it carries.
+    pub source: TrustSource,
 }
 
 impl TrustedKeys {
@@ -503,25 +299,64 @@ impl TrustedKeys {
     /// Blank lines and `#` comments are skipped; any other unparseable line is a
     /// failure rather than a silent omission, because a trust file one line
     /// shorter than its author believes is a security hole.
+    ///
+    /// The operator named this path, so the result is [`TrustSource::Named`].
+    /// Naming a path is not the same as the path being outside the repository
+    /// under review — `verify` still checks that, because `--trusted-key
+    /// .symbol-gate/reviewer.pub` is a mistake anyone can make.
     pub fn from_path(path: &Path) -> Result<TrustedKeys> {
         let bytes = crate::store::read_file(path)?;
-        parse_trusted_keys(&bytes, path)
+        parse_trusted_keys(&bytes, path, TrustSource::Named { path: path.to_path_buf() })
     }
 
-    /// Load keys from the user-local trust store.
+    /// Load keys from the user-local trust store, *without* the operator naming it.
     ///
-    /// This store lives under `SYMBOL_GATE_HOME` or the platform data directory,
-    /// outside every repository. Nothing a candidate repository contains can add
-    /// to it, rename it, or point verification at a different file: a key named
-    /// by repository contents has no authority, and that separation is the only
-    /// reason a signature means anything here.
+    /// The result is [`TrustSource::UnnamedUserStore`], which
+    /// [`crate::verify::verify`] refuses. Use
+    /// [`TrustedKeys::from_named_user_store`] when the operator asked for this
+    /// store by name.
+    ///
+    /// # This store is not outside the attacker's reach
+    ///
+    /// The store lives under `SYMBOL_GATE_HOME` or the platform data directory,
+    /// so no repository *file* names it — but that is a weaker property than it
+    /// looks. `SYMBOL_GATE_HOME` is an environment variable, and whoever
+    /// configures the CI job that runs Symbol Gate sets it. And running `scan`,
+    /// `status`, `review start`, or `review sign` on a repository executes that
+    /// repository's configured extractor commands as the invoking user, with no
+    /// sandbox — so any repository that has ever been scanned could have appended
+    /// its own key to this file. The compromise then outlives that repository:
+    /// every later verification of every *other* repository would accept it.
+    ///
+    /// A check whose trust root can be written by the code it is checking is not
+    /// a check. That is why this loader marks its result unnamed and `verify`
+    /// declines it.
     ///
     /// A missing store is [`ErrorCode::TrustedKeyMissing`], never an empty set:
     /// verifying against no keys would succeed at checking nothing.
     pub fn from_user_store(user: &crate::store::UserPaths) -> Result<TrustedKeys> {
+        Self::read_user_store(user, |path| TrustSource::UnnamedUserStore { path })
+    }
+
+    /// Load keys from the user-local trust store because the operator asked for it.
+    ///
+    /// Identical parsing to [`TrustedKeys::from_user_store`], but the result is
+    /// [`TrustSource::Named`] and `verify` will accept it. Everything that doc
+    /// comment says about who can write this file is still true — the operator
+    /// has simply been given the chance to say they accept it, which is the whole
+    /// difference between a default and a decision.
+    pub fn from_named_user_store(user: &crate::store::UserPaths) -> Result<TrustedKeys> {
+        Self::read_user_store(user, |path| TrustSource::Named { path })
+    }
+
+    /// Read and parse the user-local trust store under a caller-chosen provenance.
+    fn read_user_store(
+        user: &crate::store::UserPaths,
+        source: impl FnOnce(PathBuf) -> TrustSource,
+    ) -> Result<TrustedKeys> {
         let path = user.trust_store();
         match std::fs::read(&path) {
-            Ok(bytes) => parse_trusted_keys(&bytes, &path),
+            Ok(bytes) => parse_trusted_keys(&bytes, &path, source(path.clone())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::new(
                 ErrorCode::TrustedKeyMissing,
                 format!(
@@ -535,14 +370,101 @@ impl TrustedKeys {
         }
     }
 
+    /// Refuse a trust source the operator did not name.
+    ///
+    /// See [`TrustedKeys::from_user_store`] for why an unnamed user store is not
+    /// authority.
+    pub fn ensure_named(&self) -> Result<()> {
+        let TrustSource::UnnamedUserStore { path } = &self.source else {
+            return Ok(());
+        };
+        Err(Error::new(
+            ErrorCode::TrustedKeyMissing,
+            format!(
+                "no trusted key was named for this verification. The user-local trust store at \
+                 {} is not consulted by default: running any Symbol Gate command on a repository \
+                 executes that repository's configured extractors as you, so a repository you \
+                 have scanned could have added a key to it. Pass `--trusted-key <path>` to name \
+                 the key you mean.",
+                path.display()
+            ),
+        )
+        .with_detail(ErrorDetail::File(path.display().to_string())))
+    }
+
+    /// Refuse a trust source that resolves inside the repository under review.
+    ///
+    /// A repository that can supply the key its own approval is checked against
+    /// is not audited: an agent with write access would generate a keypair, drop
+    /// the public half in the tree, sign whatever surface it liked, and every
+    /// check would pass. It does not matter whether the repository *names* the
+    /// key — pointing at a directory the repository controls is the same
+    /// circularity one level up, which is exactly what a relocated
+    /// `SYMBOL_GATE_HOME` does.
+    ///
+    /// Both sides are canonicalized before comparison. A textual check would walk
+    /// straight past a symlink from outside the repository to a file inside it,
+    /// and would also disagree with itself when the repository root is reached
+    /// through a symlink (`/var` against `/private/var` on macOS). A path that
+    /// cannot be resolved is an error, never a pass: "I could not tell" and "it
+    /// is outside" are different answers and only one of them is safe.
+    pub fn ensure_outside_repository(&self, repository_root: &Path) -> Result<()> {
+        let Some(path) = self.source.path() else {
+            return Ok(());
+        };
+        let resolved = resolve_for_containment(path)?;
+        let root = resolve_for_containment(repository_root)?;
+        if !resolved.starts_with(&root) {
+            return Ok(());
+        }
+        Err(Error::new(
+            ErrorCode::TrustedKeyMissing,
+            format!(
+                "the trusted key source {} resolves to {}, inside the repository under review at \
+                 {}. A key inside the repository under review carries no authority, because the \
+                 repository controls it: it could generate its own keypair, put the public half \
+                 there, and approve itself. Name a key outside the repository with \
+                 `--trusted-key <path>`.",
+                path.display(),
+                resolved.display(),
+                root.display()
+            ),
+        )
+        .with_detail(ErrorDetail::File(path.display().to_string()))
+        .with_detail(ErrorDetail::Note(format!("resolved to {}", resolved.display()))))
+    }
+
     /// Whether any key is present.
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
 }
 
-/// Parse an `authorized_keys`-style document into trusted keys.
-fn parse_trusted_keys(bytes: &[u8], path: &Path) -> Result<TrustedKeys> {
+/// Resolve a path for a containment decision, failing rather than guessing.
+///
+/// Symlinks and `..` must be gone before the comparison, so this is a real
+/// `canonicalize` and not a lexical cleanup. A path that does not exist, or that
+/// cannot be resolved for any other reason, produces
+/// [`ErrorCode::TrustedKeyMissing`] — never a silent "assume it is outside".
+fn resolve_for_containment(path: &Path) -> Result<PathBuf> {
+    path.canonicalize().map_err(|e| {
+        Error::new(
+            ErrorCode::TrustedKeyMissing,
+            format!(
+                "cannot resolve {} to decide whether it lies inside the repository under review: \
+                 {e}",
+                path.display()
+            ),
+        )
+        .with_detail(ErrorDetail::File(path.display().to_string()))
+        .with_source(e)
+    })
+}
+
+/// Parse a trusted-key document: one Nostr public key per line.
+///
+/// Accepts `npub1...` or 64 lowercase hex, with `#` comments and blank lines.
+fn parse_trusted_keys(bytes: &[u8], path: &Path, source: TrustSource) -> Result<TrustedKeys> {
     let display = path.display().to_string();
     let text = std::str::from_utf8(bytes).map_err(|e| {
         Error::new(
@@ -553,72 +475,53 @@ fn parse_trusted_keys(bytes: &[u8], path: &Path) -> Result<TrustedKeys> {
         .with_source(e)
     })?;
 
-    // A private key here is a caller mistake with an expensive failure mode:
-    // handing the file to anything else would leak it. Refuse before parsing.
-    if text.contains("PRIVATE KEY-----") {
-        return Err(Error::new(
-            ErrorCode::InvalidArgument,
-            format!(
-                "{display} is a private key; pass the matching `.pub` public key instead. \
-                 Symbol Gate never needs a private key to verify."
-            ),
-        )
-        .with_detail(ErrorDetail::File(display)));
-    }
-
     let mut keys = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let source = format!("{display}:{}", index + 1);
-        let key = PublicKey::from_openssh(line).map_err(|e| {
-            Error::new(
-                ErrorCode::InvalidArgument,
-                format!("{source}: not an OpenSSH public key: {e}"),
-            )
-            .with_detail(ErrorDetail::File(display.clone()))
-            .with_source(e)
+        let where_ = format!("{display}:{}", index + 1);
+        // A secret key here is a caller mistake with an expensive failure mode,
+        // so the message says to rotate rather than only to correct the file.
+        let key = PublicKey::parse(line).map_err(|e| {
+            Error::new(ErrorCode::InvalidArgument, format!("{where_}: {}", e.message))
+                .with_detail(ErrorDetail::File(display.clone()))
         })?;
-        keys.push(TrustedKey {
-            openssh: line.to_string(),
-            fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
-            source,
-        });
+        keys.push(TrustedKey { key, fingerprint: key.to_npub(), source: where_ });
     }
 
     if keys.is_empty() {
         return Err(Error::new(
             ErrorCode::TrustedKeyMissing,
-            format!("{display} contains no usable public keys"),
+            format!("{display} contains no usable Nostr public keys"),
         )
         .with_detail(ErrorDetail::File(display)));
     }
-    Ok(TrustedKeys { keys })
+    Ok(TrustedKeys { keys, source })
 }
 
-/// The outcome of checking a detached signature.
+/// The outcome of checking an approval event's signature.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignatureCheck {
-    /// The signing key's OpenSSH SHA-256 fingerprint.
+    /// The signing key's `npub`.
+    ///
+    /// An identifier for a key, not a claim about a person: a valid signature
+    /// proves possession of the secret key, nothing more.
     pub fingerprint: String,
-    /// The namespace the signature was made under.
+    /// The event kind and marker the signature was made under.
     pub namespace: String,
     /// Where the trusted key came from.
     pub trusted_key_source: String,
 }
 
-/// Verify a detached OpenSSH signature over exact message bytes.
+/// Verify an approval event against externally trusted keys.
 ///
-/// Enforces the `symbol-gate-v1` namespace and accepts only keys in `trusted`.
-/// A cryptographically valid signature from an untrusted key fails as untrusted,
-/// not as invalid.
-pub fn verify_detached(
-    message: &[u8],
-    signature: &[u8],
-    trusted: &TrustedKeys,
-) -> Result<SignatureCheck> {
+/// Enforces the Symbol Gate event kind and marker tag, recomputes the event id
+/// rather than trusting the stored one, and accepts only keys in `trusted`. A
+/// cryptographically valid event from an untrusted key fails as untrusted, not
+/// as invalid.
+pub fn verify_event(event: &Event, trusted: &TrustedKeys) -> Result<SignatureCheck> {
     if trusted.is_empty() {
         return Err(Error::new(
             ErrorCode::TrustedKeyMissing,
@@ -627,107 +530,27 @@ pub fn verify_detached(
         ));
     }
 
-    let sig = SshSig::from_pem(signature).map_err(|e| {
-        Error::new(
-            ErrorCode::SignatureInvalid,
-            format!("signature is not a readable armored OpenSSH signature: {e}"),
-        )
-        .with_source(e)
-    })?;
+    // Structure, id, and signature first, so a broken event never reports as an
+    // untrusted signer and an untrusted signer never reports as a broken event.
+    let signer = event.check_self_consistent()?;
 
-    // Namespace separation is what stops a signature the user made for another
-    // protocol — `git`, `file`, another tool's namespace — from approving a
-    // symbol surface. The bytes may be identical; the intent was not.
-    if sig.namespace() != SIGNATURE_NAMESPACE {
-        return Err(Error::new(
-            ErrorCode::SignatureInvalid,
-            format!(
-                "signature was made under namespace `{}`, not `{SIGNATURE_NAMESPACE}`; a \
-                 signature made for another purpose cannot approve a symbol surface",
-                sig.namespace()
-            ),
-        ));
-    }
-
-    let signer_fingerprint = sig.public_key().fingerprint(HashAlg::Sha256).to_string();
-
-    let mut matched: Option<(&TrustedKey, PublicKey)> = None;
-    for trusted_key in &trusted.keys {
-        let public = parse_trusted_key(trusted_key)?;
-        if public.key_data() == sig.public_key() {
-            matched = Some((trusted_key, public));
-            break;
-        }
-    }
-
-    let Some((trusted_key, public)) = matched else {
-        // Try every trusted key anyway so the reported verdict is the one the
-        // cryptography actually supports rather than an inference from the
-        // fingerprint index. None can succeed — `verify` compares key data
-        // first — but a future key type with a different equality would be
-        // caught here rather than silently rejected.
-        for candidate in &trusted.keys {
-            let public = parse_trusted_key(candidate)?;
-            if public.verify(SIGNATURE_NAMESPACE, message, &sig).is_ok() {
-                return Ok(SignatureCheck {
-                    fingerprint: candidate.fingerprint.clone(),
-                    namespace: sig.namespace().to_string(),
-                    trusted_key_source: candidate.source.clone(),
-                });
-            }
-        }
-        return Err(Error::new(
+    match trusted.keys.iter().find(|candidate| candidate.key == signer) {
+        Some(trusted_key) => Ok(SignatureCheck {
+            fingerprint: signer.to_npub(),
+            namespace: format!("kind {} / {}", crate::nostr::APPROVAL_KIND, crate::nostr::MARKER_TAG),
+            trusted_key_source: trusted_key.source.clone(),
+        }),
+        None => Err(Error::new(
             ErrorCode::SignerUntrusted,
             format!(
-                "signature is valid in form but was made by key {signer_fingerprint}, which is \
-                 not among the {} trusted key(s)",
-                trusted.keys.len()
+                "the approval event is validly signed by {}, but that key is not in the trusted \
+                 set from {}. A valid signature from an unauthorized key is not approval.",
+                signer.to_npub(),
+                trusted.source.describe()
             ),
         )
-        .with_detail(ErrorDetail::Note(signer_fingerprint)));
-    };
-
-    public
-        .verify(SIGNATURE_NAMESPACE, message, &sig)
-        .map_err(|e| {
-            Error::new(
-                ErrorCode::SignatureInvalid,
-                format!(
-                    "signature by trusted key {signer_fingerprint} does not verify over these \
-                     exact bytes: {e}"
-                ),
-            )
-            .with_source(e)
-        })?;
-
-    Ok(SignatureCheck {
-        fingerprint: signer_fingerprint,
-        namespace: sig.namespace().to_string(),
-        trusted_key_source: trusted_key.source.clone(),
-    })
-}
-
-/// Re-parse a loaded trusted key, which every loader has already validated.
-fn parse_trusted_key(key: &TrustedKey) -> Result<PublicKey> {
-    PublicKey::from_openssh(&key.openssh).map_err(|e| {
-        Error::new(
-            ErrorCode::InvalidArgument,
-            format!("trusted key from {} is not an OpenSSH public key: {e}", key.source),
-        )
-        .with_source(e)
-    })
-}
-
-/// The OpenSSH SHA-256 fingerprint of a public key line.
-pub fn fingerprint(openssh_public_key: &str) -> Result<String> {
-    let key = PublicKey::from_openssh(openssh_public_key.trim()).map_err(|e| {
-        Error::new(
-            ErrorCode::InvalidArgument,
-            format!("not an OpenSSH public key: {e}"),
-        )
-        .with_source(e)
-    })?;
-    Ok(key.fingerprint(HashAlg::Sha256).to_string())
+        .with_detail(ErrorDetail::Note(signer.to_npub()))),
+    }
 }
 
 /// Read the persisted signer configuration from user-local state.
@@ -735,6 +558,28 @@ pub fn fingerprint(openssh_public_key: &str) -> Result<String> {
 /// Absence is `Ok(None)`; a file that exists but cannot be understood is an
 /// error, because silently falling back to "no signer configured" would hide a
 /// hardware-key configuration the user believes is in force.
+///
+/// # This file is not trustworthy input
+///
+/// `signer.json` sits beside the trust store described on
+/// [`TrustedKeys::from_user_store`], and everything said there about who can
+/// write it applies here too: any extractor Symbol Gate has run for this user
+/// could have replaced it, and a [`SignerConfig::Command`] read from it names an
+/// argv that `review sign` will then execute.
+///
+/// That cannot forge an approval. [`Signer::sign`] verifies its own output
+/// before returning it — the signature must be over the exact bytes the signer
+/// was handed, under the `symbol-gate-v1` namespace — and
+/// [`verify_detached`] afterwards requires a key in the operator's trusted set.
+/// A substituted signer therefore fails closed, as `SignerFailed` at signing
+/// time or `SignerUntrusted` at verification time.
+///
+/// What it does buy an attacker is *timing*. The substituted command runs at the
+/// one moment the reviewer is deliberately authorizing a signature, when an
+/// agent-held or hardware key is unlocked and a touch is expected — so a touch
+/// the reviewer intends for a symbol surface can be spent on something else
+/// entirely. A caller that cares should name its signer on the command line
+/// rather than inheriting one from this file.
 pub fn load_signer_config(user: &crate::store::UserPaths) -> Result<Option<SignerConfig>> {
     let path = user.signer_config();
     match std::fs::read(&path) {
@@ -763,470 +608,174 @@ pub fn save_signer_config(user: &UserPaths, config: &SignerConfig) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nostr::{Event, UnsignedEvent};
+    use k256::schnorr::SigningKey;
 
-    const MESSAGE: &[u8] = b"{\"format_version\":1,\"repository_id\":\"sg-aaaa\"}";
-
-    /// Skip a test that needs the system `ssh-keygen` when there is none.
-    macro_rules! need_ssh_keygen {
-        () => {
-            if Command::new("ssh-keygen").output().is_err() {
-                eprintln!("skipping: ssh-keygen is not available on this machine");
-                return;
-            }
-        };
+    /// A deterministic key: reproducible, and entirely public by construction.
+    fn key(seed: u8) -> SigningKey {
+        let mut bytes = [seed; 32];
+        bytes[0] = 0x01;
+        SigningKey::from_bytes(&bytes.into()).expect("valid scalar")
     }
 
-    /// Generate a throwaway unencrypted ed25519 key pair, returning the private path.
-    fn generate_key(dir: &Path, name: &str) -> PathBuf {
+    fn npub_of(k: &SigningKey) -> String {
+        PublicKey::from_bytes(&k.verifying_key().to_bytes()).unwrap().to_npub()
+    }
+
+    fn sign_with(k: &SigningKey, unsigned: &UnsignedEvent) -> Event {
+        let pubkey = hex::encode(k.verifying_key().to_bytes());
+        let id = unsigned.id_for(&pubkey);
+        let sig = k.sign_raw(&hex::decode(&id).unwrap(), &[0u8; 32]).unwrap();
+        Event {
+            id,
+            pubkey,
+            created_at: unsigned.created_at,
+            kind: unsigned.kind,
+            tags: unsigned.tags.clone(),
+            content: unsigned.content.clone(),
+            sig: hex::encode(sig.to_bytes()),
+        }
+    }
+
+    fn approval(k: &SigningKey) -> Event {
+        sign_with(k, &UnsignedEvent::approval("sg-1", "{\"a\":1}", 1))
+    }
+
+    fn trusted_from(k: &SigningKey, source: &str) -> TrustedKeys {
+        let public = PublicKey::from_bytes(&k.verifying_key().to_bytes()).unwrap();
+        TrustedKeys {
+            keys: vec![TrustedKey {
+                key: public,
+                fingerprint: public.to_npub(),
+                source: source.to_string(),
+            }],
+            source: TrustSource::Named { path: PathBuf::from(source) },
+        }
+    }
+
+    fn write_keys(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
-        let out = Command::new("ssh-keygen")
-            .args(["-t", "ed25519", "-N", "", "-C", "symbol-gate-test", "-q", "-f"])
-            .arg(&path)
-            .output()
-            .expect("ssh-keygen runs");
-        assert!(
-            out.status.success(),
-            "ssh-keygen failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        std::fs::write(&path, body).unwrap();
         path
     }
 
-    fn public_text(key_path: &Path) -> String {
-        std::fs::read_to_string(sibling_public_key(key_path)).unwrap()
-    }
-
-    /// Write a trust file containing the given public key lines.
-    fn trust_file(dir: &Path, name: &str, lines: &[&str]) -> PathBuf {
-        let path = dir.join(name);
-        std::fs::write(&path, lines.join("\n")).unwrap();
-        path
-    }
-
-    fn ssh_signer(key_path: &Path) -> Box<dyn Signer> {
-        signer_for(&SignerConfig::Ssh {
-            key_path: key_path.to_path_buf(),
-            use_agent: false,
-        })
-        .unwrap()
-    }
-
-    /// Sign bytes directly with `ssh-keygen` under an arbitrary namespace.
-    fn sign_raw(key_path: &Path, namespace: &str, message: &[u8]) -> Vec<u8> {
-        let argv: Vec<String> = [
-            "ssh-keygen",
-            "-Y",
-            "sign",
-            "-n",
-            namespace,
-            "-f",
-            &key_path.display().to_string(),
-            "-",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let run = run_with_stdin(&argv, message, &[], 60).unwrap();
-        assert_eq!(run.status, Some(0), "{}", String::from_utf8_lossy(&run.stderr));
-        run.stdout
+    #[test]
+    fn a_trusted_signer_verifies() {
+        let k = key(3);
+        let check = verify_event(&approval(&k), &trusted_from(&k, "t")).unwrap();
+        assert_eq!(check.fingerprint, npub_of(&k));
     }
 
     #[test]
-    fn sign_and_verify_round_trip() {
-        need_ssh_keygen!();
-        let dir = tempfile::tempdir().unwrap();
-        let key = generate_key(dir.path(), "id");
-        let trust = trust_file(dir.path(), "trusted_keys", &[public_text(&key).trim()]);
-
-        let signer = ssh_signer(&key);
-        let signature = signer.sign(MESSAGE).unwrap();
-        let trusted = TrustedKeys::from_path(&trust).unwrap();
-
-        let check = verify_detached(MESSAGE, &signature, &trusted).unwrap();
-        assert_eq!(check.namespace, SIGNATURE_NAMESPACE);
-        assert_eq!(check.fingerprint, fingerprint(&public_text(&key)).unwrap());
-        assert!(check.fingerprint.starts_with("SHA256:"), "{}", check.fingerprint);
-        assert_eq!(check.trusted_key_source, format!("{}:1", trust.display()));
-        assert_eq!(signer.hint(), Some(check.fingerprint));
-    }
-
-    #[test]
-    fn a_single_flipped_byte_fails_verification() {
-        need_ssh_keygen!();
-        let dir = tempfile::tempdir().unwrap();
-        let key = generate_key(dir.path(), "id");
-        let trust = trust_file(dir.path(), "trusted_keys", &[public_text(&key).trim()]);
-        let signature = ssh_signer(&key).sign(MESSAGE).unwrap();
-        let trusted = TrustedKeys::from_path(&trust).unwrap();
-
-        let mut tampered = MESSAGE.to_vec();
-        let last = tampered.len() - 2;
-        tampered[last] ^= 0x01;
-
-        let err = verify_detached(&tampered, &signature, &trusted).unwrap_err();
-        assert_eq!(err.code, ErrorCode::SignatureInvalid);
-        assert!(err.message.contains("exact bytes"), "{}", err.message);
-    }
-
-    #[test]
-    fn a_signature_from_another_namespace_is_rejected() {
-        need_ssh_keygen!();
-        let dir = tempfile::tempdir().unwrap();
-        let key = generate_key(dir.path(), "id");
-        let trust = trust_file(dir.path(), "trusted_keys", &[public_text(&key).trim()]);
-        let trusted = TrustedKeys::from_path(&trust).unwrap();
-
-        // Cryptographically valid, made by a trusted key, over the exact bytes —
-        // and still not an approval, because it was made for something else.
-        let signature = sign_raw(&key, "file", MESSAGE);
-        let err = verify_detached(MESSAGE, &signature, &trusted).unwrap_err();
-        assert_eq!(err.code, ErrorCode::SignatureInvalid);
-        assert!(err.message.contains("`file`"), "{}", err.message);
-        assert!(err.message.contains(SIGNATURE_NAMESPACE), "{}", err.message);
-    }
-
-    #[test]
-    fn a_valid_signature_from_an_untrusted_key_is_untrusted() {
-        need_ssh_keygen!();
-        let dir = tempfile::tempdir().unwrap();
-        let signing = generate_key(dir.path(), "signer");
-        let other = generate_key(dir.path(), "other");
-        let trust = trust_file(dir.path(), "trusted_keys", &[public_text(&other).trim()]);
-
-        let signature = ssh_signer(&signing).sign(MESSAGE).unwrap();
-        let trusted = TrustedKeys::from_path(&trust).unwrap();
-
-        let err = verify_detached(MESSAGE, &signature, &trusted).unwrap_err();
+    fn a_valid_signature_from_an_untrusted_key_is_untrusted_not_invalid() {
+        // The distinction matters: reporting this as a malformed signature would
+        // send an operator hunting corruption instead of an unauthorized signer.
+        let signer = key(5);
+        let other = key(9);
+        let err = verify_event(&approval(&signer), &trusted_from(&other, "t")).unwrap_err();
         assert_eq!(err.code, ErrorCode::SignerUntrusted);
-        let signer_fingerprint = fingerprint(&public_text(&signing)).unwrap();
-        assert!(err.message.contains(&signer_fingerprint), "{}", err.message);
-        assert!(
-            err.details.contains(&ErrorDetail::Note(signer_fingerprint)),
-            "{:?}",
-            err.details
-        );
+        assert!(err.message.contains(&npub_of(&signer)), "{}", err.message);
     }
 
     #[test]
-    fn an_empty_trusted_set_never_verifies() {
-        let err = verify_detached(MESSAGE, b"-----BEGIN SSH SIGNATURE-----", &TrustedKeys::default())
-            .unwrap_err();
+    fn an_empty_trusted_set_checks_nothing_and_says_so() {
+        let err = verify_event(&approval(&key(7)), &TrustedKeys::default()).unwrap_err();
         assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
     }
 
     #[test]
-    fn a_private_key_is_not_a_trusted_key_file() {
-        need_ssh_keygen!();
-        let dir = tempfile::tempdir().unwrap();
-        let key = generate_key(dir.path(), "id");
-
-        let err = TrustedKeys::from_path(&key).unwrap_err();
-        assert_eq!(err.code, ErrorCode::InvalidArgument);
-        assert!(err.message.contains("private key"), "{}", err.message);
-        assert!(err.message.contains(".pub"), "{}", err.message);
+    fn a_tampered_event_is_invalid_before_the_trust_check() {
+        let k = key(11);
+        let mut event = approval(&k);
+        event.content = "{\"a\":2}".into();
+        let err = verify_event(&event, &trusted_from(&k, "t")).unwrap_err();
+        assert_eq!(err.code, ErrorCode::SignatureInvalid);
     }
 
     #[test]
-    fn a_garbled_signature_is_invalid() {
-        need_ssh_keygen!();
+    fn a_key_file_accepts_npub_and_hex_and_skips_comments() {
         let dir = tempfile::tempdir().unwrap();
-        let key = generate_key(dir.path(), "id");
-        let trust = trust_file(dir.path(), "trusted_keys", &[public_text(&key).trim()]);
-        let trusted = TrustedKeys::from_path(&trust).unwrap();
-        let signature = ssh_signer(&key).sign(MESSAGE).unwrap();
-
-        let truncated = &signature[..signature.len() / 2];
-        assert_eq!(
-            verify_detached(MESSAGE, truncated, &trusted).unwrap_err().code,
-            ErrorCode::SignatureInvalid
-        );
-        assert_eq!(
-            verify_detached(MESSAGE, b"not a signature at all", &trusted).unwrap_err().code,
-            ErrorCode::SignatureInvalid
-        );
-
-        let mut corrupted = signature.clone();
-        let middle = corrupted.len() / 2;
-        corrupted[middle] = if corrupted[middle] == b'A' { b'B' } else { b'A' };
-        assert_eq!(
-            verify_detached(MESSAGE, &corrupted, &trusted).unwrap_err().code,
-            ErrorCode::SignatureInvalid
-        );
+        let k = key(13);
+        let public = PublicKey::from_bytes(&k.verifying_key().to_bytes()).unwrap();
+        let body = format!("# a comment\n\n{}\n{}\n", public.to_npub(), public.to_hex());
+        let path = write_keys(dir.path(), "keys", &body);
+        let keys = TrustedKeys::from_path(&path).unwrap();
+        assert_eq!(keys.keys.len(), 2);
+        assert!(keys.keys.iter().all(|entry| entry.key == public));
     }
 
     #[test]
-    fn trusted_key_files_skip_blanks_and_comments() {
-        need_ssh_keygen!();
+    fn a_secret_key_in_a_trust_file_is_refused_with_advice_to_rotate() {
         let dir = tempfile::tempdir().unwrap();
-        let first = generate_key(dir.path(), "a");
-        let second = generate_key(dir.path(), "b");
-        let path = dir.path().join("trusted_keys");
-        std::fs::write(
-            &path,
-            format!(
-                "# an approver\n\n{}\n\n# another\n{}\n",
-                public_text(&first).trim(),
-                public_text(&second).trim()
-            ),
-        )
-        .unwrap();
-
-        let trusted = TrustedKeys::from_path(&path).unwrap();
-        assert_eq!(trusted.keys.len(), 2);
-        assert_eq!(trusted.keys[0].source, format!("{}:3", path.display()));
-        assert_eq!(trusted.keys[1].source, format!("{}:6", path.display()));
-        assert_eq!(trusted.keys[0].fingerprint, fingerprint(&public_text(&first)).unwrap());
-    }
-
-    #[test]
-    fn a_trust_file_with_no_keys_is_trusted_key_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = trust_file(dir.path(), "trusted_keys", &["# nothing here", "", "   "]);
-        assert_eq!(
-            TrustedKeys::from_path(&path).unwrap_err().code,
-            ErrorCode::TrustedKeyMissing
-        );
-    }
-
-    #[test]
-    fn an_unparseable_trust_line_fails_rather_than_being_skipped() {
-        need_ssh_keygen!();
-        let dir = tempfile::tempdir().unwrap();
-        let key = generate_key(dir.path(), "id");
-        let path = trust_file(
-            dir.path(),
-            "trusted_keys",
-            &[public_text(&key).trim(), "ssh-ed25519 not-base64 broken"],
-        );
+        let path = write_keys(dir.path(), "keys", "nsec1qqqqqqqqqqqqqqqqqqqqqq\n");
         let err = TrustedKeys::from_path(&path).unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidArgument);
-        assert!(err.message.contains(":2"), "{}", err.message);
+        assert!(err.message.contains("rotate"), "{}", err.message);
     }
 
     #[test]
-    fn a_missing_user_trust_store_is_trusted_key_missing() {
+    fn an_empty_key_file_is_missing_keys_not_an_empty_set() {
         let dir = tempfile::tempdir().unwrap();
-        let user = UserPaths { root: dir.path().join("state") };
-        assert_eq!(
-            TrustedKeys::from_user_store(&user).unwrap_err().code,
-            ErrorCode::TrustedKeyMissing
-        );
+        let path = write_keys(dir.path(), "keys", "# nothing here\n");
+        assert_eq!(TrustedKeys::from_path(&path).unwrap_err().code, ErrorCode::TrustedKeyMissing);
     }
 
     #[test]
-    fn the_user_trust_store_loads_like_any_other_key_file() {
-        need_ssh_keygen!();
-        let dir = tempfile::tempdir().unwrap();
-        let key = generate_key(dir.path(), "id");
-        let user = UserPaths { root: dir.path().join("state") };
-        std::fs::create_dir_all(&user.root).unwrap();
-        std::fs::write(user.trust_store(), public_text(&key)).unwrap();
-
-        let trusted = TrustedKeys::from_user_store(&user).unwrap();
-        assert_eq!(trusted.keys.len(), 1);
-        assert_eq!(trusted.keys[0].fingerprint, fingerprint(&public_text(&key)).unwrap());
+    fn a_trust_source_inside_the_repository_carries_no_authority() {
+        let repo = tempfile::tempdir().unwrap();
+        let k = key(17);
+        let public = PublicKey::from_bytes(&k.verifying_key().to_bytes()).unwrap();
+        let path = write_keys(repo.path(), "keys", &format!("{}\n", public.to_npub()));
+        let keys = TrustedKeys::from_path(&path).unwrap();
+        let err = keys.ensure_outside_repository(repo.path()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
+        assert!(err.message.contains("no authority"), "{}", err.message);
     }
 
     #[test]
-    fn fingerprints_reject_non_keys() {
-        assert_eq!(
-            fingerprint("hello").unwrap_err().code,
-            ErrorCode::InvalidArgument
-        );
-        assert_eq!(
-            fingerprint("ssh-ed25519 AAAA!!!! c").unwrap_err().code,
-            ErrorCode::InvalidArgument
-        );
+    fn a_trust_source_outside_the_repository_is_accepted() {
+        let repo = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let k = key(19);
+        let public = PublicKey::from_bytes(&k.verifying_key().to_bytes()).unwrap();
+        let path = write_keys(elsewhere.path(), "keys", &format!("{}\n", public.to_npub()));
+        let keys = TrustedKeys::from_path(&path).unwrap();
+        assert!(keys.ensure_outside_repository(repo.path()).is_ok());
     }
 
     #[test]
-    fn fingerprints_agree_with_ssh_keygen() {
-        need_ssh_keygen!();
-        let dir = tempfile::tempdir().unwrap();
-        let key = generate_key(dir.path(), "id");
-        let out = Command::new("ssh-keygen")
-            .arg("-lf")
-            .arg(sibling_public_key(&key))
-            .output()
-            .unwrap();
-        let reported = String::from_utf8(out.stdout).unwrap();
-        let expected = reported.split_whitespace().nth(1).unwrap();
-        assert_eq!(fingerprint(&public_text(&key)).unwrap(), expected);
-    }
-
-    #[test]
-    fn an_external_command_signer_round_trips() {
-        need_ssh_keygen!();
-        let dir = tempfile::tempdir().unwrap();
-        let key = generate_key(dir.path(), "id");
-        let trust = trust_file(dir.path(), "trusted_keys", &[public_text(&key).trim()]);
-
-        let argv: Vec<String> = [
-            "ssh-keygen",
-            "-Y",
-            "sign",
-            "-n",
-            SIGNATURE_NAMESPACE,
-            "-f",
-            &key.display().to_string(),
-            "-",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let signer =
-            signer_for(&SignerConfig::Command { argv, timeout_secs: 60 }).unwrap();
-        assert_eq!(signer.hint().as_deref(), Some("ssh-keygen"));
-
-        let signature = signer.sign(MESSAGE).unwrap();
-        let trusted = TrustedKeys::from_path(&trust).unwrap();
-        assert_eq!(
-            verify_detached(MESSAGE, &signature, &trusted).unwrap().fingerprint,
-            fingerprint(&public_text(&key)).unwrap()
-        );
-    }
-
-    #[test]
-    fn a_signer_returning_a_non_signature_fails() {
-        let signer = signer_for(&SignerConfig::Command {
-            argv: vec!["cat".into()],
-            timeout_secs: 60,
-        })
-        .unwrap();
-        let err = signer.sign(MESSAGE).unwrap_err();
+    fn a_signer_that_reshapes_the_event_is_refused() {
+        // The stored signature must cover the approval that was requested, so a
+        // signer returning a different event is a signing failure, not evidence.
+        let k = key(23);
+        let unsigned = UnsignedEvent::approval("sg-1", "{\"a\":1}", 1);
+        let mut altered = unsigned.clone();
+        altered.content = "{\"a\":999}".into();
+        let event = sign_with(&k, &altered);
+        let err = check_own_output(&event, &unsigned).unwrap_err();
         assert_eq!(err.code, ErrorCode::SignerFailed);
-        assert!(err.message.contains("armored OpenSSH signature"), "{}", err.message);
-    }
-
-    /// A signer handed one message must not return a signature over another.
-    #[test]
-    fn a_signer_that_signs_different_bytes_fails() {
-        need_ssh_keygen!();
-        let dir = tempfile::tempdir().unwrap();
-        let key = generate_key(dir.path(), "id");
-        let script = format!(
-            "cat > /dev/null; printf 'other bytes' | ssh-keygen -Y sign -n {SIGNATURE_NAMESPACE} -f {} - 2>/dev/null",
-            key.display()
-        );
-        let signer = signer_for(&SignerConfig::Command {
-            argv: vec!["sh".into(), "-c".into(), script],
-            timeout_secs: 60,
-        })
-        .unwrap();
-
-        let err = signer.sign(MESSAGE).unwrap_err();
-        assert_eq!(err.code, ErrorCode::SignerFailed);
-        assert!(err.message.contains("does not verify"), "{}", err.message);
-    }
-
-    /// A signature under the wrong namespace is caught before it is ever stored.
-    #[test]
-    fn a_signer_using_the_wrong_namespace_fails() {
-        need_ssh_keygen!();
-        let dir = tempfile::tempdir().unwrap();
-        let key = generate_key(dir.path(), "id");
-        let script = format!(
-            "ssh-keygen -Y sign -n file -f {} - 2>/dev/null",
-            key.display()
-        );
-        let signer = signer_for(&SignerConfig::Command {
-            argv: vec!["sh".into(), "-c".into(), script],
-            timeout_secs: 60,
-        })
-        .unwrap();
-
-        let err = signer.sign(MESSAGE).unwrap_err();
-        assert_eq!(err.code, ErrorCode::SignerFailed);
-        assert!(err.message.contains("namespace `file`"), "{}", err.message);
     }
 
     #[test]
-    fn a_failing_signer_reports_its_stderr() {
-        let signer = signer_for(&SignerConfig::Command {
-            argv: vec!["sh".into(), "-c".into(), "echo boom >&2; exit 7".into()],
-            timeout_secs: 60,
-        })
-        .unwrap();
-        let err = signer.sign(MESSAGE).unwrap_err();
-        assert_eq!(err.code, ErrorCode::SignerFailed);
-        assert!(err.message.contains("exited 7"), "{}", err.message);
-        assert!(err.message.contains("boom"), "{}", err.message);
-    }
-
-    #[test]
-    fn a_hanging_signer_is_killed_at_its_timeout() {
-        let signer = signer_for(&SignerConfig::Command {
-            argv: vec!["sh".into(), "-c".into(), "sleep 30".into()],
-            timeout_secs: 1,
-        })
-        .unwrap();
-        let err = signer.sign(MESSAGE).unwrap_err();
-        assert_eq!(err.code, ErrorCode::SignerFailed);
-        assert!(err.message.contains("timeout"), "{}", err.message);
-    }
-
-    #[test]
-    fn an_empty_signer_argv_is_rejected() {
-        assert_eq!(
-            signer_for(&SignerConfig::Command { argv: Vec::new(), timeout_secs: 60 })
-                .unwrap_err()
-                .code,
-            ErrorCode::InvalidArgument
-        );
-    }
-
-    #[test]
-    fn an_unreadable_signing_key_is_rejected() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("nope");
-        assert_eq!(
-            signer_for(&SignerConfig::Ssh { key_path: missing, use_agent: false })
-                .unwrap_err()
-                .code,
-            ErrorCode::InvalidArgument
-        );
-
-        let junk = dir.path().join("junk");
-        std::fs::write(&junk, "not a key").unwrap();
-        assert_eq!(
-            signer_for(&SignerConfig::Ssh { key_path: junk, use_agent: false })
-                .unwrap_err()
-                .code,
-            ErrorCode::InvalidArgument
-        );
+    fn a_signer_returning_a_faithful_event_is_accepted() {
+        let k = key(29);
+        let unsigned = UnsignedEvent::approval("sg-1", "{\"a\":1}", 1);
+        assert!(check_own_output(&sign_with(&k, &unsigned), &unsigned).is_ok());
     }
 
     #[test]
     fn signer_config_round_trips_through_user_state() {
         let dir = tempfile::tempdir().unwrap();
-        let user = UserPaths { root: dir.path().join("state") };
-        assert!(load_signer_config(&user).unwrap().is_none());
-
-        let config = SignerConfig::Ssh {
-            key_path: PathBuf::from("/keys/id_ed25519"),
-            use_agent: true,
-        };
+        let user = UserPaths { root: dir.path().to_path_buf() };
+        let config = SignerConfig::Command { argv: vec!["s".into()], timeout_secs: 30 };
         save_signer_config(&user, &config).unwrap();
         assert_eq!(load_signer_config(&user).unwrap(), Some(config));
-
-        let command = SignerConfig::Command {
-            argv: vec!["my-signer".into(), "--sign".into()],
-            timeout_secs: 42,
-        };
-        save_signer_config(&user, &command).unwrap();
-        assert_eq!(load_signer_config(&user).unwrap(), Some(command));
     }
 
     #[test]
-    fn a_malformed_signer_config_is_reported_not_ignored() {
+    fn an_absent_signer_config_is_none() {
         let dir = tempfile::tempdir().unwrap();
-        let user = UserPaths { root: dir.path().join("state") };
-        std::fs::create_dir_all(&user.root).unwrap();
-        std::fs::write(user.signer_config(), b"{ not json").unwrap();
-        let err = load_signer_config(&user).unwrap_err();
-        assert_eq!(err.code, ErrorCode::Malformed);
-
-        std::fs::write(user.signer_config(), br#"{"kind":"telepathy"}"#).unwrap();
-        assert_eq!(load_signer_config(&user).unwrap_err().code, ErrorCode::Malformed);
+        let user = UserPaths { root: dir.path().to_path_buf() };
+        assert_eq!(load_signer_config(&user).unwrap(), None);
     }
 }

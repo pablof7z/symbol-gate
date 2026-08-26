@@ -38,6 +38,12 @@ pub struct NoteLocation {
     pub path: String,
     /// Whether the file currently exists.
     pub exists: bool,
+    /// SHA-256 of the note file's exact bytes, absent when the note does not exist.
+    ///
+    /// Clients use this as an ETag for conditional writes, so two reviewers — or
+    /// a reviewer and a coding agent — cannot silently overwrite each other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_digest: Option<String>,
 }
 
 /// The front matter keys, in the exact order `render` writes them.
@@ -49,10 +55,16 @@ const DELIMITER: &str = "---";
 /// Resolve a symbol's note location without creating it.
 pub fn locate(paths: &RepoPaths, key: &SymbolKey) -> Result<NoteLocation> {
     let absolute = absolute_path(paths, key);
+    let bytes = match std::fs::read(&absolute) {
+        Ok(bytes) => Some(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(Error::io(&absolute, err)),
+    };
     Ok(NoteLocation {
         symbol_key: key.clone(),
         path: paths.relativize(&absolute)?,
-        exists: absolute.is_file(),
+        exists: bytes.is_some(),
+        content_digest: bytes.as_deref().map(crate::canonical::sha256_hex),
     })
 }
 
@@ -97,6 +109,45 @@ pub fn ensure(paths: &RepoPaths, key: &SymbolKey) -> Result<NoteLocation> {
 /// whose header an agent mangled is repaired instead of propagated.
 pub fn write_body(paths: &RepoPaths, key: &SymbolKey, body: &str) -> Result<NoteLocation> {
     write_note(paths, key, body)
+}
+
+/// Write a note's body only when its current bytes match `expect_digest`.
+///
+/// `expect_digest` of `None` writes unconditionally. `Some(d)` requires the note
+/// to hash to `d` right now, and `Some` against a note that does not exist — or
+/// `None` where the caller believed there was none — is a stale write. Notes are
+/// collaborative and agent-editable, so a lost-update here silently discards a
+/// reviewer's prose.
+pub fn write_body_if_unchanged(
+    paths: &RepoPaths,
+    key: &SymbolKey,
+    body: &str,
+    expect_digest: Option<&str>,
+) -> Result<NoteLocation> {
+    if let Some(expected) = expect_digest {
+        let current = locate(paths, key)?;
+        match current.content_digest.as_deref() {
+            Some(actual) if actual == expected => {}
+            Some(actual) => {
+                return Err(Error::new(
+                    ErrorCode::NoteStale,
+                    format!(
+                        "note for {key} changed since it was read (expected {expected}, found {actual})"
+                    ),
+                )
+                .with_detail(ErrorDetail::Symbol(key.to_string()))
+                .with_detail(ErrorDetail::File(current.path)))
+            }
+            None => {
+                return Err(Error::new(
+                    ErrorCode::NoteStale,
+                    format!("note for {key} does not exist but a prior version was expected"),
+                )
+                .with_detail(ErrorDetail::Symbol(key.to_string())))
+            }
+        }
+    }
+    write_body(paths, key, body)
 }
 
 /// Copy an old symbol's note to a new symbol key, preserving the original.
@@ -216,11 +267,13 @@ pub fn absolute_path(paths: &RepoPaths, key: &SymbolKey) -> PathBuf {
 /// Write rendered note bytes atomically and report the resulting location.
 fn write_note(paths: &RepoPaths, key: &SymbolKey, body: &str) -> Result<NoteLocation> {
     let absolute = absolute_path(paths, key);
-    crate::store::write_atomic(&absolute, render(key, body).as_bytes())?;
+    let bytes = render(key, body).into_bytes();
+    crate::store::write_atomic(&absolute, &bytes)?;
     Ok(NoteLocation {
         symbol_key: key.clone(),
         path: paths.relativize(&absolute)?,
         exists: true,
+        content_digest: Some(crate::canonical::sha256_hex(&bytes)),
     })
 }
 

@@ -1,0 +1,8 @@
+[package]
+name = "nmp-relaypool"
+description = "Pooled relay connections, added by the add-symbols mutation."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::canonical::{digest_of, NORMALIZATION_VERSION};
-use crate::error::{Error, ErrorCode, Result};
+use crate::error::{Error, ErrorCode, ErrorDetail, Result};
 use crate::symbol::{SymbolKey, SymbolKind};
 
 /// Format version of the policy document.
@@ -163,6 +163,15 @@ pub struct Policy {
     /// Treatment of repository-owned generated declarations.
     #[serde(default)]
     pub generated_code: GeneratedCodePolicy,
+    /// Whether test code is reviewable vocabulary.
+    ///
+    /// Off by default. A test name is not part of a codebase's declared
+    /// architecture: `retries_only_definite_pre_handoff_failure_until_exact_ceiling`
+    /// describes an assertion, not a concept the design accepts, and reviewing
+    /// it buries the declarations that do matter. Turning this on is an explicit
+    /// policy decision and, being signed, is itself reviewable.
+    #[serde(default)]
+    pub include_test_code: bool,
     /// Signed labels, sorted by symbol key.
     #[serde(default)]
     pub labels: Vec<LabelBinding>,
@@ -204,6 +213,18 @@ pub fn default_exclude_globs() -> Vec<String> {
     .into_iter()
     .map(String::from)
     .collect()
+}
+
+/// Whether a string is a plain lowercase identifier safe in keys and paths.
+///
+/// Deliberately narrow: extractor ids and language names end up in canonical
+/// symbol keys, filesystem paths, and error messages, and every one of those
+/// gives a separator or a case-folding difference a way to mean something.
+fn is_plain_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 impl Policy {
@@ -287,6 +308,44 @@ impl Policy {
             return Err(Error::new(ErrorCode::PolicyInvalid, "duplicate extractor id"));
         }
         for extractor in &self.extractors {
+            // `id` names a work-directory component and keys ownership checks;
+            // `language` is spliced unescaped into every symbol key this
+            // extractor produces, so `a::b` would make `SymbolKey::parent` walk
+            // out of its own namespace and reparent nodes under another
+            // extractor's symbols. Both must be plain identifiers.
+            if !is_plain_identifier(&extractor.id) {
+                return Err(Error::new(
+                    ErrorCode::PolicyInvalid,
+                    format!(
+                        "extractor id `{}` must be a non-empty [a-z0-9_-] identifier",
+                        extractor.id
+                    ),
+                ));
+            }
+            if !is_plain_identifier(&extractor.language) {
+                return Err(Error::new(
+                    ErrorCode::PolicyInvalid,
+                    format!(
+                        "extractor `{}` declares language `{}`; a language must be a \
+                         non-empty [a-z0-9_-] identifier",
+                        extractor.id, extractor.language
+                    ),
+                )
+                .with_detail(ErrorDetail::Extractor(extractor.id.clone())));
+            }
+            // Zero would mean "never kill this process". Repository contents must
+            // not be able to ask for an extractor that runs forever.
+            if extractor.timeout_secs == 0 {
+                return Err(Error::new(
+                    ErrorCode::PolicyInvalid,
+                    format!(
+                        "extractor `{}` sets timeout_secs = 0; a timeout is what makes \
+                         extraction fail closed and cannot be disabled",
+                        extractor.id
+                    ),
+                )
+                .with_detail(ErrorDetail::Extractor(extractor.id.clone())));
+            }
             if extractor.command.is_empty() {
                 return Err(Error::new(
                     ErrorCode::PolicyInvalid,
@@ -331,9 +390,13 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::symbol::{
+        CanonicalNode, Origin, Shape, SymbolKey, Visibility,
+    };
 
     fn sample() -> Policy {
         Policy {
+            include_test_code: false,
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-test".into(),
             normalization_version: NORMALIZATION_VERSION,
@@ -381,6 +444,113 @@ mod tests {
     fn local_bindings_are_excluded_by_default() {
         assert!(!SymbolKindPolicy::default().includes(SymbolKind::Local));
         assert!(SymbolKindPolicy::default().includes(SymbolKind::Parameter));
+    }
+
+    #[test]
+    fn a_zero_extractor_timeout_is_rejected() {
+        // Regression for S2: `timeout_secs = 0` meant "never kill this process",
+        // so repository contents could ask for an extractor that hangs forever.
+        let mut policy = sample();
+        policy.extractors[0].timeout_secs = 0;
+        let err = policy.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCode::PolicyInvalid);
+        assert!(err.message.contains("timeout_secs = 0"), "{}", err.message);
+        assert!(err.message.contains("fail closed"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_language_carrying_key_syntax_is_rejected() {
+        // Regression for S4. `SymbolKey::root` splices the language in unescaped,
+        // so `rust::pkg:core` produces keys whose `parent()` chain climbs out of
+        // its own namespace and lands on another extractor's real symbols.
+        let forged = "rust::pkg:core";
+        let key = SymbolKey::root(forged).child(SymbolKind::Package, "demo", None);
+
+        // `SymbolKey` splits on the *first* `::`, so a language carrying one is
+        // not the namespace it claims: this key reports its language as `rust`
+        // and its ancestor chain terminates at `rust::` — the root of whatever
+        // other extractor is configured for plain `rust`. The node is attributed
+        // to, and reparents under, a namespace it does not belong to.
+        assert_eq!(key.language(), "rust");
+        assert_eq!(key.ancestors().last().unwrap().as_str(), "rust::");
+        assert_ne!(key.language(), forged);
+
+        let mut policy = sample();
+        policy.extractors[0].language = forged.into();
+        let err = policy.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCode::PolicyInvalid);
+        assert!(err.message.contains(forged), "{}", err.message);
+    }
+
+    #[test]
+    fn the_downstream_key_check_does_not_cover_a_forged_language() {
+        // `CanonicalNode::check_key_agreement` (called from `scan::build_surface`)
+        // independently rejects a forged-language node — but only the shallowest
+        // one, where the whole `pkg:core::pkg:demo` remainder is compared against
+        // the rendered segment. One level down the final segment renders normally
+        // and the check passes, so rejecting the language in `Policy::validate` is
+        // what actually closes the class. Both checks are kept: this one is a
+        // guard against the other moving.
+        let forged = "rust::pkg:core";
+        let root = SymbolKey::root(forged);
+        let package = root.child(SymbolKind::Package, "demo", None);
+        let inner = package.child(SymbolKind::Struct, "W", None);
+
+        assert!(node_at(&package, "demo", SymbolKind::Package).check_key_agreement().is_err());
+        assert!(
+            node_at(&inner, "W", SymbolKind::Struct).check_key_agreement().is_ok(),
+            "the downstream check now covers depth 2; say so in the comment above \
+             before relying on it"
+        );
+    }
+
+    /// A minimal node carrying one key, for the key-agreement checks above.
+    fn node_at(key: &SymbolKey, name: &str, kind: SymbolKind) -> CanonicalNode {
+        CanonicalNode {
+            language: "rust".into(),
+            key: key.clone(),
+            parent_key: key.parent(),
+            name: name.into(),
+            kind,
+            disambiguator: None,
+            position_within_parent: None,
+            visibility: Visibility::Public,
+            summary: None,
+            extended_documentation: None,
+            examples: Vec::new(),
+            doc_links: Vec::new(),
+            shape: Shape::default(),
+            resolved_type_references: Vec::new(),
+            labels: Vec::new(),
+            origin: Origin::SourceAuthored,
+        }
+    }
+
+    #[test]
+    fn identifiers_must_be_plain_lowercase() {
+        for bad in ["", "Rust", "rust lang", "a/b", "a::b", "a.b", "rust\u{200b}"] {
+            let mut policy = sample();
+            policy.extractors[0].language = bad.into();
+            assert_eq!(
+                policy.validate().unwrap_err().code,
+                ErrorCode::PolicyInvalid,
+                "accepted language {bad:?}"
+            );
+
+            let mut policy = sample();
+            policy.extractors[0].id = bad.into();
+            assert_eq!(
+                policy.validate().unwrap_err().code,
+                ErrorCode::PolicyInvalid,
+                "accepted extractor id {bad:?}"
+            );
+        }
+        for good in ["rust", "typescript", "c-sharp", "py_3", "go2"] {
+            let mut policy = sample();
+            policy.extractors[0].language = good.into();
+            policy.extractors[0].id = good.into();
+            policy.validate().unwrap_or_else(|e| panic!("rejected {good:?}: {e}"));
+        }
     }
 
     #[test]

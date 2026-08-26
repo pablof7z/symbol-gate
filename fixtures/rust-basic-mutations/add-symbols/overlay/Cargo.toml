@@ -1,0 +1,10 @@
+# Detached from the parent Symbol Gate workspace on purpose: this fixture is a
+# standalone repository under test, not a member crate.
+[workspace]
+resolver = "2"
+members = ["crates/nmp-nip29", "crates/nmp-query", "crates/nmp-relaypool"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"

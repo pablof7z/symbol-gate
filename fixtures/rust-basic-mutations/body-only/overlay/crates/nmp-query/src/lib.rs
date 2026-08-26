@@ -1,0 +1,54 @@
+//! Query planning over NIP-29 groups.
+//!
+//! Every context-bearing declaration in this fixture carries a doc comment so
+//! that summary extraction has something to find, except the one deliberate
+//! omission in [`missing_summary`].
+
+pub mod missing_summary;
+pub mod query;
+
+use nmp_nip29::relay::RelayUrl;
+
+/// A relay set carried through planning, kept as an alias so the extractor has
+/// a named type alias to report.
+pub type RelaySet = Vec<RelayUrl>;
+
+/// Largest number of relays a single plan may fan out to.
+pub const MAX_FANOUT: usize = 8;
+
+/// Name reported to relays in the client tag.
+pub static CLIENT_NAME: &str = "nmp-query";
+
+/// Public entry point: expand a relay set to the fanout limit.
+///
+/// The body declares local variables and a closure. Neither may become a
+/// review item.
+pub fn plan_fanout(relays: RelaySet) -> RelaySet {
+    let ceiling = effective_limit(relays.len());
+    let mut selected: Vec<RelayUrl> = Vec::new();
+    let prefers_tls = |entry: &RelayUrl| entry.secure;
+    for endpoint in relays {
+        if selected.len() >= ceiling {
+            break;
+        }
+        if prefers_tls(&endpoint) {
+            selected.push(endpoint);
+        }
+    }
+    selected
+}
+
+/// Crate-internal helper, visible to sibling modules but not to dependents.
+pub(crate) fn effective_limit(requested: usize) -> usize {
+    requested.min(MAX_FANOUT)
+}
+
+/// Module-private helper, exercising a third visibility level.
+fn client_tag() -> String {
+    format!("{CLIENT_NAME}/{}", nmp_nip29::PROTOCOL_VERSION)
+}
+
+/// Public wrapper so the private helper is not dead code.
+pub fn describe_client() -> String {
+    client_tag()
+}

@@ -149,8 +149,21 @@ pub struct ReviewSession {
     pub current_surface_digest: String,
     /// The policy digest in force when the session was derived.
     pub policy_digest: String,
+    /// Monotonic revision, starting at 1 and incremented on every mutation.
+    ///
+    /// A client passes the revision it last saw so a concurrent change is
+    /// refused rather than silently overwritten. It orders writes within one
+    /// session; it carries no authority over approval, which binds to an exact
+    /// item digest.
+    #[serde(default = "default_revision")]
+    pub revision: u64,
     /// Exactly one item per diff item, in canonical order.
     pub items: Vec<ReviewItem>,
+}
+
+/// Revision assigned to a freshly derived or legacy session document.
+fn default_revision() -> u64 {
+    1
 }
 
 impl ReviewSession {
@@ -218,6 +231,34 @@ impl ReviewSession {
             items.push(item);
         }
 
+        // Two items sharing an id makes every by-id resolution ambiguous, and the
+        // reviewer approves by id. Item ids are a truncation of a digest the
+        // attacker's declaration names feed, so this is a reachable state, not a
+        // theoretical one.
+        let mut ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        ids.sort_unstable();
+        if let Some(pair) = ids.windows(2).find(|pair| pair[0] == pair[1]) {
+            let colliding: Vec<&ReviewItem> =
+                items.iter().filter(|item| item.id == pair[0]).collect();
+            return Err(Error::new(
+                ErrorCode::Malformed,
+                format!(
+                    "review items for {} share the id {}; two distinct changes cannot be \
+                     approved by one identifier",
+                    colliding
+                        .iter()
+                        .map(|item| item.symbol_key.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" and "),
+                    pair[0]
+                ),
+            )
+            .with_detail(ErrorDetail::Item(pair[0].to_string()))
+            .with_details(
+                colliding.iter().map(|item| ErrorDetail::Symbol(item.symbol_key.to_string())),
+            ));
+        }
+
         let previous_surface_digest = match signed {
             Some(surface) => Some(surface.digest()?),
             None => None,
@@ -234,13 +275,41 @@ impl ReviewSession {
             previous_surface_digest,
             current_surface_digest: current.digest()?,
             policy_digest: policy_digest.to_string(),
+            // A re-derived session starts a fresh revision line: its item set
+            // came from a new scan, so a client holding an older revision is
+            // holding a different session.
+            revision: previous.map_or(1, |prior| prior.revision.saturating_add(1)),
             items,
         })
     }
 
+    /// Refuse a mutation whose caller is holding an older revision.
+    ///
+    /// `None` opts out, for callers that own the session exclusively.
+    pub fn ensure_revision(&self, expected: Option<u64>) -> Result<()> {
+        match expected {
+            Some(expected) if expected != self.revision => Err(Error::new(
+                ErrorCode::SessionStale,
+                format!(
+                    "review session is at revision {} but the caller expected {expected}; re-read it and retry",
+                    self.revision
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Look up one item by id.
+    ///
+    /// `None` when the id resolves to no item *or to more than one*: a lookup
+    /// that cannot name exactly one item must not name the first one it finds.
     pub fn item(&self, item_id: &str) -> Option<&ReviewItem> {
-        self.items.iter().find(|item| item.id == item_id)
+        let mut matches = self.items.iter().filter(|item| item.id == item_id);
+        let found = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        (found.id == DiffItem::id_for_digest(&found.digest)).then_some(found)
     }
 
     /// Approve one item by id.
@@ -263,6 +332,7 @@ impl ReviewSession {
         }
         item.feedback = None;
         item.decision = Decision::Approved;
+        self.revision = self.revision.saturating_add(1);
         Ok(())
     }
 
@@ -282,6 +352,7 @@ impl ReviewSession {
         item.feedback =
             Some(Feedback { message: normalized, item_digest: item.digest.clone() });
         item.decision = Decision::FeedbackRequested;
+        self.revision = self.revision.saturating_add(1);
         Ok(())
     }
 
@@ -292,6 +363,34 @@ impl ReviewSession {
         let item = Self::item_mut(&mut self.items, item_id)?;
         item.feedback = None;
         item.decision = Decision::Pending;
+        self.revision = self.revision.saturating_add(1);
+        Ok(())
+    }
+
+    /// Return one approved item to pending.
+    ///
+    /// The only mutation that strictly *reduces* approval, so unlike the others
+    /// it needs no guard against manufacturing one. Refusing on an item that is
+    /// not currently approved matters: silently succeeding would let a client
+    /// believe it undid a decision that was never there.
+    pub fn unapprove(&mut self, item_id: &str) -> Result<()> {
+        let item = Self::item_mut(&mut self.items, item_id)?;
+        if item.decision != Decision::Approved {
+            return Err(Error::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "item {item_id} is {} and cannot be unapproved",
+                    match item.decision {
+                        Decision::Pending => "pending",
+                        Decision::FeedbackRequested => "awaiting changes",
+                        Decision::Approved => unreachable!(),
+                    }
+                ),
+            )
+            .with_detail(ErrorDetail::Item(item_id.to_string())));
+        }
+        item.decision = Decision::Pending;
+        self.revision = self.revision.saturating_add(1);
         Ok(())
     }
 
@@ -368,12 +467,43 @@ impl ReviewSession {
         digests
     }
 
-    /// Resolve one item for mutation, or report it as unknown.
+    /// Resolve one item for mutation, or report it as unknown or ambiguous.
+    ///
+    /// The id is a truncation of the item digest, and the reviewer approves by
+    /// id, so this is the point where a crafted collision would decide which of
+    /// two items an approval lands on. Two guards, both cheap: the id must match
+    /// exactly one item, and that item's id must be the one its own full digest
+    /// produces. Neither trusts the search to have found the right item.
     fn item_mut<'a>(items: &'a mut [ReviewItem], item_id: &str) -> Result<&'a mut ReviewItem> {
-        items.iter_mut().find(|item| item.id == item_id).ok_or_else(|| {
+        let matched = items.iter().filter(|item| item.id == item_id).count();
+        if matched > 1 {
+            return Err(Error::new(
+                ErrorCode::Malformed,
+                format!(
+                    "review item id {item_id} names {matched} items in this session; \
+                     an id must identify exactly one item"
+                ),
+            )
+            .with_detail(ErrorDetail::Item(item_id.to_string())));
+        }
+        let item = items.iter_mut().find(|item| item.id == item_id).ok_or_else(|| {
             Error::new(ErrorCode::ItemNotFound, format!("no review item {item_id} in this session"))
                 .with_detail(ErrorDetail::Item(item_id.to_string()))
-        })
+        })?;
+        if item.id != DiffItem::id_for_digest(&item.digest) {
+            return Err(Error::new(
+                ErrorCode::Malformed,
+                format!(
+                    "review item {item_id} does not carry the digest its id is derived from; \
+                     the session has been rewritten"
+                ),
+            )
+            .with_details([
+                ErrorDetail::Item(item_id.to_string()),
+                ErrorDetail::Note(format!("digest {}", item.digest)),
+            ]));
+        }
+        Ok(item)
     }
 }
 
@@ -454,6 +584,9 @@ mod tests {
             position_within_parent: None,
             visibility: Visibility::Public,
             summary: summary.map(|s| s.to_string()),
+            extended_documentation: None,
+            examples: Vec::new(),
+            doc_links: Vec::new(),
             shape: Shape::default(),
             resolved_type_references: Vec::new(),
             labels: Vec::new(),
@@ -698,6 +831,232 @@ mod tests {
         let id = session.items[0].id.clone();
         session.approve(&id).unwrap();
         assert!(session.readiness().ready);
+    }
+
+    /// The attacker picks declaration names, so they pick the digest preimage.
+    /// Two items sharing an id would let the linear lookup decide which one an
+    /// approval lands on, so `derive` refuses to build such a session at all.
+    #[test]
+    fn colliding_item_ids_are_refused_at_derive() {
+        let (_dir, paths) = repo();
+        let benign = node("rust::fn:parseConfig", SymbolKind::Function, Some("Parses."));
+        let hostile = node("rust::fn:parseConfiig", SymbolKind::Function, Some("Parses."));
+        let current = surface(vec![benign.clone(), hostile.clone()]);
+
+        // Forge the collision directly rather than search for a real one: two
+        // distinct digests whose truncations agree is exactly what a birthday
+        // attack on the id length buys.
+        let first = added(&benign);
+        let mut second = added(&hostile);
+        assert_ne!(first.digest, second.digest);
+        second.id = first.id.clone();
+
+        let err = ReviewSession::derive(
+            "sg-test",
+            "policy-digest",
+            None,
+            &current,
+            &SurfaceDiff { items: vec![first, second] },
+            None,
+            &paths,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Malformed);
+        assert!(err.message.contains("share the id"), "{}", err.message);
+        assert!(err.details.contains(&ErrorDetail::Symbol("rust::fn:parseConfig".into())));
+        assert!(err.details.contains(&ErrorDetail::Symbol("rust::fn:parseConfiig".into())));
+    }
+
+    /// Second, independent mitigation: even given a session that already holds a
+    /// collision, no mutation resolves it by first match.
+    #[test]
+    fn a_mutation_refuses_an_ambiguous_item_id() {
+        let (_dir, paths) = repo();
+        let (_, strukt, field) = family();
+        let current = surface(vec![strukt.clone(), field.clone()]);
+        let mut session =
+            derive_baseline(&paths, &current, &SurfaceDiff { items: vec![added(&field)] });
+        let mut twin = session.items[0].clone();
+        twin.symbol_key = strukt.key.clone();
+        session.items.push(twin);
+
+        let id = session.items[0].id.clone();
+        for err in [
+            session.approve(&id).unwrap_err(),
+            session.request_feedback(&id, "explain").unwrap_err(),
+            session.clear_feedback(&id).unwrap_err(),
+            session.unapprove(&id).unwrap_err(),
+        ] {
+            assert_eq!(err.code, ErrorCode::Malformed);
+            assert!(err.message.contains("names 2 items"), "{}", err.message);
+        }
+        assert!(session.item(&id).is_none(), "an ambiguous id names nothing");
+        assert!(session.items.iter().all(|i| i.decision == Decision::Pending));
+    }
+
+    /// The id must be the one the item's own full digest produces, so swapping
+    /// an id onto another item's content resolves to nothing.
+    #[test]
+    fn a_mutation_refuses_an_id_that_does_not_match_its_own_digest() {
+        let (_dir, paths) = repo();
+        let (_, strukt, field) = family();
+        let current = surface(vec![strukt.clone(), field.clone()]);
+        let mut session = derive_baseline(
+            &paths,
+            &current,
+            &SurfaceDiff { items: vec![added(&strukt), added(&field)] },
+        );
+        // Point the first item's id at content it does not describe.
+        let stolen = session.items[1].id.clone();
+        session.items[0].id = stolen.clone();
+        session.items[1].id = "item-elsewhere".into();
+
+        let err = session.approve(&stolen).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Malformed);
+        assert!(err.message.contains("does not carry the digest"), "{}", err.message);
+        assert!(session.item(&stolen).is_none());
+        assert!(session.items.iter().all(|i| i.decision == Decision::Pending));
+    }
+
+    #[test]
+    fn an_honest_session_still_resolves_every_item_by_id() {
+        let (_dir, paths) = repo();
+        let (pkg, strukt, field) = family();
+        let current = surface(vec![pkg.clone(), strukt.clone(), field.clone()]);
+        let mut session = derive_baseline(
+            &paths,
+            &current,
+            &SurfaceDiff { items: vec![added(&pkg), added(&strukt), added(&field)] },
+        );
+        for id in session.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>() {
+            assert_eq!(session.item(&id).unwrap().id, id);
+            session.approve(&id).unwrap();
+        }
+        assert!(session.readiness().ready);
+    }
+
+    /// Undo is the only mutation that strictly reduces approval, so the risk is
+    /// not that it manufactures one but that it removes more than the one asked
+    /// for. Same non-inheritance invariant as `approve`, checked in both
+    /// directions and across a sibling.
+    #[test]
+    fn unapprove_returns_exactly_one_item_to_pending() {
+        let (_dir, paths) = repo();
+        let (pkg, strukt, field) = family();
+        let sibling = node("rust::pkg:a/struct:Bb", SymbolKind::Struct, Some("A sibling."));
+        let current = surface(vec![pkg.clone(), strukt.clone(), sibling.clone(), field.clone()]);
+        let mut session = derive_baseline(
+            &paths,
+            &current,
+            &SurfaceDiff {
+                items: vec![added(&pkg), added(&strukt), added(&sibling), added(&field)],
+            },
+        );
+
+        let ids: Vec<String> = session.items.iter().map(|i| i.id.clone()).collect();
+        for id in &ids {
+            session.approve(id).unwrap();
+        }
+        assert!(session.readiness().ready);
+
+        // Undo the struct: its package ancestor, its `Bb` sibling, and its own
+        // `field:c` descendant must all keep their decisions.
+        let target = session.item(&ids[1]).unwrap().symbol_key.clone();
+        assert_eq!(target, strukt.key);
+        session.unapprove(&ids[1]).unwrap();
+
+        assert_eq!(session.item(&ids[1]).unwrap().decision, Decision::Pending);
+        for other in [&ids[0], &ids[2], &ids[3]] {
+            assert_eq!(session.item(other).unwrap().decision, Decision::Approved, "{other}");
+        }
+
+        let readiness = session.readiness();
+        assert!(!readiness.ready);
+        assert_eq!(readiness.pending, vec![ids[1].clone()]);
+        assert!(readiness.feedback_requested.is_empty());
+        assert!(readiness.incomplete.is_empty());
+    }
+
+    #[test]
+    fn unapprove_bumps_the_revision() {
+        let (_dir, paths) = repo();
+        let (_, strukt, field) = family();
+        let current = surface(vec![strukt.clone(), field.clone()]);
+        let mut session =
+            derive_baseline(&paths, &current, &SurfaceDiff { items: vec![added(&field)] });
+        let id = session.items[0].id.clone();
+        session.approve(&id).unwrap();
+
+        let before = session.revision;
+        session.unapprove(&id).unwrap();
+        assert_eq!(session.revision, before + 1);
+    }
+
+    /// Silently succeeding here would let a client believe it undid a decision
+    /// that was never recorded.
+    #[test]
+    fn unapprove_on_a_pending_item_is_refused() {
+        let (_dir, paths) = repo();
+        let (_, strukt, field) = family();
+        let current = surface(vec![strukt.clone(), field.clone()]);
+        let mut session =
+            derive_baseline(&paths, &current, &SurfaceDiff { items: vec![added(&field)] });
+        let id = session.items[0].id.clone();
+
+        let before = session.revision;
+        let err = session.unapprove(&id).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(err.message.contains("pending"), "{}", err.message);
+        assert!(err.details.contains(&ErrorDetail::Item(id.clone())));
+        assert_eq!(session.items[0].decision, Decision::Pending);
+        assert_eq!(session.revision, before, "a refused mutation is not a mutation");
+    }
+
+    #[test]
+    fn unapprove_on_a_feedback_carrying_item_is_refused_and_keeps_the_feedback() {
+        let (_dir, paths) = repo();
+        let (_, strukt, field) = family();
+        let current = surface(vec![strukt.clone(), field.clone()]);
+        let mut session =
+            derive_baseline(&paths, &current, &SurfaceDiff { items: vec![added(&field)] });
+        let id = session.items[0].id.clone();
+        session.request_feedback(&id, "name this field for what it holds").unwrap();
+
+        let before = session.revision;
+        let err = session.unapprove(&id).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(err.message.contains("awaiting changes"), "{}", err.message);
+        assert_eq!(session.items[0].decision, Decision::FeedbackRequested);
+        assert_eq!(
+            session.items[0].feedback.as_ref().map(|f| f.message.as_str()),
+            Some("name this field for what it holds"),
+            "undo is not a way to drop a concern"
+        );
+        assert_eq!(session.revision, before);
+    }
+
+    #[test]
+    fn unapprove_leaves_feedback_state_alone_and_reports_an_unknown_id() {
+        let (_dir, paths) = repo();
+        let (_, strukt, field) = family();
+        let current = surface(vec![strukt.clone(), field.clone()]);
+        let mut session =
+            derive_baseline(&paths, &current, &SurfaceDiff { items: vec![added(&field)] });
+        let id = session.items[0].id.clone();
+
+        // Carried context is history, not a decision, so undo must not touch it.
+        session.items[0].carried_feedback = vec![crate::feedback::Feedback {
+            message: "said about an earlier version".into(),
+            item_digest: "older-digest".into(),
+        }];
+        session.approve(&id).unwrap();
+        session.unapprove(&id).unwrap();
+        assert_eq!(session.items[0].carried_feedback.len(), 1);
+        assert!(session.items[0].feedback.is_none());
+
+        let err = session.unapprove("item-nope").unwrap_err();
+        assert_eq!(err.code, ErrorCode::ItemNotFound);
     }
 
     #[test]

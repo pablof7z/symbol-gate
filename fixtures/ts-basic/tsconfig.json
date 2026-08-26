@@ -4,10 +4,12 @@
     "module": "ES2022",
     "moduleResolution": "bundler",
     "strict": true,
-    "declaration": true,
     "noEmit": true,
-    "rootDir": "src",
-    "types": []
+    "types": [],
+    "baseUrl": ".",
+    "paths": {
+      "@nmp/nip29": ["packages/nmp-nip29/src/index.ts"]
+    }
   },
-  "include": ["src/**/*.ts"]
+  "include": ["packages/*/src/**/*.ts"]
 }

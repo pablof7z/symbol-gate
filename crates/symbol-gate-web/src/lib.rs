@@ -1,0 +1,91 @@
+//! The Symbol Gate local review application.
+//!
+//! `symbol-gate review` launches a loopback HTTP server that serves an embedded
+//! browser application and a versioned same-origin JSON API over the Symbol Gate
+//! engine. The browser is a review surface, never an authority: every decision,
+//! every note, and every signature is applied by the core in this process, and
+//! the private signing key never reaches browser JavaScript.
+//!
+//! # Trust model
+//!
+//! The server binds `127.0.0.1` on an ephemeral port and mints one high-entropy
+//! token per process. That token authorizes every API request, is delivered to
+//! the frontend through the URL fragment so it never reaches a server log, is
+//! held only in browser memory, and ceases to authorize anything when the
+//! process exits. Mutating requests additionally require a same-origin `Origin`
+//! header. No repository file, browser storage entry, or API payload ever holds
+//! the token, a trusted key, or private key material.
+//!
+//! # Layering
+//!
+//! [`http`] is a self-contained blocking HTTP/1.1 and server-sent-event server
+//! with no knowledge of Symbol Gate. [`engine`] is the only boundary to
+//! `symbol-gate-core`. [`projection`] turns surfaces and a session into the
+//! deterministic symbol tree, [`wire`] carries the protocol types documented in
+//! `docs/REVIEW-API.md`, [`state`] holds the server's authoritative snapshot and
+//! broadcasts changes, and [`api`] routes requests over it.
+
+#![warn(missing_docs)]
+#![forbid(unsafe_code)]
+
+pub mod api;
+pub mod assets;
+pub mod browser;
+pub mod engine;
+pub mod http;
+pub mod projection;
+pub mod state;
+pub mod token;
+pub mod wire;
+
+use std::path::PathBuf;
+
+use symbol_gate_core::Result;
+
+/// The API version this build speaks. See `docs/REVIEW-API.md`.
+pub const API_VERSION: u32 = 1;
+
+/// The payload schema version carried alongside [`API_VERSION`].
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// How to run one local review session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewServerOptions {
+    /// Repository root, or any directory inside it.
+    pub repo_root: PathBuf,
+    /// Whether to open the platform browser at the review URL.
+    pub open_browser: bool,
+    /// A fixed port, or `None` for an ephemeral one.
+    ///
+    /// Ephemeral by default: a predictable port is a predictable target for
+    /// anything else running on the machine.
+    pub port: Option<u16>,
+}
+
+impl ReviewServerOptions {
+    /// Options for a repository root, opening the browser on an ephemeral port.
+    pub fn new(repo_root: impl Into<PathBuf>) -> Self {
+        Self { repo_root: repo_root.into(), open_browser: true, port: None }
+    }
+}
+
+/// Run the local review server until the process is interrupted.
+///
+/// Blocks. Returns only on a fatal error or a clean shutdown; the session token
+/// and every stream it authorized die with the returned value.
+pub fn serve(options: ReviewServerOptions) -> Result<()> {
+    let engine = engine::workspace::WorkspaceEngine::open(&options.repo_root)?;
+    serve_with_engine(Box::new(engine), &options)
+}
+
+/// Run the review server over an already-constructed engine.
+///
+/// Split out so integration tests can drive the complete HTTP surface without a
+/// repository, an extractor, or a signing key.
+pub fn serve_with_engine(
+    engine: Box<dyn engine::Engine>,
+    options: &ReviewServerOptions,
+) -> Result<()> {
+    let server = state::ReviewServer::bind(engine, options)?;
+    server.run()
+}

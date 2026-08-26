@@ -1,0 +1,364 @@
+# Symbol Gate review API — wire contract v1
+
+This document is the single source of truth for the local review protocol between
+the embedded frontend and `symbol-gate review`. Both halves are written from it:
+
+- Rust: `crates/symbol-gate-web/src/wire.rs`
+- TypeScript: `frontend/src/api/types.ts`
+
+The two halves must stay byte-compatible. When they disagree, this document wins.
+
+## Versioning
+
+`API_VERSION = 1`. Every response carries `api_version`. The frontend sends
+`X-Symbol-Gate-Api: 1` on every request. A mismatch is a hard failure
+(`incompatible_version`), never a silent degradation.
+
+`SCHEMA_VERSION = 1` is the payload schema version, carried alongside.
+
+## Transport
+
+- Bind: `127.0.0.1`, ephemeral port unless `--port` is given.
+- Same origin serves both the static bundle and `/api/v1/*`.
+- All API requests require `Authorization: Bearer <session-token>`.
+- The token is delivered once, in the URL fragment: `http://127.0.0.1:PORT/#t=<token>`.
+  The fragment is never sent to the server by the browser. The frontend reads it,
+  immediately calls `history.replaceState` to strip it, and holds it in memory only.
+  It is never written to `localStorage`, `sessionStorage`, a cookie, or a repository file.
+- Mutating requests (every `POST`) additionally require an `Origin` header exactly
+  equal to the server's own origin. A missing or foreign `Origin` is rejected with
+  `origin_rejected`.
+- The token dies with the process. There is no refresh, revoke, or persistence.
+
+## Content Security Policy
+
+Every HTML response carries:
+
+```
+Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self';
+  img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none';
+  form-action 'none'; frame-ancestors 'none'
+```
+
+No `unsafe-inline`, no remote hosts. Also sent: `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: no-referrer`, `Cache-Control: no-store` on API responses.
+
+## Error envelope
+
+Any failing request returns
+
+```json
+{ "schema_version": 1, "api_version": 1,
+  "error": { "code": "session_stale", "message": "…", "details": [] } }
+```
+
+`details` is a list of `{ "kind": "symbol" | "item" | "file" | "note", "value": "…" }`.
+
+### Error codes
+
+Web-layer codes:
+
+| code | HTTP | meaning |
+|---|---|---|
+| `unauthorized` | 401 | missing or wrong bearer token |
+| `origin_rejected` | 403 | mutating request with missing/foreign `Origin` |
+| `incompatible_version` | 400 | `X-Symbol-Gate-Api` is not `1` |
+| `bad_request` | 400 | malformed JSON, missing field, wrong method |
+| `not_found` | 404 | unknown route, or unknown symbol key |
+| `payload_too_large` | 413 | request body over the limit |
+| `internal` | 500 | unexpected failure |
+
+Core codes pass through unchanged, using `symbol_gate_core::ErrorCode`'s snake_case
+wire strings. The two that carry protocol meaning:
+
+| code | HTTP | meaning |
+|---|---|---|
+| `session_stale` | 409 | `session_revision` or `item_digest` no longer current |
+| `note_stale` | 409 | note `base_revision` no longer current |
+
+Every other core code (`extraction_failed`, `coverage_uncovered`, `signer_failed`,
+`summary_missing`, `not_ready_to_sign`, `approval_evidence_invalid`,
+`trusted_key_missing`, `item_not_found`, …) maps to HTTP 500 unless it is a
+client-correctable condition, in which case 409. `item_not_found` is 404.
+
+**No response body may ever contain**: private key material, a signer command's raw
+stdout/stderr beyond a sanitized one-line reason, or an absolute filesystem path.
+Paths that must be shown are repository-relative with `/` separators.
+
+## Enumerations
+
+`SymbolKind` — exactly `symbol_gate_core::symbol::SymbolKind`'s wire names:
+`repository package module namespace struct class enum union interface trait
+type_alias function method constructor field property constant static enum_variant
+parameter type_parameter lifetime_parameter macro local other`.
+
+`Visibility`: `public package module protected private unspecified`.
+
+`ShapeForm`: `container type_decl contract_decl callable data_member variant
+parameter_decl macro_decl unclassified`.
+
+`TypeRefRole`: `declared_type return_type payload bound implements extends`.
+
+`DiffOp`: `added removed changed`.
+
+`Decision`: `pending approved feedback_requested`.
+
+## Types
+
+### `Shape`
+
+```ts
+{ form: ShapeForm, declared_type?: string, return_type?: string, payload?: string,
+  default_value?: string, arity?: number, modifiers: string[], bounds: string[] }
+```
+
+### `TypeReference`
+
+```ts
+{ role: TypeRefRole, text: string,
+  target: { kind: "resolved", symbol_key: string }
+        | { kind: "external", moniker: string }
+        | { kind: "unresolved" } }
+```
+
+Only `resolved` targets are rendered as navigable controls. `external` and
+`unresolved` stay plain, non-interactive text.
+
+### `TreeNode`
+
+One row of the deterministic projection. The frontend never invents rows and never
+inserts a node the server did not send.
+
+```ts
+{ key: string,
+  parent_key: string | null,
+  name: string,
+  kind: SymbolKind,
+  visibility: Visibility,
+  summary: string | null,
+  shape: Shape,
+  type_references: TypeReference[],
+  labels: string[],
+  generated: boolean,
+  presence: "current" | "removed",
+  reviewable: boolean,
+  item_id: string | null,
+  has_children: boolean }
+```
+
+- `nodes` arrives in **deterministic pre-order tree order**. Index in the array is
+  the canonical tree order used by `J`/`K` and by "advance to next pending item".
+- `reviewable === false` means unchanged context: selectable, inspectable, never
+  approvable, no change marker.
+- `item_id !== null` iff `reviewable === true`.
+- `presence === "removed"` means the node comes from the approved surface and is
+  shown in its former actual location.
+- `has_children` is true iff at least one other node in `nodes` names this key as
+  its `parent_key`.
+- A node whose `parent_key` is not itself in `nodes` is a root. The server
+  guarantees every non-root node's parent is present.
+
+### `CanonicalChange`
+
+```ts
+{ field: string, before: string | null, after: string | null }
+```
+
+`field` is a canonical field name from `symbol_gate_core::diff::changed_fields`
+(`name`, `kind`, `visibility`, `summary`, `shape.declared_type`,
+`shape.return_type`, `shape.payload`, `parent_key`, `labels`, …). `before`/`after`
+are already-rendered one-line strings; `null` means the field was absent on that
+side. Only fields that actually differ appear.
+
+### `ReviewItemView`
+
+```ts
+{ id: string,
+  digest: string,
+  operation: DiffOp,
+  symbol_key: string,
+  decision: Decision,
+  approvable: boolean,
+  completeness: { state: "complete" }
+              | { state: "missing_summary", symbol_key: string },
+  changes: CanonicalChange[],
+  feedback: { message: string } | null,
+  carried_feedback: { message: string }[],
+  note_path: string }
+```
+
+`approvable` mirrors `Completeness::is_approvable()`. `changes` is empty for
+`added` and `removed`.
+
+### `Readiness`
+
+```ts
+{ ready: boolean, pending: string[], feedback_requested: string[],
+  incomplete: string[], blocking_reason: string | null }
+```
+
+`blocking_reason` is one concise human sentence, present iff `ready === false`.
+It is shown only on demand, in the disabled `Sign` button's tooltip.
+
+### `SessionView`
+
+```ts
+{ repository: { id: string, display_name: string },
+  mode: "baseline" | "change",
+  revision: number,
+  surface_digest: string,
+  policy_digest: string,
+  readiness: Readiness,
+  nodes: TreeNode[],
+  items: ReviewItemView[] }
+```
+
+`revision` is `symbol_gate_core::review::ReviewSession::revision`: a `u64` starting
+at 1 when the session is derived and incremented by the core on every mutation. The
+web layer never computes it. It is the only value a mutation's `session_revision`
+is compared against.
+
+`display_name` is the repository root directory's file name. Never an absolute path.
+
+### `SessionResponse`
+
+```ts
+{ schema_version: 1, api_version: 1, state: "ready", session: SessionView }
+| { schema_version: 1, api_version: 1, state: "blocked",
+    blocking: { code: string, message: string, remedy: string | null } }
+```
+
+`blocked` is an application state, not a transport error: HTTP 200. It is the one
+blocking screen the webapp shows instead of a partial tree. `code` is a core
+`ErrorCode` wire string. `remedy`, when present, is a runnable command such as
+`symbol-gate init`.
+
+### `SymbolView`
+
+Returned by `GET /symbol` for type navigation. May describe a symbol outside the
+projected tree.
+
+```ts
+{ key: string,
+  name: string,
+  kind: SymbolKind,
+  visibility: Visibility,
+  summary: string | null,
+  shape: Shape,
+  type_references: TypeReference[],
+  labels: string[],
+  ancestors: { key: string, name: string, kind: SymbolKind }[],
+  source: "current" | "approved",
+  in_projection: boolean,
+  item_id: string | null }
+```
+
+`ancestors` is nearest-parent-first. `in_projection` tells the frontend whether to
+move tree selection or open a read-only inspector view.
+
+### `NoteView`
+
+```ts
+{ symbol_key: string, path: string, exists: boolean,
+  revision: string | null, body: string }
+```
+
+`revision` is `NoteLocation::content_digest` — the SHA-256 of the note file's exact
+bytes — or `null` when the note does not exist. `path` is repository-relative.
+`body` is raw Markdown with the front matter stripped.
+
+### `MutationResult`
+
+Every mutation returns the authoritative replacement state.
+
+```ts
+{ schema_version: 1, api_version: 1,
+  revision: number,
+  item: ReviewItemView | null,
+  session_replaced: boolean }
+```
+
+`session_replaced === true` means the whole projection changed (labels, rescan) and
+the client must refetch `GET /session`. Otherwise `item` carries the single
+authoritative row that changed.
+
+### `SignResult`
+
+```ts
+{ state: "signed", surface_digest: string, sequence: number,
+  signer_hint: string | null, revision: number }
+| { state: "blocked", readiness: Readiness, message: string }
+| { state: "stale", revision: number, message: string }
+| { state: "signer_failed", message: string }
+```
+
+`signer_failed` covers signer failure, unavailability, and user cancellation. Its
+`message` is a sanitized one-line reason — never raw signer output, never a path.
+On `signer_failed` and `stale`, every review decision survives untouched.
+
+## Endpoints
+
+All under `/api/v1`. All responses `Content-Type: application/json; charset=utf-8`
+and `Cache-Control: no-store`.
+
+| method | path | body | 200 response |
+|---|---|---|---|
+| GET | `/session` | — | `SessionResponse` |
+| GET | `/symbol?key=<urlencoded canonical key>` | — | `SymbolView` (404 `not_found` if unknown) |
+| POST | `/items/approve` | `{item_id, item_digest, session_revision}` | `MutationResult` |
+| POST | `/items/unapprove` | `{item_id, item_digest, session_revision}` | `MutationResult` |
+| POST | `/items/feedback` | `{item_id, item_digest, session_revision, message}` | `MutationResult` |
+| POST | `/items/feedback/clear` | `{item_id, item_digest, session_revision}` | `MutationResult` |
+| GET | `/notes?key=<urlencoded canonical key>` | — | `NoteView` |
+| POST | `/notes/save` | `{symbol_key, base_revision, body}` | `NoteView` (409 `note_stale`) |
+| POST | `/labels/set` | `{session_revision, symbol_key, values}` | `MutationResult` (`session_replaced: true`) |
+| GET | `/presets` | — | `{presets: {id, text}[]}` |
+| POST | `/presets/save` | `{presets: {id, text}[]}` | `{presets: {id, text}[]}` |
+| POST | `/rescan` | `{}` | `MutationResult` (`session_replaced: true`) |
+| POST | `/sign` | `{session_revision, accept_baseline}` | `SignResult` |
+| GET | `/events` | — | `text/event-stream` |
+
+Notes:
+
+- `item_digest` and `session_revision` are both checked on every item mutation.
+  Either mismatch is `session_stale` (409) and nothing is written.
+- Approving touches exactly one item digest. There is no bulk endpoint and there
+  never will be: **no parent, child, sibling, label peer, or referenced type ever
+  inherits a decision.** A UI that wants to approve several items issues several
+  calls.
+- `/labels/set` regenerates the surface, so the response never claims the old
+  revision is still current.
+- `/sign` **always** rescans before invoking the signer. If the rescan changes the
+  item set, it returns `stale` and does not sign.
+- `accept_baseline` must be `true` when `mode === "baseline"`; otherwise `/sign`
+  returns `blocked`. This is the single baseline grandfathering confirmation, and
+  the only confirmation in the signing flow.
+- Presets are user-local, under `UserPaths::client_dir("web")/feedback_presets.json`.
+  They are never repository state and never touch policy, review state, or the
+  signed surface.
+- The trusted key is **never** supplied by the browser and never read from anywhere
+  under the repository. No endpoint accepts one.
+
+## Event stream
+
+`GET /api/v1/events` returns `text/event-stream`, `Cache-Control: no-store`,
+`X-Accel-Buffering: no`. The bearer token is required; because `EventSource`
+cannot set headers, this endpoint **also** accepts `?token=<token>` as a query
+parameter. That is the only place a token may appear in a URL path or query.
+
+Events:
+
+| event | data | meaning |
+|---|---|---|
+| `hello` | `{revision}` | sent immediately on connect |
+| `session` | `{revision, category}` | refetch `GET /session` |
+| `note` | `{symbol_key, revision}` | that note changed on disk |
+| `signing` | `{state, message}` | `state` is `started` / `succeeded` / `failed` |
+
+`category` ∈ `approval feedback labels rescan signing extraction blocked`.
+
+A `:keepalive` comment line is emitted every 20 seconds.
+
+Events are advisory. The client never applies an incremental patch from an event;
+it refetches the complete session. After any reconnect it refetches the complete
+session rather than assuming it missed nothing.

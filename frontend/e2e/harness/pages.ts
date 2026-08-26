@@ -21,7 +21,9 @@ import type { StubServer } from "./stub-server.ts";
 export const UI = {
   approve: "Approve",
   undoApproval: "Undo approval",
-  requestChanges: "Request changes",
+  /** Opens the collapsed composer. Distinct from the submit inside it. */
+  openComposer: "Request changes\u2026",
+  requestChanges: "Send",
   updateFeedback: "Update feedback",
   clearFeedback: "Clear feedback",
   presetTrigger: "Feedback presets",
@@ -204,6 +206,35 @@ export class TreeView {
   }
 
   /**
+   * Every currently rendered row's decision state, keyed by symbol.
+   *
+   * Read from accessible names rather than from classes, so this asserts what
+   * assistive technology is told and not merely what is painted — the same
+   * reason decision state may never be carried by colour alone.
+   *
+   * Only rendered rows: the tree is virtualized, so this is a comparison of
+   * what the reviewer can see before and after one decision. That is the claim
+   * worth making here, and the exhaustive one is made over the wire in the
+   * Rust contract suite.
+   */
+  async decisionMarkers(): Promise<Record<string, string>> {
+    return this.rows.evaluateAll((elements) => {
+      const marked: Record<string, string> = {};
+      for (const element of elements) {
+        const key = element.getAttribute("data-key");
+        if (key === null) continue;
+        const name = element.getAttribute("aria-label") ?? "";
+        marked[key] = name.includes("approved")
+          ? "approved"
+          : name.includes("feedback requested")
+            ? "feedback"
+            : "pending";
+      }
+      return marked;
+    });
+  }
+
+  /**
    * The scroll offset of the element that actually scrolls the tree.
    *
    * Found by walking up from the `tree` element rather than by class name, so a
@@ -363,7 +394,28 @@ export class InspectorPanel {
     return this.root.getByRole("button", { name: UI.undoApproval });
   }
 
-  /** The feedback composer's textarea. */
+  /** Opens the collapsed feedback composer. */
+  get openComposer(): Locator {
+    return this.root.getByRole("button", { name: UI.openComposer });
+  }
+
+  /**
+   * The composer's textarea, opening the composer first when it is collapsed.
+   *
+   * Approving is the common case by a wide margin, so the composer is a button
+   * until it is asked for. Every flow below is about what happens once a
+   * reviewer has asked, so opening it is setup rather than the behaviour under
+   * test.
+   */
+  async feedbackBoxOpened(): Promise<Locator> {
+    const box = this.root.getByRole("textbox", { name: /feedback/i });
+    if ((await box.count()) === 0) {
+      await this.openComposer.click();
+    }
+    return box;
+  }
+
+  /** The composer's textarea, assuming it is already open. */
   get feedbackBox(): Locator {
     return this.root.getByRole("textbox", { name: /feedback/i });
   }

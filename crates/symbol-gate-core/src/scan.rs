@@ -15,7 +15,7 @@ use crate::inventory::{CoverageIssue, CoverageReport, Inventory};
 use crate::policy::{GeneratedCodePolicy, Policy};
 use crate::store::RepoPaths;
 use crate::surface::Surface;
-use crate::symbol::{Origin, SourceLocation, SymbolKey, TypeRefTarget};
+use crate::symbol::{Origin, SourceLocation, SymbolKey, SymbolKind, TypeRefTarget};
 
 /// Schema version of the cached scan sidecar.
 pub const SCAN_SCHEMA_VERSION: u32 = 1;
@@ -254,6 +254,7 @@ pub fn build_surface(
     if !policy.include_test_code {
         drop_test_descendants(&mut survivors, &ordered);
     }
+    drop_uninhabited_packages(&mut survivors);
 
     let present: BTreeSet<SymbolKey> = survivors.keys().cloned().collect();
 
@@ -382,6 +383,38 @@ fn drop_test_descendants(
             }
         }
         true
+    });
+}
+
+/// Drop a package node that no surviving declaration is inside.
+///
+/// A package node is derived, not observed: no indexer emits one, and the
+/// adapter synthesizes it because the repository declares something in that
+/// package. That derivation runs before any policy filter, so it answers a
+/// question it cannot yet answer — a package whose every member the policy then
+/// excludes keeps a node, and with it a review item, for vocabulary the policy
+/// has just said is not reviewed. Re-deriving here applies the adapter's own
+/// rule at the stage where the answer is finally known, so it holds for every
+/// reason a member can be filtered — an `exclude` glob, a narrowed kind list,
+/// generated code, test code — and is keyed to no particular package name.
+///
+/// A package that genuinely declares nothing needs no case of its own: the
+/// adapter only synthesizes a node for a package that owns a definition, so an
+/// empty package has no node here to drop, and this changes nothing for it.
+///
+/// Membership is read from the key rather than `parent_key`, because a package
+/// is the root of its own key space: every non-local symbol it owns renders as
+/// a descendant of it, whether or not the extractor reported the chain between.
+/// Packages are excluded from the inhabitant set so that a package inhabited
+/// only by other empty packages is itself empty.
+fn drop_uninhabited_packages(survivors: &mut BTreeMap<SymbolKey, SymbolCandidate>) {
+    let inhabited: BTreeSet<SymbolKey> = survivors
+        .iter()
+        .filter(|(_, candidate)| candidate.node.kind != SymbolKind::Package)
+        .flat_map(|(key, _)| key.ancestors())
+        .collect();
+    survivors.retain(|key, candidate| {
+        candidate.node.kind != SymbolKind::Package || inhabited.contains(key)
     });
 }
 
@@ -546,6 +579,95 @@ mod tests {
     }
 
     #[test]
+    fn a_package_whose_every_member_is_excluded_leaves_with_them() {
+        // The package node carries no location of its own, so the scope filter
+        // cannot reach it directly; it goes because nothing is left inside it.
+        let outcomes = vec![outcome(
+            "rust",
+            vec![
+                candidate("rust::pkg:kept", SymbolKind::Package),
+                located("rust::pkg:kept/struct:A", SymbolKind::Struct, "crates/kept/src/a.rs", 1),
+                candidate("rust::pkg:gone-testkit", SymbolKind::Package),
+                located(
+                    "rust::pkg:gone-testkit/struct:B",
+                    SymbolKind::Struct,
+                    "crates/gone-testkit/src/b.rs",
+                    1,
+                ),
+            ],
+        )];
+
+        let mut narrowed = policy();
+        narrowed.exclude.push("**/*-testkit/**".into());
+        let (surface, _) = build_surface(&narrowed, &outcomes).unwrap();
+        assert_eq!(
+            keys(&surface),
+            vec!["rust::pkg:kept".to_string(), "rust::pkg:kept/struct:A".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_package_survives_on_one_surviving_member() {
+        let outcomes = vec![outcome(
+            "rust",
+            vec![
+                candidate("rust::pkg:mixed", SymbolKind::Package),
+                located(
+                    "rust::pkg:mixed/struct:Public",
+                    SymbolKind::Struct,
+                    "crates/mixed/src/lib.rs",
+                    1,
+                ),
+                located(
+                    "rust::pkg:mixed/struct:Hidden",
+                    SymbolKind::Struct,
+                    "crates/mixed/hidden/h.rs",
+                    1,
+                ),
+            ],
+        )];
+
+        let mut narrowed = policy();
+        narrowed.exclude.push("**/hidden/**".into());
+        let (surface, _) = build_surface(&narrowed, &outcomes).unwrap();
+        assert_eq!(
+            keys(&surface),
+            vec!["rust::pkg:mixed".to_string(), "rust::pkg:mixed/struct:Public".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_package_with_no_members_at_all_is_not_a_case_of_its_own() {
+        // The adapter synthesizes a package node only for a package that owns a
+        // definition, so a genuinely empty package never reaches this stage. If
+        // one ever did — a hand-written outcome, a future extractor — it is
+        // uninhabited by the same rule and drops for the same reason: an empty
+        // package declares no vocabulary, so there is nothing in it to review.
+        let outcomes =
+            vec![outcome("rust", vec![candidate("rust::pkg:hollow", SymbolKind::Package)])];
+        let (surface, _) = build_surface(&policy(), &outcomes).unwrap();
+        assert!(keys(&surface).is_empty(), "{:?}", keys(&surface));
+    }
+
+    #[test]
+    fn a_package_emptied_by_the_kind_filter_leaves_too() {
+        // Not keyed to `exclude`: any filter that removes the last member takes
+        // the package with it.
+        let outcomes = vec![outcome(
+            "rust",
+            vec![
+                candidate("rust::pkg:fns", SymbolKind::Package),
+                located("rust::pkg:fns/fn:run", SymbolKind::Function, "crates/fns/src/lib.rs", 1),
+            ],
+        )];
+
+        let mut structs_only = policy();
+        structs_only.symbol_kinds = SymbolKindPolicy { included: vec![SymbolKind::Struct] };
+        let (surface, _) = build_surface(&structs_only, &outcomes).unwrap();
+        assert!(keys(&surface).is_empty(), "{:?}", keys(&surface));
+    }
+
+    #[test]
     fn generated_nodes_follow_the_generated_code_policy() {
         let mut generated = candidate("rust::struct:Wire", SymbolKind::Struct);
         generated.node.origin = Origin::Generated { generator: Some("prost".into()) };
@@ -662,9 +784,12 @@ mod tests {
         // so reattaching from the key must leave a package where it is.
         let mut package = candidate("rust::pkg:a", SymbolKind::Package);
         package.node.parent_key = None;
-        let outcomes = vec![outcome("rust", vec![package])];
+        // A member, because a package nothing survives inside does not enter
+        // the surface at all and there would be no node left to ask about.
+        let member = candidate("rust::pkg:a/struct:A", SymbolKind::Struct);
+        let outcomes = vec![outcome("rust", vec![package, member])];
         let (surface, _) = build_surface(&policy(), &outcomes).unwrap();
-        assert_eq!(surface.nodes[0].parent_key, None);
+        assert_eq!(surface.get(&SymbolKey::new("rust::pkg:a")).unwrap().parent_key, None);
     }
 
     #[test]

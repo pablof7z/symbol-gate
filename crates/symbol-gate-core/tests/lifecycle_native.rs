@@ -504,6 +504,9 @@ fn top_level_nodes_lose_the_language_root_parent() {
 // ---------------------------------------------------------------------------
 
 const NEW_PKG: &str = "rust::pkg:tools";
+// A package enters the surface only if something survives inside it, so the
+// added package brings the declaration that makes it a package at all.
+const NEW_PKG_STRUCT: &str = "rust::pkg:tools/struct:Formatter";
 const NEW_MOD: &str = "rust::pkg:demo/mod:extra";
 const NEW_STRUCT: &str = "rust::pkg:demo/mod:extra/struct:Writer";
 const NEW_ENUM: &str = "rust::pkg:demo/mod:extra/enum:Level";
@@ -517,6 +520,7 @@ fn nodes_with_additions() -> Vec<CanonicalNode> {
     let mut nodes = base_nodes();
     nodes.extend([
         node(NEW_PKG, SymbolKind::Package),
+        node(NEW_PKG_STRUCT, SymbolKind::Struct),
         node(NEW_MOD, SymbolKind::Module),
         node(NEW_STRUCT, SymbolKind::Struct),
         node(NEW_ENUM, SymbolKind::Enum),
@@ -541,14 +545,14 @@ fn each_added_symbol_is_exactly_one_review_item_with_a_real_ancestor_chain() {
     let (added, removed, changed) = diff.counts();
     assert_eq!(
         (added, removed, changed),
-        (9, 0, 0),
+        (10, 0, 0),
         "{:?}",
         diff_keys(&diff, DiffOp::Changed)
     );
 
     let expected: BTreeSet<String> = [
-        NEW_PKG, NEW_MOD, NEW_STRUCT, NEW_ENUM, NEW_TRAIT, NEW_VARIANT, NEW_METHOD, NEW_FIELD,
-        NEW_PARAM,
+        NEW_PKG, NEW_PKG_STRUCT, NEW_MOD, NEW_STRUCT, NEW_ENUM, NEW_TRAIT, NEW_VARIANT,
+        NEW_METHOD, NEW_FIELD, NEW_PARAM,
     ]
     .iter()
     .map(|k| (*k).to_string())
@@ -561,7 +565,7 @@ fn each_added_symbol_is_exactly_one_review_item_with_a_real_ancestor_chain() {
     let session = derive(&fixture, &current, Some(&baseline.surface), None, false);
     assert_eq!(session.approval_kind, ApprovalKind::Change);
     assert_eq!(session.previous_surface_digest, Some(baseline.surface_digest.clone()));
-    assert_eq!(session.items.len(), 9);
+    assert_eq!(session.items.len(), 10);
 
     // The variant's item carries its real source hierarchy as context, and the
     // enum itself is context — never an item.

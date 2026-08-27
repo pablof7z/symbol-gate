@@ -215,7 +215,7 @@ impl Inventory {
 }
 
 /// Compile one glob list into a single matcher, naming the offending pattern.
-fn compile_globs(patterns: &[String]) -> Result<GlobSet> {
+pub(crate) fn compile_globs(patterns: &[String]) -> Result<GlobSet> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
         let glob = Glob::new(pattern).map_err(|e| {

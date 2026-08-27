@@ -16,9 +16,11 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 
 import { cn } from "@/lib/utils";
 
+import { visibleByKindFilter } from "./kindVisibility";
 import {
   ancestorsOf,
   buildIndex,
+  descendantsOf,
   flattenVisible,
   indexItems,
   reconcileCollapsed,
@@ -27,7 +29,7 @@ import {
 } from "./rowModel";
 import type { TreeIndex, TreeRow } from "./rowModel";
 import { SymbolRow } from "./SymbolRow";
-import type { ReviewItemView, TreeNode } from "./types";
+import type { ReviewItemView, SymbolKind, TreeNode } from "./types";
 import { ROW_HEIGHT, useVirtualRows } from "./useVirtualRows";
 
 export interface SymbolTreeProps {
@@ -49,6 +51,13 @@ export interface SymbolTreeProps {
   onToggleCollapsed?: ((key: string) => void) | undefined;
   /** Called with the resolved key behind an activated type reference. */
   onNavigateToType?: ((symbolKey: string) => void) | undefined;
+  /**
+   * Kinds to show. `null` or omitted shows every kind — the default. Narrows
+   * which real rows render; never turns a kind into a grouping node, and
+   * never hides the selected row or its ancestors (see `SymbolTree.tsx`'s
+   * `rows` computation).
+   */
+  kindFilter?: ReadonlySet<SymbolKind> | null;
   /** Accessible name of the tree. */
   label?: string;
   className?: string;
@@ -81,6 +90,7 @@ export function SymbolTree({
   collapsed: collapsedProp,
   onToggleCollapsed,
   onNavigateToType,
+  kindFilter,
   label = "Symbol review surface",
   className,
   rowHeight = ROW_HEIGHT,
@@ -110,7 +120,7 @@ export function SymbolTree({
     const known = new Set(
       expansion.forIndex ? expansion.forIndex.byKey.keys() : [],
     );
-    ownCollapsed = reconcileCollapsed(expansion.collapsed, known, index, itemsById);
+    ownCollapsed = reconcileCollapsed(expansion.collapsed, known, index);
     setExpansion({ collapsed: ownCollapsed, forIndex: index });
   }
   const collapsed = collapsedProp ?? ownCollapsed;
@@ -131,23 +141,80 @@ export function SymbolTree({
     [controlledExpansion, onToggleCollapsed],
   );
 
+  /**
+   * Expand a node and every collapsed descendant beneath it, in one action —
+   * the recursive "expand all beneath this node" granularity, scoped to
+   * exactly this subtree and never touching a branch outside it.
+   *
+   * In controlled mode this preserves the existing single-key
+   * `onToggleCollapsed?: (key: string) => void` contract exactly rather than
+   * extending it: `onToggleCollapsed` is a toggle (mirrored by the
+   * uncontrolled branch of {@link toggle} above), so calling it once for every
+   * key in `[key, ...descendants]` that is *currently* collapsed flips each of
+   * those, and only those, from collapsed to expanded — the same outcome the
+   * uncontrolled branch below computes directly. Nothing outside the
+   * documented contract is required of a caller that already implements
+   * single-key toggling.
+   */
+  const expandAllBeneath = useCallback(
+    (key: string) => {
+      const subtree = [key, ...descendantsOf(index, key)];
+      if (controlledExpansion) {
+        for (const k of subtree) {
+          if (collapsed.has(k)) onToggleCollapsed?.(k);
+        }
+        return;
+      }
+      setExpansion((prev) => {
+        const next = new Set(prev.collapsed);
+        for (const k of subtree) next.delete(k);
+        return { collapsed: next, forIndex: prev.forIndex };
+      });
+    },
+    [controlledExpansion, collapsed, index, onToggleCollapsed],
+  );
+
+  // --- selection key -------------------------------------------------------
+
+  // Resolved before `rows` because the kind filter below must never hide the
+  // selected row: selection made via search, J/K, or type-navigation is exempt
+  // from the filter, the same way approval is exempt from collapsing.
+  const controlledSelection = selectedKey !== undefined;
+  const [ownSelected, setOwnSelected] = useState<string | null>(null);
+  const selected = controlledSelection ? selectedKey : ownSelected;
+
   // --- rows --------------------------------------------------------------
 
-  const rows = useMemo(
+  const baseRows = useMemo(
     () => flattenVisible(index, collapsed),
     [index, collapsed],
   );
+  const kindVisible = useMemo(
+    () => visibleByKindFilter(index, kindFilter ?? null),
+    [index, kindFilter],
+  );
+  const rows = useMemo(() => {
+    if (kindFilter === undefined || kindFilter === null) return baseRows;
+    const keep = new Set(kindVisible);
+    if (selected !== null && selected !== undefined && index.byKey.has(selected)) {
+      keep.add(selected);
+      for (const ancestor of ancestorsOf(index, selected)) keep.add(ancestor);
+    }
+    return baseRows.filter((row) => keep.has(row.node.key));
+  }, [baseRows, kindVisible, kindFilter, selected, index]);
   const rowIndex = useMemo(() => rowIndexByKey(rows), [rows]);
+  // The keys that actually render, for either reason a branch can be hidden —
+  // collapsed or filtered — so `hiddenWork` below can treat them the same way.
+  const renderedKeys = useMemo(
+    () => new Set(rows.map((row) => row.node.key)),
+    [rows],
+  );
   const carries = useMemo(
     () => unresolvedSubtrees(index, itemsById),
     [index, itemsById],
   );
 
-  // --- selection and focus -----------------------------------------------
-
-  const controlledSelection = selectedKey !== undefined;
-  const [ownSelected, setOwnSelected] = useState<string | null>(null);
-  const selected = controlledSelection ? selectedKey : ownSelected;
+  // --- focus ---------------------------------------------------------------
 
   // Focus follows selection by derivation rather than by an effect that copies
   // one into the other. A selection made anywhere — a click, an arrow key,
@@ -334,11 +401,19 @@ export function SymbolTree({
           if (row.expandable) toggle(row.node.key);
           else select(row.node.key);
           return;
+        case "*":
+          // The conventional tree-view "expand all beneath this row" key
+          // (VS Code, Finder use the equivalent Option/Alt-click). Scoped to
+          // the focused row's own subtree, same as the Alt-click on its
+          // disclosure triangle.
+          event.preventDefault();
+          if (row.expandable) expandAllBeneath(row.node.key);
+          return;
         default:
           return;
       }
     },
-    [rows, focusIndex, moveFocusTo, toggle, select],
+    [rows, focusIndex, moveFocusTo, toggle, select, expandAllBeneath],
   );
 
   // Tab or a click can land on a row the tree does not think is focused.
@@ -375,11 +450,14 @@ export function SymbolTree({
             const position = virtual.startIndex + at;
             const children = index.childrenOf.get(row.node.key);
             // Only a *hidden* descendant needs announcing; a node's own
-            // unresolved state is already on its own row.
+            // unresolved state is already on its own row. "Hidden" covers both
+            // ways a child can fail to render: the branch is collapsed, or the
+            // kind filter excluded it — either way it is absent from
+            // `renderedKeys` while still being a real child in `index`.
             const hiddenWork =
-              row.expandable &&
-              !row.expanded &&
-              (children?.some((child) => carries.has(child.key)) ?? false);
+              children?.some(
+                (child) => !renderedKeys.has(child.key) && carries.has(child.key),
+              ) ?? false;
             return (
               <SymbolRow
                 key={row.node.key}
@@ -397,6 +475,7 @@ export function SymbolTree({
                 rowHeight={rowHeight}
                 onSelect={handleSelectRow}
                 onToggle={toggle}
+                onExpandAll={expandAllBeneath}
                 onNavigateToType={handleNavigateToType}
                 onEscapeFromLink={handleEscapeFromLink}
               />

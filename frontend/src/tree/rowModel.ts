@@ -160,6 +160,23 @@ export function ancestorsOf(index: TreeIndex, key: string): string[] {
   return chain;
 }
 
+/**
+ * Every descendant of a node, key only, in pre-order. Symmetric with {@link
+ * ancestorsOf}: that walks up through `parent_key`, this walks down through
+ * `childrenOf`. `key` itself is never included. Used to compute the full set
+ * of keys a recursive "expand all beneath this node" action must reveal.
+ */
+export function descendantsOf(index: TreeIndex, key: string): string[] {
+  const start = index.childrenOf.get(key) ?? NO_CHILDREN;
+  if (start.length === 0) return [];
+  const out: string[] = [];
+  walk(index, start, (node) => {
+    out.push(node.key);
+    return true;
+  });
+  return out;
+}
+
 /** Whether an item still demands a decision. Approved work is resolved. */
 function isUnresolved(item: ReviewItemView | undefined): boolean {
   return item !== undefined && item.decision !== "approved";
@@ -191,21 +208,19 @@ export function unresolvedSubtrees(
 }
 
 /**
- * The default collapse set: every container except those on a path to
- * unresolved review work.
+ * The default collapse set: every node with at least one child, unconditionally.
  *
- * A changed type expands to show its own members, because the local vocabulary
- * around a changed name is the reason the projection includes it.
+ * There is no exception for a branch that carries unresolved review work.
+ * {@link unresolvedSubtrees} still computes exactly which branches those are —
+ * `SymbolTree`/`SymbolRow` use it to show the `hiddenWork` glyph on a collapsed
+ * ancestor — so a freshly loaded, fully collapsed tree never hides a pending
+ * decision silently: it is flagged, not expanded, by default.
  */
-export function defaultCollapsed(
-  index: TreeIndex,
-  itemsById: ReadonlyMap<string, ReviewItemView>,
-): Set<string> {
-  const open = unresolvedSubtrees(index, itemsById);
+export function defaultCollapsed(index: TreeIndex): Set<string> {
   const collapsed = new Set<string>();
   for (const node of index.nodes) {
     const children = index.childrenOf.get(node.key) ?? NO_CHILDREN;
-    if (children.length > 0 && !open.has(node.key)) collapsed.add(node.key);
+    if (children.length > 0) collapsed.add(node.key);
   }
   return collapsed;
 }
@@ -215,15 +230,15 @@ export function defaultCollapsed(
  *
  * A key the reviewer has already seen keeps whatever they did with it, so a
  * rescan or a single approval never re-expands the branch they closed. Only
- * keys that are new in this projection take the default.
+ * keys that are new in this projection take the default, which is now always
+ * collapsed.
  */
 export function reconcileCollapsed(
   previousCollapsed: ReadonlySet<string>,
   previousKeys: ReadonlySet<string>,
   index: TreeIndex,
-  itemsById: ReadonlyMap<string, ReviewItemView>,
 ): Set<string> {
-  const defaults = defaultCollapsed(index, itemsById);
+  const defaults = defaultCollapsed(index);
   const next = new Set<string>();
   for (const node of index.nodes) {
     const children = index.childrenOf.get(node.key) ?? NO_CHILDREN;

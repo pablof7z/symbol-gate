@@ -13,6 +13,7 @@ export {
   ancestorsOf,
   buildIndex,
   defaultCollapsed,
+  descendantsOf,
   flattenAll,
   flattenVisible,
   indexItems,
@@ -31,9 +32,11 @@ export {
   changeType,
   formatRow,
   kindLabel,
+  kindWords,
   rowAccessibleName,
   sanitizeShapeText,
   segmentizeType,
+  shapeFormColorClass,
   shapeSlotText,
   shapeSlots,
   showsSummaryInRow,
@@ -42,3 +45,8 @@ export type { RowContent, ShapeSegment, ShapeSlot } from "./rowFormat";
 
 export { ROW_HEIGHT, useVirtualRows } from "./useVirtualRows";
 export type { VirtualWindow } from "./useVirtualRows";
+
+export { kindsPresent, visibleByKindFilter } from "./kindVisibility";
+
+export { KindFilter } from "./KindFilter";
+export type { KindFilterProps } from "./KindFilter";

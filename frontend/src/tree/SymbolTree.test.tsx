@@ -1,19 +1,20 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 
 import edgeCases from "../../fixtures/edge-cases.json";
 import rustNip29 from "../../fixtures/rust-nip29.json";
+import { shapeFormColorClass } from "./rowFormat";
 import {
   buildIndex,
-  defaultCollapsed,
+  descendantsOf,
   flattenVisible,
   indexItems,
   unresolvedItemIds,
 } from "./rowModel";
 import { SymbolTree } from "./SymbolTree";
-import type { ReviewItemView, TreeNode } from "./types";
+import type { ReviewItemView, ShapeForm, SymbolKind, TreeNode } from "./types";
 
 interface Fixture {
   nodes: TreeNode[];
@@ -36,11 +37,11 @@ function renderWhole(fixture: Fixture, selectedKey: string | null = null) {
   );
 }
 
-/** The rows the model says should be visible under default expansion. */
-function defaultRows(fixture: Fixture) {
+/** Every row, tree fully expanded — for tests about navigation mechanics
+ * rather than about the default-collapse policy itself. */
+function fullRows(fixture: Fixture) {
   const index = buildIndex(fixture.nodes);
-  const items = indexItems(fixture.items);
-  return flattenVisible(index, defaultCollapsed(index, items));
+  return flattenVisible(index, new Set<string>());
 }
 
 function rows(): HTMLElement[] {
@@ -59,6 +60,52 @@ function rowByKey(key: string): HTMLElement {
 
 function activeKey(): string | undefined {
   return (document.activeElement as HTMLElement | null)?.dataset.key;
+}
+
+/** The row's name span specifically, not any other text the row renders. */
+function nameSpan(row: HTMLElement, name: string): HTMLElement {
+  const span = Array.from(row.querySelectorAll<HTMLElement>("span")).find(
+    (el) => el.textContent === name && el.children.length === 0,
+  );
+  if (!span) throw new Error(`no name span for "${name}" in this row`);
+  return span;
+}
+
+/** Every expandable descendant key beneath `key`, real fixture nodes only. */
+function expandableDescendants(nodes: readonly TreeNode[], key: string): string[] {
+  const index = buildIndex(nodes);
+  return descendantsOf(index, key).filter(
+    (k) => (index.childrenOf.get(k)?.length ?? 0) > 0,
+  );
+}
+
+/** A node's ancestor keys, nearest parent first, walked directly over the raw fixture. */
+function ancestorKeys(nodes: readonly TreeNode[], key: string): string[] {
+  const byKey = new Map(nodes.map((n) => [n.key, n]));
+  const chain: string[] = [];
+  const seen = new Set<string>([key]);
+  let current = byKey.get(key)?.parent_key ?? null;
+  while (current !== null && !seen.has(current)) {
+    seen.add(current);
+    chain.push(current);
+    current = byKey.get(current)?.parent_key ?? null;
+  }
+  return chain;
+}
+
+/**
+ * The unresolved item whose node sits deepest in the tree, and its ancestor
+ * chain — the "several levels deep" case the hidden-work glyph has to cover.
+ */
+function deepestUnresolved(fixture: Fixture): { node: TreeNode; ancestors: string[] } {
+  const candidates = fixture.items
+    .filter((i) => i.decision !== "approved")
+    .map((i) => {
+      const node = fixture.nodes.find((n) => n.item_id === i.id)!;
+      return { node, ancestors: ancestorKeys(fixture.nodes, node.key) };
+    });
+  candidates.sort((a, b) => b.ancestors.length - a.ancestors.length);
+  return candidates[0]!;
 }
 
 describe("nothing is invented and nothing is hidden", () => {
@@ -94,24 +141,32 @@ describe("nothing is invented and nothing is hidden", () => {
         overscan={nip29.nodes.length}
       />,
     );
-    const expandable = rows().find(
-      (r) => r.getAttribute("aria-expanded") === "true",
+    // Every branch starts collapsed; expand one before collapsing it again,
+    // so the collapse this test is actually about hides something real.
+    const collapsedRow = rows().find(
+      (r) => r.getAttribute("aria-expanded") === "false",
     );
-    expect(expandable).toBeDefined();
-    const visibleBefore = rows().length;
+    expect(collapsedRow).toBeDefined();
+    const disclosure = collapsedRow!.querySelector<HTMLElement>(
+      "[data-disclosure]",
+    )!;
 
-    await user.click(
-      expandable!.querySelector<HTMLElement>("[data-disclosure]")!,
-    );
+    await user.click(disclosure);
+    expect(collapsedRow!.getAttribute("aria-expanded")).toBe("true");
+    const visibleExpanded = rows().length;
 
-    expect(rows().length).toBeLessThan(visibleBefore);
-    expect(expandable!.getAttribute("aria-expanded")).toBe("false");
+    await user.click(disclosure);
+
+    expect(rows().length).toBeLessThan(visibleExpanded);
+    expect(collapsedRow!.getAttribute("aria-expanded")).toBe("false");
     // The required-decision set is derived from items, never from rows.
     expect(unresolvedItemIds(nip29.items)).toEqual(before);
   });
 
-  it("marks a collapsed ancestor that still hides unresolved work", async () => {
-    const user = userEvent.setup();
+  it("flags a freshly-loaded, fully-collapsed ancestor that hides unresolved work several levels deep", () => {
+    const { ancestors } = deepestUnresolved(nip29);
+    expect(ancestors.length).toBeGreaterThan(1);
+
     render(
       <SymbolTree
         nodes={nip29.nodes}
@@ -119,18 +174,47 @@ describe("nothing is invented and nothing is hidden", () => {
         overscan={nip29.nodes.length}
       />,
     );
-    const root = rows()[0]!;
-    expect(root.getAttribute("aria-label")).not.toContain(
-      "contains unresolved review work",
-    );
 
-    await user.click(root.querySelector<HTMLElement>("[data-disclosure]")!);
-
-    expect(rows()[0]!.getAttribute("aria-label")).toContain(
+    // The outermost ancestor is a root row, so it is rendered even though
+    // everything is collapsed; every row between it and the item itself is
+    // not rendered at all, only implied by this one flag.
+    const outermost = ancestors[ancestors.length - 1]!;
+    const row = rowByKey(outermost);
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    expect(row.getAttribute("aria-label")).toContain(
       "contains unresolved review work",
     );
     // The ancestor announces the branch; it does not take the child's decision.
-    expect(rows()[0]!.getAttribute("aria-label")).not.toContain("approved");
+    expect(row.getAttribute("aria-label")).not.toContain("approved");
+  });
+
+  it("clears an ancestor's hidden-work flag once its branch is expanded down to the item", async () => {
+    const user = userEvent.setup();
+    const { node: pendingNode, ancestors } = deepestUnresolved(nip29); // nearest-first
+
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        overscan={nip29.nodes.length}
+      />,
+    );
+
+    // Walk from the outermost ancestor down to the item's direct parent,
+    // expanding one level at a time.
+    for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+      const row = rowByKey(ancestors[i]!);
+      if (row.getAttribute("aria-expanded") === "false") {
+        await user.click(row.querySelector<HTMLElement>("[data-disclosure]")!);
+      }
+    }
+
+    expect(rowByKey(pendingNode.key)).toBeInTheDocument();
+    for (const key of ancestors) {
+      expect(rowByKey(key).getAttribute("aria-label")).not.toContain(
+        "contains unresolved review work",
+      );
+    }
   });
 });
 
@@ -229,6 +313,61 @@ describe("row anatomy", () => {
     for (const button of screen.getAllByRole("button")) {
       expect(button.dataset.typeLink).toBeDefined();
     }
+  });
+
+  it("colours the name by the node's declaration-role bucket, distinctly per bucket", () => {
+    renderWhole(nip29);
+    const cases: [string, string, ShapeForm][] = [
+      ["rust::pkg:nmp-nip29", "nmp-nip29", "container"],
+      [
+        "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup",
+        "SimpleGroup",
+        "type_decl",
+      ],
+      [
+        "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/method:publish",
+        "publish",
+        "callable",
+      ],
+      [
+        "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/field:relay",
+        "relay",
+        "data_member",
+      ],
+    ];
+    const seen = new Set<string>();
+    for (const [key, name, form] of cases) {
+      const node = nip29.nodes.find((n) => n.key === key)!;
+      expect(node.shape.form).toBe(form);
+      const span = nameSpan(rowByKey(key), name);
+      expect(span.className).toContain(shapeFormColorClass(form));
+      seen.add(shapeFormColorClass(form));
+    }
+    // Each of the four cases above uses a different bucket, so each gets a
+    // different colour class.
+    expect(seen.size).toBe(cases.length);
+  });
+
+  it("moves the kind label to the row's far end, away from the name and shape", () => {
+    renderWhole(nip29);
+    const row = rowByKey(
+      "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:relay",
+    );
+    const nameEl = nameSpan(row, "relay");
+    // The kind label ("parameter") is a sibling later in the row, in the
+    // `ml-auto` group with the hidden-work glyph and the decision marker —
+    // not immediately after the name/shape the way it rendered before.
+    const kindLabelEl = Array.from(row.querySelectorAll("span")).find(
+      (el) => el.textContent === "parameter",
+    );
+    expect(kindLabelEl).toBeDefined();
+    expect(
+      nameEl.compareDocumentPosition(kindLabelEl!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // It sits in the trailing group alongside the decision marker.
+    const markerGroup = row.querySelector(".ml-auto");
+    expect(markerGroup).toContainElement(kindLabelEl!);
   });
 });
 
@@ -419,6 +558,12 @@ describe("state is never carried by colour alone", () => {
 });
 
 describe("keyboard", () => {
+  /**
+   * Every branch starts collapsed now, so the navigation tests below expand
+   * the whole tree first, with the recursive `*` action under test elsewhere
+   * in "expand actions" — real, live, uncontrolled expansion state, not a
+   * frozen `collapsed` prop, so the row-to-row moves that follow are genuine.
+   */
   async function focusFirstRow() {
     const user = userEvent.setup();
     render(
@@ -429,7 +574,8 @@ describe("keyboard", () => {
       />,
     );
     rows()[0]!.focus();
-    return { user, model: defaultRows(nip29) };
+    await user.keyboard("*");
+    return { user, model: fullRows(nip29) };
   }
 
   it("moves down and up through visible rows", async () => {
@@ -453,7 +599,17 @@ describe("keyboard", () => {
   });
 
   it("expands a collapsed parent with ArrowRight, then moves to its first child", async () => {
-    const { user } = await focusFirstRow();
+    // Independent of `focusFirstRow`, which now expands everything first:
+    // this test is specifically about a row that starts collapsed, which
+    // every branch does by default.
+    const user = userEvent.setup();
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        overscan={nip29.nodes.length}
+      />,
+    );
     const collapsedRow = rows().find(
       (r) => r.getAttribute("aria-expanded") === "false",
     )!;
@@ -512,9 +668,290 @@ describe("keyboard", () => {
       />,
     );
     rows()[0]!.focus();
+    await user.keyboard("*");
+    expect(selected).toEqual([]); // expanding does not select
     await user.keyboard("{ArrowDown}{ArrowDown}");
-    const model = defaultRows(nip29);
+    const model = fullRows(nip29);
     expect(selected).toEqual([model[1]!.node.key, model[2]!.node.key]);
+  });
+});
+
+describe("expand actions", () => {
+  const rootKey = "rust::pkg:nmp-nip29";
+
+  it("selects a row and toggles its immediate children by one level when its name is clicked", async () => {
+    const user = userEvent.setup();
+    const selected: string[] = [];
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        overscan={nip29.nodes.length}
+        onSelectKey={(key) => selected.push(key)}
+      />,
+    );
+    const row = rowByKey(rootKey);
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+
+    await user.click(nameSpan(row, "nmp-nip29"));
+
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    expect(selected).toContain(rootKey);
+  });
+
+  it("also selects and toggles one level on a click anywhere else on the row", async () => {
+    const user = userEvent.setup();
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        overscan={nip29.nodes.length}
+      />,
+    );
+    const row = rowByKey(rootKey);
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+
+    // Clicks the row itself, not the name span — blank space, the kind
+    // label, or the summary all reach the row's own onClick the same way.
+    await user.click(row);
+
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    expect(row.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("keeps the disclosure triangle's plain click toggle-only, without selecting", async () => {
+    const user = userEvent.setup();
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        overscan={nip29.nodes.length}
+      />,
+    );
+    const row = rowByKey(rootKey);
+
+    await user.click(row.querySelector<HTMLElement>("[data-disclosure]")!);
+
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    expect(row.getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("expands the whole collapsed subtree at once on an Alt-click of the disclosure triangle, without selecting", () => {
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        overscan={nip29.nodes.length}
+      />,
+    );
+    const row = rowByKey(rootKey);
+    const descendants = expandableDescendants(nip29.nodes, rootKey);
+    expect(descendants.length).toBeGreaterThan(0);
+
+    fireEvent.click(row.querySelector<HTMLElement>("[data-disclosure]")!, {
+      altKey: true,
+    });
+
+    expect(rowByKey(rootKey).getAttribute("aria-expanded")).toBe("true");
+    expect(rowByKey(rootKey).getAttribute("aria-selected")).toBe("false");
+    for (const key of descendants) {
+      expect(rowByKey(key).getAttribute("aria-expanded")).toBe("true");
+    }
+  });
+
+  it("expands the whole subtree at once with * on a focused row", async () => {
+    const user = userEvent.setup();
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        overscan={nip29.nodes.length}
+      />,
+    );
+    const descendants = expandableDescendants(nip29.nodes, rootKey);
+    expect(descendants.length).toBeGreaterThan(0);
+    rowByKey(rootKey).focus();
+
+    await user.keyboard("*");
+
+    expect(rowByKey(rootKey).getAttribute("aria-expanded")).toBe("true");
+    for (const key of descendants) {
+      expect(rowByKey(key).getAttribute("aria-expanded")).toBe("true");
+    }
+  });
+
+  it("never expands a branch outside the node the recursive action was invoked on", async () => {
+    const user = userEvent.setup();
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        overscan={nip29.nodes.length}
+      />,
+    );
+    // Reveal the root's own two sibling module branches, both still collapsed.
+    await user.click(
+      rowByKey(rootKey).querySelector<HTMLElement>("[data-disclosure]")!,
+    );
+    const cursorKey = "rust::pkg:nmp-nip29/mod:cursor";
+    const groupKey = "rust::pkg:nmp-nip29/mod:group";
+    expect(rowByKey(cursorKey).getAttribute("aria-expanded")).toBe("false");
+    expect(rowByKey(groupKey).getAttribute("aria-expanded")).toBe("false");
+    const groupDescendants = expandableDescendants(nip29.nodes, groupKey);
+    expect(groupDescendants.length).toBeGreaterThan(0);
+
+    fireEvent.click(
+      rowByKey(cursorKey).querySelector<HTMLElement>("[data-disclosure]")!,
+      { altKey: true },
+    );
+
+    expect(rowByKey(cursorKey).getAttribute("aria-expanded")).toBe("true");
+    // The sibling branch, and everything beneath it, is untouched.
+    expect(rowByKey(groupKey).getAttribute("aria-expanded")).toBe("false");
+    for (const key of groupDescendants) {
+      expect(
+        document.querySelector(`[role="treeitem"][data-key="${key}"]`),
+      ).not.toBeInTheDocument();
+    }
+  });
+});
+
+describe("kind filter", () => {
+  it("hides rows whose kind is excluded, keeping the real ancestor path", () => {
+    const first = renderWhole(nip29);
+    const before = rows().length;
+    first.unmount();
+
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        collapsed={new Set<string>()}
+        overscan={nip29.nodes.length}
+        kindFilter={new Set<SymbolKind>(["method"])}
+      />,
+    );
+    const rendered = rows();
+    expect(rendered.length).toBeGreaterThan(0);
+    expect(rendered.length).toBeLessThan(before);
+
+    for (const row of rendered) {
+      const node = nip29.nodes.find((n) => n.key === row.dataset.key)!;
+      if (node.kind === "method") continue;
+      // A rendered non-method row must be a real ancestor of some method.
+      const isAncestorOfMethod = nip29.nodes.some(
+        (n) => n.kind === "method" && ancestorKeys(nip29.nodes, n.key).includes(node.key),
+      );
+      expect(isAncestorOfMethod).toBe(true);
+    }
+
+    // No group, section, or heading was invented to stand in for the kinds
+    // the filter dropped.
+    const tree = screen.getByRole("tree");
+    expect(within(tree).queryAllByRole("group")).toHaveLength(0);
+    expect(within(tree).queryAllByRole("heading")).toHaveLength(0);
+  });
+
+  it("shows every kind when the filter is null, the default", () => {
+    const first = renderWhole(nip29);
+    const withoutFilter = rows().length;
+    first.unmount();
+
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        collapsed={new Set<string>()}
+        overscan={nip29.nodes.length}
+        kindFilter={null}
+      />,
+    );
+    expect(rows().length).toBe(withoutFilter);
+  });
+
+  it("never silently hides the selected row or its ancestors, even outside the filter", () => {
+    const paramKey =
+      "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:relay";
+    const selectedNode = nip29.nodes.find((n) => n.key === paramKey)!;
+    expect(selectedNode.kind).toBe("parameter");
+
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        collapsed={new Set<string>()}
+        overscan={nip29.nodes.length}
+        selectedKey={paramKey}
+        // Excludes "parameter" and every one of its ancestors' kinds.
+        kindFilter={new Set<SymbolKind>(["struct"])}
+      />,
+    );
+
+    const row = rowByKey(paramKey);
+    expect(row).toBeInTheDocument();
+    expect(row.getAttribute("aria-selected")).toBe("true");
+    for (const ancestor of ancestorKeys(nip29.nodes, paramKey)) {
+      expect(rowByKey(ancestor)).toBeInTheDocument();
+    }
+  });
+
+  it("flags a visible row whose branch hides unresolved work because of the filter, not just a collapse", () => {
+    const structKey = "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest";
+    const hiddenMethodKey =
+      "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send";
+    const hiddenNode = nip29.nodes.find((n) => n.key === hiddenMethodKey)!;
+    const hiddenItem = nip29.items.find((i) => i.id === hiddenNode.item_id);
+    expect(hiddenItem).toBeDefined();
+    expect(hiddenItem!.decision).not.toBe("approved");
+
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        collapsed={new Set<string>()}
+        overscan={nip29.nodes.length}
+        // Keeps the struct visible (it is the ancestor of a matching field),
+        // but excludes its unresolved "method" child.
+        kindFilter={new Set<SymbolKind>(["field", "property"])}
+      />,
+    );
+
+    expect(
+      document.querySelector(`[role="treeitem"][data-key="${hiddenMethodKey}"]`),
+    ).not.toBeInTheDocument();
+    const structRow = rowByKey(structKey);
+    expect(structRow.getAttribute("aria-label")).toContain(
+      "contains unresolved review work",
+    );
+  });
+
+  it("keeps the required-decision set exactly what `items` says, filter or not", () => {
+    const before = unresolvedItemIds(nip29.items);
+    expect(before.size).toBeGreaterThan(0);
+
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        collapsed={new Set<string>()}
+        overscan={nip29.nodes.length}
+        kindFilter={new Set<SymbolKind>(["method"])}
+      />,
+    );
+    expect(unresolvedItemIds(nip29.items)).toEqual(before);
+  });
+
+  it("has no axe violations with a kind filter narrowing the tree", async () => {
+    const { container } = render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        collapsed={new Set<string>()}
+        overscan={nip29.nodes.length}
+        kindFilter={new Set<SymbolKind>(["method", "function"])}
+      />,
+    );
+    expect(await axe(container)).toHaveNoViolations();
   });
 });
 

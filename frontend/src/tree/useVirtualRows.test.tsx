@@ -19,8 +19,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   buildIndex,
   defaultCollapsed,
+  flattenAll,
   flattenVisible,
-  indexItems,
   unresolvedItemIds,
 } from "./rowModel";
 import type { TreeRow } from "./rowModel";
@@ -36,7 +36,21 @@ interface Fixture {
 }
 
 let large: Fixture;
+/**
+ * Every row, tree fully expanded. Level, position and set-size for a given
+ * node are structural facts that do not depend on collapse state, so this is
+ * the right reference for those. The "large surfaces" tests below render
+ * fully expanded (`collapsed={new Set()}`) specifically so the fixture's real
+ * scale — not just whatever a default, fully-collapsed view happens to show —
+ * is what virtualization is proven against.
+ */
 let model: TreeRow[];
+/**
+ * The keys visible under the real, uncontrolled default: every branch starts
+ * collapsed now, so this is a small subset of `model`. Only "reveals a symbol
+ * selected from outside the tree" below cares about it.
+ */
+let defaultVisible: Set<string>;
 
 beforeAll(() => {
   // Resolved from the Vitest root rather than `import.meta.url`: under Vite the
@@ -47,7 +61,10 @@ beforeAll(() => {
   large = (JSON.parse(raw) as { session: Fixture }).session;
 
   const index = buildIndex(large.nodes);
-  model = flattenVisible(index, defaultCollapsed(index, indexItems(large.items)));
+  model = flattenAll(index);
+  defaultVisible = new Set(
+    flattenVisible(index, defaultCollapsed(index)).map((row) => row.node.key),
+  );
 });
 
 function rows(): HTMLElement[] {
@@ -66,14 +83,18 @@ describe("large surfaces", () => {
   });
 
   it("mounts a bounded number of rows, not the whole set", () => {
-    render(<SymbolTree nodes={large.nodes} items={large.items} />);
+    render(
+      <SymbolTree nodes={large.nodes} items={large.items} collapsed={new Set()} />,
+    );
     expect(model.length).toBeGreaterThan(1000);
     expect(rows().length).toBeGreaterThan(0);
     expect(rows().length).toBeLessThan(100);
   });
 
   it("caps no item and omits none", () => {
-    render(<SymbolTree nodes={large.nodes} items={large.items} />);
+    render(
+      <SymbolTree nodes={large.nodes} items={large.items} collapsed={new Set()} />,
+    );
     // The required-decision set comes from `items`, which the tree never
     // filters, slices, or derives from what is mounted.
     expect(unresolvedItemIds(large.items).size).toBe(
@@ -83,7 +104,9 @@ describe("large surfaces", () => {
   });
 
   it("keeps aria positions describing the full set, not the window", () => {
-    render(<SymbolTree nodes={large.nodes} items={large.items} />);
+    render(
+      <SymbolTree nodes={large.nodes} items={large.items} collapsed={new Set()} />,
+    );
     const byKey = new Map(model.map((row) => [row.node.key, row]));
 
     for (const element of rows()) {
@@ -107,6 +130,7 @@ describe("large surfaces", () => {
       <SymbolTree
         nodes={large.nodes}
         items={large.items}
+        collapsed={new Set()}
         selectedKey={wide!.node.key}
       />,
     );
@@ -122,7 +146,7 @@ describe("large surfaces", () => {
 
   it("reserves scroll height for every row, not for the window", () => {
     const { container } = render(
-      <SymbolTree nodes={large.nodes} items={large.items} />,
+      <SymbolTree nodes={large.nodes} items={large.items} collapsed={new Set()} />,
     );
     const spacer = screen.getByRole("tree").parentElement;
     expect(spacer).toBeInstanceOf(HTMLElement);
@@ -132,7 +156,9 @@ describe("large surfaces", () => {
 
   it("navigates to the last row with End and keeps it mounted and focused", async () => {
     const user = userEvent.setup();
-    render(<SymbolTree nodes={large.nodes} items={large.items} />);
+    render(
+      <SymbolTree nodes={large.nodes} items={large.items} collapsed={new Set()} />,
+    );
     focusRow(rows()[0]!);
 
     await user.keyboard("{End}");
@@ -152,7 +178,9 @@ describe("large surfaces", () => {
 
   it("moves through rows one at a time from anywhere in the set", async () => {
     const user = userEvent.setup();
-    render(<SymbolTree nodes={large.nodes} items={large.items} />);
+    render(
+      <SymbolTree nodes={large.nodes} items={large.items} collapsed={new Set()} />,
+    );
     focusRow(rows()[0]!);
 
     await user.keyboard("{End}{ArrowUp}{ArrowUp}");
@@ -162,9 +190,11 @@ describe("large surfaces", () => {
   });
 
   it("reveals a symbol selected from outside the tree", () => {
-    // A symbol deep inside a branch that default expansion left closed.
-    const visible = new Set(model.map((row) => row.node.key));
-    const hidden = large.nodes.find((n) => !visible.has(n.key));
+    // A symbol deep inside a branch left closed by default: every branch
+    // starts collapsed now, so this is any non-root symbol with a parent.
+    const hidden = large.nodes.find(
+      (n) => n.parent_key !== null && !defaultVisible.has(n.key),
+    );
     expect(hidden).toBeDefined();
 
     render(

@@ -6,6 +6,7 @@ import {
   ancestorsOf,
   buildIndex,
   defaultCollapsed,
+  descendantsOf,
   flattenAll,
   flattenVisible,
   indexItems,
@@ -188,48 +189,48 @@ describe("expansion", () => {
   ];
   const index = buildIndex(nodes);
 
-  it("starts paths containing unresolved work expanded and the rest collapsed", () => {
-    const items = indexItems([item({ id: "i1", decision: "pending" })]);
-    const collapsed = defaultCollapsed(index, items);
-    expect(collapsed.has("root")).toBe(false);
-    expect(collapsed.has("busy")).toBe(false);
+  it("collapses every node with a child, unconditionally", () => {
+    const collapsed = defaultCollapsed(index);
+    expect(collapsed.has("root")).toBe(true);
     expect(collapsed.has("quiet")).toBe(true);
-  });
-
-  it("treats an approved item as resolved", () => {
-    const items = indexItems([item({ id: "i1", decision: "approved" })]);
-    const collapsed = defaultCollapsed(index, items);
     expect(collapsed.has("busy")).toBe(true);
   });
 
-  it("treats feedback_requested as still unresolved", () => {
-    const items = indexItems([item({ id: "i1", decision: "feedback_requested" })]);
-    expect(defaultCollapsed(index, items).has("busy")).toBe(false);
+  it("collapses a branch that still carries unresolved work — the hiddenWork glyph, not expansion, is what keeps that visible", () => {
+    const items = indexItems([item({ id: "i1", decision: "pending" })]);
+    const collapsed = defaultCollapsed(index);
+    expect(collapsed.has("busy")).toBe(true);
+    expect(unresolvedSubtrees(index, items).has("busy")).toBe(true);
+  });
+
+  it("never collapses a leaf", () => {
+    const collapsed = defaultCollapsed(index);
+    expect(collapsed.has("quiet/leaf")).toBe(false);
+    expect(collapsed.has("busy/pending")).toBe(false);
   });
 
   it("keeps a branch the reviewer collapsed collapsed across an update", () => {
-    const items = indexItems([item({ id: "i1", decision: "pending" })]);
     const userCollapsed = new Set(["busy"]);
     const known = new Set(index.byKey.keys());
-    const next = reconcileCollapsed(userCollapsed, known, index, items);
+    const next = reconcileCollapsed(userCollapsed, known, index);
     expect(next.has("busy")).toBe(true);
   });
 
-  it("applies the default only to keys that are new in this projection", () => {
-    const items = indexItems([item({ id: "i1", decision: "pending" })]);
+  it("applies the default — now always collapsed — only to keys that are new in this projection", () => {
     const grown = buildIndex([
       ...nodes,
       node({ key: "fresh", parent_key: "root", has_children: true }),
       node({ key: "fresh/leaf", parent_key: "fresh" }),
     ]);
-    // The reviewer had expanded `quiet`; `fresh` has never been seen.
+    // The reviewer had expanded every key they had already seen; `fresh` has
+    // never been seen and takes the default.
     const next = reconcileCollapsed(
       new Set<string>(),
       new Set(index.byKey.keys()),
       grown,
-      items,
     );
     expect(next.has("quiet")).toBe(false);
+    expect(next.has("busy")).toBe(false);
     expect(next.has("fresh")).toBe(true);
   });
 
@@ -244,6 +245,50 @@ describe("expansion", () => {
     // The pending set is derived from items, so collapsing cannot touch it.
     expect(unresolvedItemIds(items)).toEqual(new Set(["i1"]));
     expect(unresolvedSubtrees(index, byId).has("busy")).toBe(true);
+  });
+});
+
+describe("descendantsOf", () => {
+  it("returns every descendant, not just immediate children", () => {
+    const index = buildIndex([
+      node({ key: "a", has_children: true }),
+      node({ key: "b", parent_key: "a", has_children: true }),
+      node({ key: "c", parent_key: "b" }),
+      node({ key: "d", parent_key: "a" }),
+    ]);
+    expect(descendantsOf(index, "a").sort()).toEqual(["b", "c", "d"]);
+  });
+
+  it("excludes the node itself and anything outside its subtree", () => {
+    const index = buildIndex([
+      node({ key: "a", has_children: true }),
+      node({ key: "a/child", parent_key: "a" }),
+      node({ key: "unrelated" }),
+    ]);
+    expect(descendantsOf(index, "a")).not.toContain("a");
+    expect(descendantsOf(index, "a")).not.toContain("unrelated");
+  });
+
+  it("is empty for a leaf", () => {
+    const index = buildIndex([node({ key: "solo" })]);
+    expect(descendantsOf(index, "solo")).toEqual([]);
+  });
+
+  it("terminates on a cycle", () => {
+    const index = buildIndex([
+      node({ key: "x", parent_key: "y", has_children: true }),
+      node({ key: "y", parent_key: "x", has_children: true }),
+    ]);
+    expect(descendantsOf(index, "x").length).toBeLessThanOrEqual(2);
+  });
+
+  it("agrees with ancestorsOf: every descendant's ancestor chain includes the node", () => {
+    const index = buildIndex(session.nodes);
+    for (const root of index.roots.slice(0, 3)) {
+      for (const key of descendantsOf(index, root.key)) {
+        expect(ancestorsOf(index, key)).toContain(root.key);
+      }
+    }
   });
 });
 

@@ -22,9 +22,9 @@
  * screen, no tree, no approval control, no `Sign`.
  */
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
-import type { ReviewItemView, TreeNode } from "@/api/types";
+import type { ReviewItemView, SymbolKind, TreeNode } from "@/api/types";
 import {
   ApproveButton,
   FeedbackComposer,
@@ -48,7 +48,7 @@ import {
   useSessionLifecycle,
   useSessionPhase,
 } from "@/state/session";
-import { SymbolTree } from "@/tree";
+import { KindFilter, kindsPresent, SymbolTree } from "@/tree";
 
 import { BlockingState, MissingTokenState } from "./shell/BlockingState";
 import { Header } from "./shell/Header";
@@ -108,8 +108,19 @@ function ReviewShell({ store }: { store: SessionStore }) {
   const [tab, setTab] = useState<InspectorTab>("review");
   const feedbackRef = useRef<FeedbackComposerHandle>(null);
 
+  // Presentation only, not a preference: it narrows which real rows render and
+  // never touches a decision, `session.readiness`, or `Sign`. Deliberately not
+  // persisted (`src/state/preferences.ts` is a closed allow-list of exactly
+  // three things, and this is not one of them).
+  const [kindFilter, setKindFilter] = useState<ReadonlySet<SymbolKind> | null>(null);
+
   const nodeByKey = index?.nodeByKey ?? EMPTY_NODES_BY_KEY;
   const navigation = useTypeNavigation({ nodeByKey });
+
+  const kinds = useMemo(
+    () => kindsPresent(index?.nodes ?? EMPTY_NODES),
+    [index],
+  );
 
   const selectKey = useCallback(
     (key: string) => {
@@ -223,6 +234,17 @@ function ReviewShell({ store }: { store: SessionStore }) {
         onOpenSearch={() => {
           setSearchOpen(true);
         }}
+        // Presentation only: it still controls which of the tree's own rows
+        // render and nothing else. It lives in the header, not a row of its
+        // own above the tree, immediately to the left of search.
+        filter={
+          <KindFilter
+            kinds={kinds}
+            value={kindFilter}
+            onChange={setKindFilter}
+            className="h-8 w-8"
+          />
+        }
       />
 
       <SplitLayout
@@ -234,6 +256,7 @@ function ReviewShell({ store }: { store: SessionStore }) {
             selectedKey={selectedKey}
             onSelectKey={selectKey}
             onNavigateToType={navigate}
+            kindFilter={kindFilter}
           />
         }
         inspector={
@@ -347,3 +370,4 @@ function nextPending(
 }
 
 const EMPTY_NODES_BY_KEY: ReadonlyMap<string, TreeNode> = new Map<string, TreeNode>();
+const EMPTY_NODES: readonly TreeNode[] = [];

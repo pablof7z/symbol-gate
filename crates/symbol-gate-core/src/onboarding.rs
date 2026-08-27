@@ -203,7 +203,9 @@ fn scaffold(
     .normalized();
     policy.save(&paths.policy())?;
 
-    for directory in [paths.notes_dir(), paths.feedback_dir()] {
+    // Created empty and committed, so an agent handed a note path can write to
+    // it without first having to guess whether the directory exists.
+    for directory in [paths.notes_dir(), paths.events_dir()] {
         std::fs::create_dir_all(&directory).map_err(|e| Error::io(&directory, e))?;
     }
     // Extractor scratch is never in scope and never authority, so it must not be
@@ -448,9 +450,9 @@ mod tests {
         .unwrap();
 
         assert!(!outcome.created_approval);
-        assert!(!paths.approved_surface().exists());
-        assert!(!paths.statement().exists());
-        assert!(!paths.signature().exists());
+        // `init` scaffolds the store; it never puts an approval in it.
+        assert_eq!(std::fs::read_dir(paths.events_dir()).unwrap().count(), 0);
+        assert!(!paths.approval_index().exists());
     }
 
     #[test]
@@ -482,7 +484,7 @@ mod tests {
         assert_eq!(policy.exclude, expected);
         assert_eq!(policy.source_globs, default_source_globs());
         assert!(paths.notes_dir().is_dir());
-        assert!(paths.feedback_dir().is_dir());
+        assert!(paths.events_dir().is_dir());
         assert_eq!(
             std::fs::read_to_string(paths.base().join(".gitignore")).unwrap(),
             "work/\n"

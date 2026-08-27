@@ -510,10 +510,37 @@ pub struct SignatureCheck {
     pub trusted_key_source: String,
 }
 
+#[cfg(test)]
+impl TrustedKeys {
+    /// A named, outside-the-repository trust set over the given verifying keys.
+    ///
+    /// Test-only. Production trust always comes from a file an operator named,
+    /// and there is deliberately no way to build one in process.
+    pub fn for_test(keys: &[&k256::schnorr::VerifyingKey]) -> TrustedKeys {
+        TrustedKeys {
+            keys: keys
+                .iter()
+                .map(|key| {
+                    let key = crate::nostr::PublicKey::from_bytes(&key.to_bytes())
+                        .expect("a verifying key is a valid public key");
+                    TrustedKey {
+                        fingerprint: key.to_npub(),
+                        key,
+                        source: "test".to_string(),
+                    }
+                })
+                .collect(),
+            source: TrustSource::Named {
+                path: std::path::PathBuf::from("/nonexistent/test-keys"),
+            },
+        }
+    }
+}
+
 /// Verify an approval event against externally trusted keys.
 ///
-/// Enforces the Symbol Gate event kind and marker tag, recomputes the event id
-/// rather than trusting the stored one, and accepts only keys in `trusted`. A
+/// Enforces the Symbol Gate event kind, recomputes the event id rather than
+/// trusting the stored one, and accepts only keys in `trusted`. A
 /// cryptographically valid event from an untrusted key fails as untrusted, not
 /// as invalid.
 pub fn verify_event(event: &Event, trusted: &TrustedKeys) -> Result<SignatureCheck> {
@@ -532,7 +559,7 @@ pub fn verify_event(event: &Event, trusted: &TrustedKeys) -> Result<SignatureChe
     match trusted.keys.iter().find(|candidate| candidate.key == signer) {
         Some(trusted_key) => Ok(SignatureCheck {
             fingerprint: signer.to_npub(),
-            namespace: format!("kind {} / {}", crate::nostr::APPROVAL_KIND, crate::nostr::MARKER_TAG),
+            namespace: format!("kind {}", crate::nostr::APPROVAL_KIND),
             trusted_key_source: trusted_key.source.clone(),
         }),
         None => Err(Error::new(

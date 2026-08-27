@@ -15,8 +15,8 @@ mod json;
 use clap::{CommandFactory, Parser};
 
 use cli::{
-    Cli, Command, FeedbackCommand, LabelCommand, NotesCommand, ReviewCommand, SignerCommand,
-    TrustCommand,
+    Cli, Command, SignerCommand,
+
 };
 use json::{FailureEnvelope, SuccessEnvelope};
 use symbol_gate_core::{Error, ErrorCode, ErrorDetail};
@@ -44,33 +44,13 @@ fn every_command_parses_to_its_reported_name() {
         (vec!["scan"], "scan"),
         (vec!["status"], "status"),
         (vec!["review"], "review"),
-        (vec!["review", "start"], "review start"),
         (vec!["review", "list"], "review list"),
-        (vec!["review", "approve", "item-0123456789abcdef"], "review approve"),
-        (vec!["review", "unapprove", "item-0123456789abcdef"], "review unapprove"),
-        (vec!["review", "feedback", "item-x", "say", "why"], "review feedback"),
-        (vec!["review", "clear-feedback", "item-x"], "review clear-feedback"),
         (vec!["review", "sign"], "review sign"),
-        (vec!["feedback", "list"], "feedback list"),
-        (vec!["feedback", "export"], "feedback export"),
-        (vec!["notes", "path", "rust::pkg:a/struct:B"], "notes path"),
-        (vec!["notes", "show", "rust::pkg:a/struct:B"], "notes show"),
-        (
-            vec!["notes", "edit", "rust::pkg:a/struct:B", "--body-file", "body.md"],
-            "notes edit",
-        ),
-        (vec!["verify", "--trusted-key", "key.pub"], "verify"),
-        (
-            vec!["notes", "migrate", "rust::struct:Old", "rust::struct:New"],
-            "notes migrate",
-        ),
-        (vec!["trust", "add", "key.pub"], "trust add"),
+        (vec!["feedback"], "feedback"),
+        (vec!["verify"], "verify"),
         (vec!["trust", "list"], "trust list"),
         (vec!["signer", "set", "--command", "sg-sign"], "signer set"),
         (vec!["serve"], "serve"),
-        (vec!["label", "set", "rust::struct:A", "public-api"], "label set"),
-        (vec!["label", "clear", "rust::struct:A"], "label clear"),
-        (vec!["label", "list"], "label list"),
     ];
     for (args, expected_name) in expected {
         assert_eq!(name(&args), expected_name, "{args:?}");
@@ -100,47 +80,8 @@ fn init_takes_repeatable_presets_and_roots() {
     assert!(args.force);
 }
 
-#[test]
-fn review_feedback_takes_a_multi_word_message() {
-    let cli = parse(&[
-        "review",
-        "feedback",
-        "item-0123456789abcdef",
-        "Name",
-        "this",
-        "after",
-        "what",
-        "it",
-        "holds.",
-    ]);
-    let Command::Review(review) = cli.command else { panic!("expected review") };
-    let Some(ReviewCommand::Feedback { item_id, message }) = review.command else {
-        panic!("expected review feedback")
-    };
-    assert_eq!(item_id, "item-0123456789abcdef");
-    assert_eq!(message.join(" "), "Name this after what it holds.");
-}
 
-#[test]
-fn review_feedback_requires_a_message() {
-    assert!(Cli::try_parse_from(["symbol-gate", "review", "feedback", "item-x"]).is_err());
-}
 
-#[test]
-fn review_sign_takes_a_signer_command_and_a_baseline_flag() {
-    let cli = parse(&["review", "sign", "--baseline"]);
-    let Command::Review(review) = cli.command else { panic!("expected review") };
-    let Some(ReviewCommand::Sign(args)) = review.command else { panic!("expected review sign") };
-    assert!(args.baseline);
-    assert!(args.signer_command.is_empty());
-
-    // `--signer-command` consumes the rest of the line, flags included.
-    let cli = parse(&["review", "sign", "--baseline", "--signer-command", "sg-sign", "--profile", "ci"]);
-    let Command::Review(review) = cli.command else { panic!("expected review") };
-    let Some(ReviewCommand::Sign(args)) = review.command else { panic!("expected review sign") };
-    assert_eq!(args.signer_command, vec!["sg-sign", "--profile", "ci"]);
-    assert!(args.baseline);
-}
 
 #[test]
 fn there_is_no_private_key_signing_flag_anywhere() {
@@ -159,22 +100,6 @@ fn there_is_no_private_key_signing_flag_anywhere() {
     }
 }
 
-#[test]
-fn verify_takes_the_full_ci_argument_set() {
-    let cli = parse(&[
-        "verify",
-        "--trusted-key",
-        "/etc/symbol-gate/ci.pub",
-        "--min-sequence",
-        "7",
-        "--expect-surface",
-        "abc123",
-    ]);
-    let Command::Verify(args) = cli.command else { panic!("expected verify") };
-    assert_eq!(args.trusted_key.unwrap().to_str().unwrap(), "/etc/symbol-gate/ci.pub");
-    assert_eq!(args.min_sequence, Some(7));
-    assert_eq!(args.expect_surface.as_deref(), Some("abc123"));
-}
 
 #[test]
 fn verify_names_its_trust_source_explicitly() {
@@ -191,102 +116,10 @@ fn verify_names_its_trust_source_explicitly() {
     assert!(args.trusted_key.is_none());
 }
 
-#[test]
-fn notes_migrate_takes_two_symbol_keys() {
-    let cli = parse(&["notes", "migrate", "rust::struct:Old", "rust::struct:New"]);
-    let Command::Notes(notes) = cli.command else { panic!("expected notes") };
-    let NotesCommand::Migrate { from_symbol_key, to_symbol_key } = notes.command else {
-        panic!("expected notes migrate")
-    };
-    assert_eq!(from_symbol_key.as_str(), "rust::struct:Old");
-    assert_eq!(to_symbol_key.as_str(), "rust::struct:New");
 
-    for argv in [
-        vec!["notes", "migrate", "not-a-key", "rust::struct:New"],
-        vec!["notes", "migrate", "rust::struct:Old", "not-a-key"],
-        vec!["notes", "migrate", "rust::struct:Old"],
-    ] {
-        assert!(
-            Cli::try_parse_from(std::iter::once("symbol-gate").chain(argv.iter().copied()))
-                .is_err(),
-            "accepted {argv:?}"
-        );
-    }
-}
 
-#[test]
-fn review_sign_takes_a_policy_change_flag() {
-    let cli = parse(&["review", "sign"]);
-    let Command::Review(review) = cli.command else { panic!("expected review") };
-    let Some(ReviewCommand::Sign(args)) = review.command else { panic!("expected sign") };
-    assert!(!args.policy_change);
 
-    let cli = parse(&["review", "sign", "--policy-change", "--baseline"]);
-    let Command::Review(review) = cli.command else { panic!("expected review") };
-    let Some(ReviewCommand::Sign(args)) = review.command else { panic!("expected sign") };
-    assert!(args.policy_change);
-    assert!(args.baseline);
-}
 
-#[test]
-fn notes_commands_carry_a_parsed_symbol_key() {
-    let cli = parse(&["notes", "path", "rust::pkg:a/struct:B"]);
-    let Command::Notes(notes) = cli.command else { panic!("expected notes") };
-    let NotesCommand::Path { symbol_key } = notes.command else { panic!("expected notes path") };
-    assert_eq!(symbol_key.as_str(), "rust::pkg:a/struct:B");
-
-    let cli = parse(&[
-        "notes",
-        "edit",
-        "rust::pkg:a/struct:B",
-        "--body-file",
-        "note.md",
-        "--if-unchanged",
-        "deadbeef",
-    ]);
-    let Command::Notes(notes) = cli.command else { panic!("expected notes") };
-    let NotesCommand::Edit { symbol_key, body_file, if_unchanged } = notes.command else {
-        panic!("expected notes edit")
-    };
-    assert_eq!(symbol_key.as_str(), "rust::pkg:a/struct:B");
-    assert_eq!(body_file.to_str().unwrap(), "note.md");
-    assert_eq!(if_unchanged.as_deref(), Some("deadbeef"));
-
-    // Without the flag the write is unconditional.
-    let cli = parse(&["notes", "edit", "rust::pkg:a/struct:B", "--body-file", "note.md"]);
-    let Command::Notes(notes) = cli.command else { panic!("expected notes") };
-    let NotesCommand::Edit { if_unchanged, .. } = notes.command else {
-        panic!("expected notes edit")
-    };
-    assert!(if_unchanged.is_none());
-}
-
-#[test]
-fn a_malformed_symbol_key_is_a_usage_error() {
-    for bad in ["not-a-key", "::orphan", "rust:pkg:a"] {
-        assert!(
-            Cli::try_parse_from(["symbol-gate", "notes", "path", bad]).is_err(),
-            "accepted `{bad}`"
-        );
-    }
-}
-
-#[test]
-fn feedback_and_trust_and_signer_subcommands_parse() {
-    let cli = parse(&["feedback", "export"]);
-    let Command::Feedback(feedback) = cli.command else { panic!("expected feedback") };
-    assert!(matches!(feedback.command, FeedbackCommand::Export));
-
-    let cli = parse(&["trust", "add", "/keys/ci.pub"]);
-    let Command::Trust(trust) = cli.command else { panic!("expected trust") };
-    let TrustCommand::Add { pubkey_path } = trust.command else { panic!("expected trust add") };
-    assert_eq!(pubkey_path.to_str().unwrap(), "/keys/ci.pub");
-
-    let cli = parse(&["signer", "set", "--command", "sg-sign", "--profile", "ci"]);
-    let Command::Signer(signer) = cli.command else { panic!("expected signer") };
-    let SignerCommand::Set(args) = signer.command;
-    assert_eq!(args.command, vec!["sg-sign", "--profile", "ci"]);
-}
 
 #[test]
 fn signer_set_with_no_command_parses_and_is_refused_at_run_time() {
@@ -312,54 +145,8 @@ fn the_global_flags_parse_on_either_side_of_the_subcommand() {
     }
 }
 
-#[test]
-fn label_set_takes_repeated_values_and_clear_takes_none() {
-    let cli = parse(&["label", "set", "rust::pkg:a/struct:B", "public-api", "security-sensitive"]);
-    let Command::Label(label) = cli.command else { panic!("expected label") };
-    let LabelCommand::Set { symbol_key, value } = label.command else {
-        panic!("expected label set")
-    };
-    assert_eq!(symbol_key.as_str(), "rust::pkg:a/struct:B");
-    assert_eq!(value, vec!["public-api", "security-sensitive"]);
 
-    // `set` with no values is the documented equivalent of `clear`.
-    let cli = parse(&["label", "set", "rust::pkg:a/struct:B"]);
-    let Command::Label(label) = cli.command else { panic!("expected label") };
-    let LabelCommand::Set { value, .. } = label.command else { panic!("expected label set") };
-    assert!(value.is_empty());
 
-    let cli = parse(&["label", "clear", "rust::pkg:a/struct:B"]);
-    let Command::Label(label) = cli.command else { panic!("expected label") };
-    assert!(matches!(label.command, LabelCommand::Clear { .. }));
-}
-
-#[test]
-fn label_list_filters_by_exact_symbol() {
-    let cli = parse(&["label", "list"]);
-    let Command::Label(label) = cli.command else { panic!("expected label") };
-    let LabelCommand::List { symbol } = label.command else { panic!("expected label list") };
-    assert!(symbol.is_none());
-
-    let cli = parse(&["label", "list", "--symbol", "rust::pkg:a/struct:B"]);
-    let Command::Label(label) = cli.command else { panic!("expected label") };
-    let LabelCommand::List { symbol } = label.command else { panic!("expected label list") };
-    assert_eq!(symbol.unwrap().as_str(), "rust::pkg:a/struct:B");
-}
-
-#[test]
-fn label_commands_refuse_a_malformed_symbol_key() {
-    for argv in [
-        vec!["label", "set", "not-a-key", "public-api"],
-        vec!["label", "clear", "not-a-key"],
-        vec!["label", "list", "--symbol", "not-a-key"],
-    ] {
-        assert!(
-            Cli::try_parse_from(std::iter::once("symbol-gate").chain(argv.iter().copied()))
-                .is_err(),
-            "accepted {argv:?}"
-        );
-    }
-}
 
 #[test]
 fn a_bare_review_parses_as_the_interactive_entry_point() {
@@ -492,14 +279,19 @@ fn init_creates_a_scaffold_and_reports_that_it_created_no_approval() {
     assert!(value.get("error").is_none());
 
     assert!(repo.join(".symbol-gate/policy.toml").is_file());
+    // Both directories exist and are committed, so an agent handed a note
+    // path can write to it without first having to create anything.
     assert!(repo.join(".symbol-gate/notes").is_dir());
-    assert!(repo.join(".symbol-gate/feedback").is_dir());
+    assert!(repo.join(".symbol-gate/approved/events").is_dir());
     assert_eq!(
         std::fs::read_to_string(repo.join(".symbol-gate/.gitignore")).unwrap(),
         "work/\n"
     );
-    // `init` never produces approval evidence, whatever it found.
-    assert!(!repo.join(".symbol-gate/approved").exists());
+    // `init` scaffolds the store; it never puts an approval in it.
+    assert_eq!(
+        std::fs::read_dir(repo.join(".symbol-gate/approved/events")).unwrap().count(),
+        0
+    );
 }
 
 #[test]

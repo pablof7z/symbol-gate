@@ -26,14 +26,14 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Serialize;
-use symbol_gate_core::{Error, ErrorCode, ErrorDetail, Result};
+use symbol_gate_core::{Error, ErrorCode, Result};
 
 use crate::engine::{Engine, EngineSnapshot, RepositoryIdentity};
 use crate::http::{
     Event, EventSink, Handler, Method, Outcome, Request, Response, Server,
     ServerConfig, ServerHandle, Status,
 };
-use crate::projection::{self, Projection};
+use crate::projection;
 use crate::wire::{self, WebErrorCode};
 use crate::{assets, browser, ReviewServerOptions, API_VERSION};
 
@@ -114,7 +114,8 @@ impl EventCategory {
 /// whatever replaced the cache, which is always here.
 #[derive(Serialize)]
 struct SessionEvent {
-    revision: u64,
+    // No revision: there is no session to be a revision of. An event is an
+    // instruction to refetch and nothing else.
     category: &'static str,
 }
 
@@ -137,10 +138,8 @@ fn encode<T: Serialize>(payload: &T) -> String {
 /// [`CachedSnapshot::derive`], which takes one [`EngineSnapshot`] and builds
 /// both derived values from that one value.
 pub struct ReadySnapshot {
-    /// The session, the current surface, and the approved surface.
+    /// The surface and the per-symbol review state.
     pub snapshot: EngineSnapshot,
-    /// The deterministic tree projected from `snapshot`.
-    pub projection: Projection,
     /// The complete wire view sent to the browser for `snapshot`.
     pub session_view: wire::SessionView,
 }
@@ -181,17 +180,15 @@ impl CachedSnapshot {
     /// failure, and for the same reason: the session cannot be rendered
     /// honestly, and the alternative — a partial tree, or a 500 the reviewer
     /// cannot act on — is worse than one screen naming the concrete code.
-    fn derive(identity: &RepositoryIdentity, snapshot: EngineSnapshot) -> Result<ReadySnapshot> {
-        let projection = projection::project(&snapshot)?;
-        let session_view = session_view(identity, &snapshot, &projection);
-        Ok(ReadySnapshot { snapshot, projection, session_view })
+    fn derive(identity: &RepositoryIdentity, snapshot: EngineSnapshot) -> ReadySnapshot {
+        let session_view = session_view(identity, &snapshot);
+        ReadySnapshot { snapshot, session_view }
     }
 
     /// Build from a snapshot the engine has already produced.
     fn from_snapshot(engine: &dyn Engine, snapshot: EngineSnapshot) -> CachedSnapshot {
-        let derived = engine
-            .identity()
-            .and_then(|identity| CachedSnapshot::derive(&identity, snapshot));
+        let derived =
+            engine.identity().map(|identity| CachedSnapshot::derive(&identity, snapshot));
         CachedSnapshot::from_result(derived)
     }
 
@@ -200,7 +197,7 @@ impl CachedSnapshot {
         let derived = engine
             .identity()
             .and_then(|identity| Ok((identity, engine.snapshot()?)))
-            .and_then(|(identity, snapshot)| CachedSnapshot::derive(&identity, snapshot));
+            .map(|(identity, snapshot)| CachedSnapshot::derive(&identity, snapshot));
         CachedSnapshot::from_result(derived)
     }
 
@@ -259,18 +256,6 @@ impl CachedSnapshot {
         }
     }
 
-    /// The session revision, or `0` when blocked.
-    ///
-    /// Zero is not a session revision — the core starts at one — so a client
-    /// cannot mistake it for one, and an event carrying it is still a valid
-    /// instruction to refetch, which is all an event ever is.
-    pub fn revision(&self) -> u64 {
-        match &self.state {
-            SnapshotState::Ready(ready) => ready.session_view.revision,
-            SnapshotState::Blocked(_) => 0,
-        }
-    }
-
     /// The complete `GET /session` body for this snapshot.
     pub fn session_response(&self) -> wire::SessionResponse {
         match &self.state {
@@ -283,31 +268,10 @@ impl CachedSnapshot {
         }
     }
 
-    /// One review item by id.
-    ///
-    /// `ItemNotFound` rather than `SessionStale` for an unknown id: the client
-    /// named something this session never had, and re-reading will not conjure
-    /// it. A blocked session reports its blocking cause instead.
-    pub fn item(&self, item_id: &str) -> Result<wire::ReviewItemView> {
-        let ready = self.ready()?;
-        ready
-            .session_view
-            .items
-            .iter()
-            .find(|item| item.id == item_id)
-            .cloned()
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorCode::ItemNotFound,
-                    format!("no review item {item_id} in the current session"),
-                )
-                .with_detail(ErrorDetail::Item(item_id.to_string()))
-            })
-    }
 }
 
 impl fmt::Debug for CachedSnapshot {
-    /// Names the state and the revision only.
+    /// Names the state and a count only.
     ///
     /// A derived `Debug` would print every summary, every label, and every line
     /// of reviewer feedback in the session into whatever captured it.
@@ -316,9 +280,7 @@ impl fmt::Debug for CachedSnapshot {
             SnapshotState::Ready(ready) => f
                 .debug_struct("CachedSnapshot")
                 .field("state", &"ready")
-                .field("revision", &ready.session_view.revision)
                 .field("nodes", &ready.session_view.nodes.len())
-                .field("items", &ready.session_view.items.len())
                 .finish(),
             SnapshotState::Blocked(blocked) => f
                 .debug_struct("CachedSnapshot")
@@ -360,106 +322,18 @@ fn is_extraction_failure(code: ErrorCode) -> bool {
     )
 }
 
-/// Build the complete wire session view for one snapshot and its projection.
-fn session_view(
-    identity: &RepositoryIdentity,
-    snapshot: &EngineSnapshot,
-    projection: &Projection,
-) -> wire::SessionView {
-    let nodes = projection
-        .nodes
-        .iter()
-        .map(|projected| wire::TreeNode {
-            // The *row* parent, not the declared one. The contract promises that
-            // every non-root row's parent is itself in `nodes`, and a symbol
-            // whose declared parent is outside the projection would break that
-            // promise and leave the frontend inventing a row to satisfy it.
-            parent_key: projected.parent_key.clone(),
-            ..wire::TreeNode::from_node(
-                &projected.node,
-                wire_presence(projected.presence),
-                projected.item_id.clone(),
-                projected.has_children,
-                projected.members.iter().map(member_view).collect(),
-            )
-        })
-        .collect();
-    let items = snapshot.session.items.iter().map(wire::ReviewItemView::from_item).collect();
-
+/// Build the complete wire session view for one snapshot.
+fn session_view(identity: &RepositoryIdentity, snapshot: &EngineSnapshot) -> wire::SessionView {
     wire::SessionView {
         repository: wire::RepositoryView::from_identity(identity),
-        mode: snapshot.session.approval_kind.into(),
-        revision: snapshot.session.revision,
-        surface_digest: snapshot.session.current_surface_digest.clone(),
-        // Where the next signature sits in the approval history. The browser
-        // composes the statement it signs, and these two values are the only
-        // parts of that statement that come from stored approval evidence
-        // rather than from the session itself.
-        approval: wire::ApprovalState {
-            next_sequence: snapshot.next_sequence,
-            previous_surface_digest: snapshot.session.previous_surface_digest.clone(),
+        policy: wire::PolicyState {
+            digest: snapshot.policy_digest.clone(),
+            signed: snapshot.policy_signed,
+            review: wire::ReviewPolicyState::from_core(&snapshot.reviewable),
         },
-        policy: policy_state(snapshot),
-        readiness: wire::Readiness::from_core(&snapshot.session.readiness()),
-        nodes,
-        items,
+        nodes: projection::project(snapshot),
     }
 }
-
-/// Project the policy in force onto the wire.
-///
-/// Taken from the engine's own `PolicyStatus` rather than inferred from the
-/// session's policy digest: a digest says only *which* policy produced this
-/// scan, never whether it is the one the last signature bound, and a reviewer
-/// looking at an otherwise empty diff has no other way to learn that the policy
-/// moved under them.
-fn policy_state(snapshot: &EngineSnapshot) -> wire::PolicyState {
-    wire::PolicyState {
-        digest: snapshot.policy.digest.clone(),
-        changed_since_signed: snapshot.policy.changed_since_signed,
-        changed_fields: snapshot.policy.changed_fields.clone(),
-        // Always `Some` from a live server. `None` exists on the wire only for
-        // a session document written before the field did.
-        review: Some(wire::ReviewPolicyState::from_core(&snapshot.policy.reviewable)),
-    }
-}
-
-/// Project one folded member onto the wire.
-///
-/// No `item_id` and no `reviewable`: a member is part of the declaration that
-/// owns it, and the decision belongs to the owning row.
-fn member_view(member: &projection::ProjectedMember) -> wire::MemberView {
-    wire::MemberView {
-        key: member.key.clone(),
-        name: member.node.name.clone(),
-        kind: member.node.kind,
-        shape: wire::Shape::from_core(&member.node.shape),
-        summary: member.node.summary.clone(),
-        type_references: member
-            .node
-            .resolved_type_references
-            .iter()
-            .map(wire::TypeReference::from_core)
-            .collect(),
-        presence: wire_presence(member.presence),
-        changed: member.changed,
-    }
-}
-
-/// Map the projection's presence onto the wire's.
-///
-/// Two enums on purpose: the projection is pure and the wire is a protocol, and
-/// a shared type would let a protocol rename reach into the projection.
-fn wire_presence(presence: projection::Presence) -> wire::Presence {
-    match presence {
-        projection::Presence::Current => wire::Presence::Current,
-        projection::Presence::Removed => wire::Presence::Removed,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Server state
-// ---------------------------------------------------------------------------
 
 /// Everything a route handler may reach.
 ///
@@ -519,66 +393,29 @@ impl ServerState {
         Ok(self.replace(CachedSnapshot::build(self.engine())))
     }
 
-    /// Force a fresh scan, replace the cache, and publish a `session` event.
+    /// Force a fresh scan and replace the cache.
+    ///
+    /// Publishing is the caller's, because only the caller knows what caused
+    /// the rescan — a signature, a question, or the reviewer asking.
     pub fn rescan(&self) -> Result<Arc<CachedSnapshot>> {
-        self.mutate(EventCategory::Rescan, |engine| engine.rescan())
-    }
-
-    /// Run one engine mutation, replace the cache, and publish a `session` event.
-    ///
-    /// The replacement is derived from the snapshot the mutation itself
-    /// returned, so the cache describes the state the caller is about to be
-    /// told about rather than whatever a second call to the engine would find.
-    ///
-    /// A failed mutation invalidates the cache without publishing anything. The
-    /// failing client already learns of the failure from its own response, and
-    /// after a refusal this process no longer knows what the engine holds — the
-    /// usual reason for one is that a concurrent writer moved the session — so
-    /// it stops asserting the view it had.
-    pub fn mutate<F>(&self, category: EventCategory, f: F) -> Result<Arc<CachedSnapshot>>
-    where
-        F: FnOnce(&dyn Engine) -> Result<EngineSnapshot>,
-    {
         let _single_flight = lock(&self.refresh);
-        let snapshot = match f(self.engine()) {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                self.invalidate();
-                return Err(error);
-            }
-        };
-        let cached = self.replace(CachedSnapshot::from_snapshot(self.engine(), snapshot));
-        // Published outside the recomputation lock: `EventSink::publish` cannot
-        // block, but nothing is gained by holding a lock across a fan-out.
-        drop(_single_flight);
-        self.publish_session(&cached, category);
-        Ok(cached)
+        let snapshot = self.engine().rescan()?;
+        Ok(self.replace(CachedSnapshot::from_snapshot(self.engine(), snapshot)))
     }
 
-    /// Reject a mutation whose item digest is not the one the session holds.
+    /// Open the advisory event stream.
     ///
-    /// The digest, not the revision, is what an approval binds to: a revision
-    /// says only that *something* moved, while a digest says this exact item is
-    /// no longer the one the reviewer looked at. The revision is checked too,
-    /// by the core, on the way through [`ServerState::mutate`].
-    pub fn check_item_digest(
-        &self,
-        snapshot: &CachedSnapshot,
-        item_id: &str,
-        digest: &str,
-    ) -> Result<()> {
-        let item = snapshot.item(item_id)?;
-        if item.digest == digest {
-            return Ok(());
-        }
-        Err(Error::new(
-            ErrorCode::SessionStale,
-            format!(
-                "review item {item_id} changed since it was read; refresh the session and \
-                 look at the replacement before deciding it"
+    /// A blocked engine still gets a stream: the stream is how the browser
+    /// finds out the block cleared.
+    pub fn open_events(&self) -> Outcome {
+        match self.events().subscribe(Event::new("hello", "{}".to_string())) {
+            Some(stream) => Outcome::Stream(stream),
+            None => Outcome::Respond(
+                Response::new(Status::ServiceUnavailable)
+                    .header("Cache-Control", "no-store")
+                    .close(),
             ),
-        )
-        .with_detail(ErrorDetail::Item(item_id.to_string())))
+        }
     }
 
     /// Broadcast one event to every connected browser.
@@ -586,19 +423,21 @@ impl ServerState {
         self.events.publish(event);
     }
 
-    /// Publish the `session` event for a replacement snapshot.
+    /// Tell every attached browser that the session moved, and why.
     ///
-    /// A blocked replacement overrides the requested category: the client is
-    /// about to be shown a blocking screen, and telling it the change was an
-    /// `approval` would be describing work that no longer exists.
-    fn publish_session(&self, cached: &CachedSnapshot, category: EventCategory) {
-        let category = match cached.blocking_code() {
+    /// Advisory. The client never applies an incremental patch from an event;
+    /// it refetches the complete session, so an event is only ever a nudge.
+    pub fn publish_session_change(&self, category: EventCategory) {
+        let cached = self.cached();
+        let category = match cached.as_ref().and_then(|cached| cached.blocking_code()) {
             None => category,
             Some(code) if is_extraction_failure(code) => EventCategory::Extraction,
             Some(_) => EventCategory::Blocked,
         };
-        let payload = SessionEvent { revision: cached.revision(), category: category.as_str() };
-        self.publish(&Event::new("session", encode(&payload)));
+        self.publish(&Event::new(
+            "session",
+            encode(&SessionEvent { category: category.as_str() }),
+        ));
     }
 
     /// The cached snapshot, if one is current.
@@ -611,11 +450,6 @@ impl ServerState {
         let cached = Arc::new(cached);
         *lock(&self.cache) = Some(Arc::clone(&cached));
         cached
-    }
-
-    /// Drop the cache so the next read recomputes it.
-    fn invalidate(&self) {
-        *lock(&self.cache) = None;
     }
 
     // -----------------------------------------------------------------------

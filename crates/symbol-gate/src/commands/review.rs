@@ -1,12 +1,17 @@
 //! `symbol-gate review`.
+//!
+//! Two subcommands, because there are only two things to do without a browser:
+//! see what has no signature yet, and sign it.
+//!
+//! There is no `approve`, no `unapprove`, and no session to start. Signing *is*
+//! approval, and what is approved is derived from the events in the repository
+//! rather than recorded in a decision somewhere.
 
 use serde::Serialize;
-use symbol_gate_core::diff::DiffOp;
-use symbol_gate_core::review::{Decision, ReviewSession, SigningReadiness};
 use symbol_gate_core::signing::{self, Signer, SignerConfig, DEFAULT_SIGNER_TIMEOUT_SECS};
 use symbol_gate_core::store::UserPaths;
-use symbol_gate_core::workspace::{SignOptions, SignOutcome, Workspace};
-use symbol_gate_core::{Error, ErrorCode, ErrorDetail, Result};
+use symbol_gate_core::workspace::{SignOutcome, SymbolDeclaration};
+use symbol_gate_core::{Error, ErrorCode, Result};
 
 use crate::cli::{ReviewCommand, SignArgs};
 use crate::commands::{plural, workspace, Ctx};
@@ -15,199 +20,103 @@ use crate::json::Outcome;
 /// Dispatch one `review` subcommand.
 pub fn run(ctx: &Ctx, command: &ReviewCommand) -> Result<Outcome> {
     match command {
-        ReviewCommand::Start => start(ctx),
-        ReviewCommand::List => list(),
-        ReviewCommand::Approve { item_id } => approve(item_id),
-        ReviewCommand::Unapprove { item_id } => unapprove(item_id),
-        ReviewCommand::Feedback { item_id, message } => feedback(item_id, &message.join(" ")),
-        ReviewCommand::ClearFeedback { item_id } => clear_feedback(item_id),
+        ReviewCommand::List => list(ctx),
         ReviewCommand::Sign(args) => sign(ctx, args),
     }
 }
 
-/// What `review list` reads, and what it does not.
-const SNAPSHOT_NOTE: &str = "this is the session `review start` derived; `list` does not rescan, so it shows the surface as of that scan. Run `review start` again after editing source.";
-
-/// A review session and whether it may be signed.
+/// The declarations that have no stored signature, and what they say.
 #[derive(Debug, Serialize)]
-struct SessionResult {
-    /// The full session: header plus one item per diff item.
-    #[serde(flatten)]
-    session: ReviewSession,
-    /// Whether the session may be signed, and what blocks it.
-    readiness: SigningReadiness,
-    /// How current the session is, absent for a session just derived.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    note: Option<&'static str>,
+struct PendingResult {
+    /// Whether the extraction policy itself is signed.
+    policy_signed: bool,
+    /// Every declaration no stored event covers.
+    unsigned: Vec<SymbolDeclaration>,
+    /// How many declarations some stored event covers.
+    signed: usize,
+    /// What a listing does and does not establish.
+    note: &'static str,
 }
 
-/// The new state of exactly one decided item.
-#[derive(Debug, Serialize)]
-struct DecisionResult {
-    /// The item that was decided.
-    item_id: String,
-    /// The symbol under review.
-    symbol_key: String,
-    /// What happened to the symbol.
-    operation: DiffOp,
-    /// The decision now recorded.
-    decision: Decision,
-    /// The exact item digest the decision binds to.
-    item_digest: String,
-    /// Repository-relative path of the symbol's Markdown note.
-    note_path: String,
-    /// Whether the session may now be signed, and what blocks it.
-    readiness: SigningReadiness,
-}
+/// The honest limit of what a listing establishes.
+const EVIDENCE_NOTE: &str = "this lists declarations no stored event covers; it checks no \
+signature and consults no key. Run `symbol-gate verify --trusted-key <path>` for an answer that \
+means something.";
 
-/// Rescan and derive the review session.
-fn start(ctx: &Ctx) -> Result<Outcome> {
+/// Show every declaration that has no signature yet, with its text.
+fn list(ctx: &Ctx) -> Result<Outcome> {
     let workspace = workspace()?;
     ctx.progress("running extractors");
-    let session = workspace.refresh_session()?;
-    let readiness = session.readiness();
+    let scan = workspace.scan()?;
+    let store = workspace.approvals()?;
+    let policy_document = workspace.policy_document()?;
 
-    let (added, removed, changed) = operation_counts(&session);
-    let lines = vec![
-        format!(
-            "{} to review: +{added} -{removed} ~{changed}",
-            plural(session.items.len(), "item", "items")
-        ),
-        format!("surface {}", session.current_surface_digest),
-        "run `symbol-gate review list` to see them".to_string(),
-    ];
-    Outcome::lines(&SessionResult { session, readiness, note: None }, lines)
-}
+    let mut unsigned: Vec<SymbolDeclaration> = Vec::new();
+    let mut signed = 0usize;
+    for entry in workspace.declarations(&scan) {
+        let covered = store
+            .for_symbol(&entry.symbol)
+            .iter()
+            .any(|stored| stored.event.content == entry.declaration);
+        if covered {
+            signed += 1;
+        } else {
+            unsigned.push(entry);
+        }
+    }
+    unsigned.sort_by(|a, b| a.symbol.cmp(&b.symbol));
 
-/// List every item in the current session.
-fn list() -> Result<Outcome> {
-    let workspace = workspace()?;
-    let session = require_session(&workspace)?;
-    let readiness = session.readiness();
+    let policy_signed =
+        store.policy().iter().any(|stored| stored.event.content == policy_document);
 
     let mut lines = vec![format!(
-        "{}, surface {}",
-        plural(session.items.len(), "item", "items"),
-        &session.current_surface_digest[..12.min(session.current_surface_digest.len())]
+        "{} without a signature, {signed} with one",
+        plural(unsigned.len(), "declaration", "declarations")
     )];
-    for item in &session.items {
-        lines.push(format!(
-            "{}  {:<7}  {:<9}  {}{}",
-            item.id,
-            operation_label(item.operation),
-            decision_label(item.decision),
-            item.symbol_key,
-            if item.completeness.is_approvable() { "" } else { "  [needs summary]" }
-        ));
+    if !policy_signed {
+        lines.push("the extraction policy is not signed".to_string());
     }
-    // Said every time rather than inferred: there is no cheap way to detect that
-    // source moved under the session — that would take the rescan `list`
-    // deliberately avoids — so a freshness check here would be silent in exactly
-    // the case that misleads, and silence would read as "still current".
-    lines.push(SNAPSHOT_NOTE.to_string());
-    Outcome::lines(&SessionResult { session, readiness, note: Some(SNAPSHOT_NOTE) }, lines)
-}
-
-/// Approve exactly one item.
-fn approve(item_id: &str) -> Result<Outcome> {
-    let workspace = workspace()?;
-    let session = workspace.approve(item_id, None)?;
-    decided(&session, item_id, "approved")
-}
-
-/// Withdraw the approval of exactly one item.
-fn unapprove(item_id: &str) -> Result<Outcome> {
-    let workspace = workspace()?;
-    let session = workspace.unapprove(item_id, None)?;
-    decided(&session, item_id, "unapproved")
-}
-
-/// Attach feedback to exactly one item.
-fn feedback(item_id: &str, message: &str) -> Result<Outcome> {
-    let workspace = workspace()?;
-    let session = workspace.request_feedback(item_id, message, None)?;
-    decided(&session, item_id, "feedback recorded for")
-}
-
-/// Withdraw feedback from exactly one item.
-fn clear_feedback(item_id: &str) -> Result<Outcome> {
-    let workspace = workspace()?;
-    let session = workspace.clear_feedback(item_id, None)?;
-    decided(&session, item_id, "feedback cleared from")
-}
-
-/// Report the new state of one decided item.
-fn decided(session: &ReviewSession, item_id: &str, verb: &str) -> Result<Outcome> {
-    let item = session.item(item_id).ok_or_else(|| missing_item(item_id))?;
-    let readiness = session.readiness();
-
-    let mut lines = vec![format!("{verb} {item_id}: {}", item.symbol_key)];
-    lines.push(if readiness.ready {
-        "session is ready to sign".to_string()
-    } else {
-        format!(
-            "{} still blocking: {} pending, {} with feedback, {} incomplete",
-            plural(
-                readiness.pending.len()
-                    + readiness.feedback_requested.len()
-                    + readiness.incomplete.len(),
-                "item",
-                "items"
-            ),
-            readiness.pending.len(),
-            readiness.feedback_requested.len(),
-            readiness.incomplete.len()
-        )
-    });
+    for entry in &unsigned {
+        lines.push(String::new());
+        lines.push(entry.symbol.clone());
+        for line in entry.declaration.lines() {
+            lines.push(format!("    {line}"));
+        }
+    }
+    lines.push(String::new());
+    lines.push(EVIDENCE_NOTE.to_string());
 
     Outcome::lines(
-        &DecisionResult {
-            item_id: item.id.clone(),
-            symbol_key: item.symbol_key.to_string(),
-            operation: item.operation,
-            decision: item.decision,
-            item_digest: item.digest.clone(),
-            note_path: item.note_path.clone(),
-            readiness,
-        },
+        &PendingResult { policy_signed, unsigned, signed, note: EVIDENCE_NOTE },
         lines,
     )
 }
 
-/// Rescan, recheck readiness, and sign the exact current surface.
+/// Sign every declaration that has no signature yet.
+///
+/// Signs only what is not already covered, so running it twice is not running
+/// it twice. There is no baseline and nothing to grandfather: a repository
+/// where nothing is signed is just a repository where every declaration is
+/// waiting for its first signature.
 fn sign(ctx: &Ctx, args: &SignArgs) -> Result<Outcome> {
     let workspace = workspace()?;
-
-    // Adopting an existing repository is explicit in both directions: the core
-    // refuses a first signature without `--baseline`, and this refuses a
-    // `--baseline` that would quietly re-adopt an already approved repository.
-    if args.baseline && workspace.approved()?.is_some() {
-        return Err(Error::new(
-            ErrorCode::InvalidArgument,
-            "this repository already has a signed baseline; --baseline only creates the first one",
-        ));
-    }
-
     let signer = resolve_signer(args, workspace.user())?;
     ctx.progress("rescanning before signing");
-    let outcome: SignOutcome = workspace.sign(
-        signer.as_ref(),
-        &SignOptions {
-            allow_baseline: args.baseline,
-            allow_policy_change: args.policy_change,
-            signer_hint: signer.hint(),
-        },
-    )?;
+    let outcome: SignOutcome = workspace.sign(signer.as_ref())?;
 
     let mut lines = vec![format!(
-        "signed {} #{}",
-        &outcome.surface_digest[..12.min(outcome.surface_digest.len())],
-        outcome.sequence
+        "signed {}",
+        plural(outcome.symbols, "declaration", "declarations")
     )];
+    if outcome.policy {
+        lines.push("signed the extraction policy".to_string());
+    }
     if let Some(fingerprint) = &outcome.signer_fingerprint {
         lines.push(format!("key {fingerprint}"));
     }
-    lines.push(format!("statement: {}", outcome.statement.describe()));
+    if outcome.symbols == 0 && !outcome.policy {
+        lines.push("nothing needed signing".to_string());
+    }
 
     Outcome::lines(&outcome, lines)
 }
@@ -241,69 +150,14 @@ fn signer_config(args: &SignArgs, user: &UserPaths) -> Result<SignerConfig> {
     })
 }
 
-/// Load the session, refusing when none has been derived.
-fn require_session(workspace: &Workspace) -> Result<ReviewSession> {
-    workspace.session()?.ok_or_else(|| {
-        Error::new(
-            ErrorCode::SessionMissing,
-            "no review session; run `symbol-gate review start`",
-        )
-    })
-}
-
-/// The error for an item id that is not in the session.
-fn missing_item(item_id: &str) -> Error {
-    Error::new(
-        ErrorCode::ItemNotFound,
-        format!("no review item `{item_id}` in the current session"),
-    )
-    .with_detail(ErrorDetail::Item(item_id.to_string()))
-}
-
-/// Count items per operation, in the diff's own vocabulary.
-fn operation_counts(session: &ReviewSession) -> (usize, usize, usize) {
-    let count = |op: DiffOp| session.items.iter().filter(|i| i.operation == op).count();
-    (count(DiffOp::Added), count(DiffOp::Removed), count(DiffOp::Changed))
-}
-
-/// Human label for a diff operation.
-fn operation_label(operation: DiffOp) -> &'static str {
-    match operation {
-        DiffOp::Added => "added",
-        DiffOp::Removed => "removed",
-        DiffOp::Changed => "changed",
-    }
-}
-
-/// Human label for a decision.
-fn decision_label(decision: Decision) -> &'static str {
-    match decision {
-        Decision::Pending => "pending",
-        Decision::Approved => "approved",
-        Decision::FeedbackRequested => "feedback",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn labels_cover_every_variant() {
-        for operation in [DiffOp::Added, DiffOp::Removed, DiffOp::Changed] {
-            assert!(!operation_label(operation).is_empty());
-        }
-        for decision in [Decision::Pending, Decision::Approved, Decision::FeedbackRequested] {
-            assert!(!decision_label(decision).is_empty());
-        }
-    }
-
-    #[test]
     fn a_signer_command_becomes_an_argv_with_the_default_timeout() {
         let args = SignArgs {
             signer_command: vec!["sg-sign".into(), "--profile".into(), "ci".into()],
-            baseline: true,
-            policy_change: false,
         };
         let user = UserPaths { root: "/nonexistent-symbol-gate-home".into() };
         let SignerConfig::Command { argv, timeout_secs } = signer_config(&args, &user).unwrap();
@@ -313,7 +167,7 @@ mod tests {
 
     #[test]
     fn no_signer_anywhere_points_at_the_two_real_signing_paths() {
-        let args = SignArgs { signer_command: Vec::new(), baseline: false, policy_change: false };
+        let args = SignArgs { signer_command: Vec::new() };
         // A user root that does not exist stands in for "nothing configured".
         let user = UserPaths { root: "/nonexistent-symbol-gate-home".into() };
         let err = signer_config(&args, &user).unwrap_err();

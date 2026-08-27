@@ -13,14 +13,11 @@
 //! this one. That is a `NORMALIZATION_VERSION` bump and a re-approval for every
 //! user, never a test update. Update a literal here only after deciding that.
 
-use symbol_gate_core::approval::{
-    build_statement, ApprovalKind, ApprovalStatement, ApprovedSymbol, STATEMENT_FORMAT_VERSION,
-};
-use symbol_gate_core::diff::DiffOp;
 use symbol_gate_core::canonical::{
     digest_of, normalize_one_line, normalize_text, sha256_hex, to_canonical_bytes,
-    to_canonical_indented_bytes, to_canonical_string, NORMALIZATION_VERSION,
+    to_canonical_string, NORMALIZATION_VERSION,
 };
+use symbol_gate_core::declaration::declaration_in;
 use symbol_gate_core::error::ErrorCode;
 use symbol_gate_core::policy::{
     ExtractorConfig, ExtractorProtocol, GeneratedCodePolicy, LabelBinding, Policy,
@@ -263,34 +260,6 @@ fn golden_policy() -> Policy {
     }
 }
 
-const FIXTURE_POLICY_DIGEST: &str =
-    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const FIXTURE_SURFACE_DIGEST: &str =
-    "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-const FIXTURE_PREVIOUS_DIGEST: &str =
-    "1111111111111111111111111111111111111111111111111111111111111111";
-
-fn golden_statement() -> ApprovalStatement {
-    ApprovalStatement {
-        format_version: STATEMENT_FORMAT_VERSION,
-        repository_id: "sg-0123456789abcdef0123456789abcdef".into(),
-        approval_kind: ApprovalKind::Change,
-        policy_sha256: FIXTURE_POLICY_DIGEST.into(),
-        surface_sha256: FIXTURE_SURFACE_DIGEST.into(),
-        previous_surface_sha256: Some(FIXTURE_PREVIOUS_DIGEST.into()),
-        sequence: 7,
-        signer_hint: Some("symbol-gate 0.1.0".into()),
-        approved: vec![ApprovedSymbol {
-            key: SymbolKey::new("rust::mod:core::struct:Widget"),
-            name: "Widget".into(),
-            kind: SymbolKind::Struct,
-            operation: DiffOp::Changed,
-            shape: Shape { form: ShapeForm::TypeDecl, ..Shape::default() },
-            summary: Some("A widget.".into()),
-        }],
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Pinned goldens
 // ---------------------------------------------------------------------------
@@ -319,41 +288,6 @@ const GOLDEN_POLICY_DIGEST: &str =
     "b24eef81ea9d6893431edf0f5c152444c56e677bbcf52f752b3ac77954c6eaca";
 
 /// The exact bytes a private key signs. Same warning again.
-const GOLDEN_STATEMENT_JSON: &str = r##"{
-  "approval_kind": "change",
-  "approved": [
-    {
-      "key": "rust::mod:core::struct:Widget",
-      "kind": "struct",
-      "name": "Widget",
-      "operation": "changed",
-      "shape": {
-        "form": "type_decl"
-      },
-      "summary": "A widget."
-    }
-  ],
-  "format_version": 1,
-  "policy_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-  "previous_surface_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
-  "repository_id": "sg-0123456789abcdef0123456789abcdef",
-  "sequence": 7,
-  "signer_hint": "symbol-gate 0.1.0",
-  "surface_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
-}"##;
-const GOLDEN_STATEMENT_DIGEST: &str =
-    "f81805c94ab0b13d4ef8ea28ea0e116305c0c4c8ed3e7d05eb3dd6a94275c8ab";
-
-const GOLDEN_BASELINE_STATEMENT_JSON: &str = r##"{
-  "approval_kind": "baseline",
-  "approved": [],
-  "format_version": 1,
-  "policy_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-  "repository_id": "sg-abc",
-  "sequence": 1,
-  "surface_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
-}"##;
-
 // ---------------------------------------------------------------------------
 // 1. Member ordering
 // ---------------------------------------------------------------------------
@@ -617,45 +551,6 @@ fn golden_policy_bytes_and_digest() {
     assert_eq!(shuffled.digest().unwrap(), GOLDEN_POLICY_DIGEST);
 }
 
-#[test]
-fn golden_statement_bytes_and_digest() {
-    let bytes = golden_statement().signing_bytes().unwrap();
-    assert_eq!(String::from_utf8(bytes.clone()).unwrap(), GOLDEN_STATEMENT_JSON);
-    assert_eq!(sha256_hex(&bytes), GOLDEN_STATEMENT_DIGEST);
-    // The statement is signed indented, so the minified digest is a different
-    // value. Asserting they differ pins which of the two the signature covers.
-    assert_ne!(digest_of(&golden_statement()).unwrap(), GOLDEN_STATEMENT_DIGEST);
-}
-
-#[test]
-fn golden_baseline_statement_omits_its_predecessor() {
-    let baseline = build_statement(
-        "sg-abc",
-        FIXTURE_POLICY_DIGEST,
-        FIXTURE_SURFACE_DIGEST,
-        None,
-        None,
-        Vec::new(),
-    );
-    let bytes = baseline.signing_bytes().unwrap();
-    assert_eq!(String::from_utf8(bytes).unwrap(), GOLDEN_BASELINE_STATEMENT_JSON);
-    assert_eq!(baseline.approval_kind, ApprovalKind::Baseline);
-    assert_eq!(baseline.sequence, 1);
-    assert!(!GOLDEN_BASELINE_STATEMENT_JSON.contains("previous_surface_sha256"));
-    assert!(!GOLDEN_BASELINE_STATEMENT_JSON.contains("signer_hint"));
-}
-
-#[test]
-fn a_statement_signs_the_bytes_it_serializes_to() {
-    // `signing_bytes` and the stored document must be the same bytes, or the
-    // signature would cover something other than what is on disk.
-    let statement = golden_statement();
-    let signed = statement.signing_bytes().unwrap();
-    let stored = to_canonical_indented_bytes(&statement).unwrap();
-    assert_eq!(signed, stored);
-    assert_eq!(ApprovalStatement::parse(&signed).unwrap(), statement);
-}
-
 // ---------------------------------------------------------------------------
 // 8. Digest invariance
 // ---------------------------------------------------------------------------
@@ -865,19 +760,26 @@ fn a_policy_change_moves_the_policy_digest() {
     assert_ne!(policy.digest().unwrap(), GOLDEN_POLICY_DIGEST);
 }
 
+/// A declaration is the signed text, so any change to it moves the bytes a
+/// signature would have to cover. This is the whole approval mechanism, stated
+/// as a golden.
 #[test]
-fn a_statement_change_moves_the_statement_bytes() {
-    let mut statement = golden_statement();
-    statement.sequence += 1;
-    assert_ne!(statement.signing_bytes().unwrap(), GOLDEN_STATEMENT_JSON.as_bytes());
+fn a_declaration_change_moves_the_signed_bytes() {
+    let surface = golden_surface();
+    let node = surface
+        .nodes
+        .iter()
+        .find(|n| n.kind == SymbolKind::Struct)
+        .expect("the golden surface declares a struct");
+    let before = declaration_in(&surface, node);
 
-    let mut statement = golden_statement();
-    statement.surface_sha256 = FIXTURE_PREVIOUS_DIGEST.into();
-    assert_ne!(statement.signing_bytes().unwrap(), GOLDEN_STATEMENT_JSON.as_bytes());
+    let mut renamed = node.clone();
+    renamed.name = "Renamed".into();
+    assert_ne!(declaration_in(&surface, &renamed), before);
 
-    // The signer hint carries no authority, but it is inside the signed bytes,
-    // so it cannot be edited after signing either.
-    let mut statement = golden_statement();
-    statement.signer_hint = Some("someone else".into());
-    assert_ne!(statement.signing_bytes().unwrap(), GOLDEN_STATEMENT_JSON.as_bytes());
+    // Prose is not part of a declaration, so changing it moves nothing.
+    let mut documented = node.clone();
+    documented.summary = Some("An entirely different explanation.".into());
+    documented.extended_documentation = Some("# Examples\n\nSomething.".into());
+    assert_eq!(declaration_in(&surface, &documented), before);
 }

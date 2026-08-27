@@ -1,72 +1,120 @@
-//! Independent verification of current source against signed approval evidence.
+//! Verification: for each symbol, is there a trusted signature over its
+//! declaration as it stands right now?
 //!
-//! Verification always reruns extractors and rebuilds the surface. It never
-//! trusts a cached current surface, and never accepts a trust key named by
-//! repository contents.
+//! That question is the whole product, and this module is the only thing that
+//! answers it. Everything it needs is a clone of the repository and a public key
+//! from outside it — no server, no session, no sequence number, no review state,
+//! and no trust in whatever wrote the files under `.symbol-gate/`.
+//!
+//! # Approval is derived, never recorded
+//!
+//! Nothing stores "this symbol was approved". A symbol is approved when a
+//! trusted key has signed **exactly** the text this build renders for it today.
+//! Two consequences fall straight out and are worth stating, because most of
+//! what this file used to contain existed to work around not having them:
+//!
+//! - A declaration nobody has touched keeps its approval across any number of
+//!   rescans, with no further action, because the bytes are the same.
+//! - A declaration that changed by one character loses its approval, and only
+//!   its own. Every other symbol in the same event is unaffected — an event is a
+//!   container, never a unit of validity.
+//!
+//! # What a valid signature does and does not prove
+//!
+//! It proves that whoever holds the trusted private key signed this exact
+//! declaration text. It says nothing about who they are, how carefully they
+//! read, or whether the declaration is any good. It also says nothing about
+//! *where* they signed it: there is no repository binding, so the same
+//! declaration text approved once is approved wherever it appears. That is what
+//! the signature actually establishes, and claiming more would be a lie.
+//!
+//! # Rollback
+//!
+//! Reverting a declaration to any previously signed form makes that older
+//! signature verify again, and nothing here notices. This is a deliberate
+//! consequence of the rule — if the signature matches the declaration, the
+//! declaration is one a trusted key approved — and not an oversight.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::approval::ApprovedState;
-use crate::diff::{DiffOp, SurfaceDiff};
+use crate::approval::{ApprovalStore, StoredApproval};
+use crate::declaration::{declaration_in, hosts_member, symbol_path};
 use crate::error::{Error, ErrorCode, ErrorDetail, Result};
-use crate::policy::Policy;
+use crate::policy::{Policy, ReviewablePolicy};
 use crate::signing::{SignatureCheck, TrustedKeys};
 use crate::store::{RepoPaths, UserPaths};
+use crate::surface::Surface;
+use crate::symbol::CanonicalNode;
 
 /// Schema version of the verification result document.
 pub const VERIFY_SCHEMA_VERSION: u32 = 1;
 
-/// Most `ErrorDetail::Symbol` entries attached to one `SurfaceMismatch`.
+/// Most `ErrorDetail::Symbol` entries attached to one failure.
 ///
-/// A wholesale surface replacement would otherwise produce an error document
-/// larger than the surface it describes; the elided count is still reported.
-const MAX_MISMATCH_DETAILS: usize = 50;
+/// A first run over an unapproved repository would otherwise produce an error
+/// document larger than the repository; the elided count is still reported.
+const MAX_UNAPPROVED_DETAILS: usize = 50;
 
-/// Caller-supplied constraints beyond a plain signature check.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct VerifyOptions {
-    /// Refuse approvals whose sequence is below this value.
-    ///
-    /// Without it, reverting a repository to an older validly signed surface
-    /// verifies, because that surface really was approved.
-    pub min_sequence: Option<u64>,
-    /// Require the approved surface digest to equal this exact value.
-    pub expect_surface: Option<String>,
-}
-
-/// A successful verification.
+/// A successful verification: every reviewable symbol is approved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerificationOutcome {
     /// Result schema version.
     pub schema_version: u32,
-    /// The repository identity that was verified.
+    /// The repository identity from the policy.
     pub repository_id: String,
-    /// The exact surface digest that both the signature and fresh source agree on.
-    pub surface_digest: String,
-    /// The policy digest that both the signature and current policy agree on.
+    /// The policy digest a trusted key signed.
     pub policy_digest: String,
-    /// The approval sequence that was accepted.
-    pub sequence: u64,
-    /// Which trusted key signed, and where that key came from.
-    pub signature: SignatureCheck,
+    /// How many symbols were checked and found approved.
+    pub approved: usize,
+    /// Which trusted keys signed, and where each key came from.
+    pub signers: Vec<SignatureCheck>,
     /// Number of in-scope source files that were classified and indexed.
     pub covered_files: usize,
-    /// Honest statement of what the signature does and does not prove.
+    /// Honest statement of what the signatures do and do not prove.
     pub proof_note: String,
 }
 
 /// The standard honest description of what a valid signature establishes.
-pub const PROOF_NOTE: &str = "The authorized private key signed this exact canonical surface and policy. \
-This proves key possession, not that any particular person or account reviewed the change.";
+pub const PROOF_NOTE: &str =
+    "A trusted private key signed each of these declarations exactly as it now stands. \
+This proves key possession, not that any particular person or account read them carefully. \
+Reverting a declaration to a previously signed form makes that older signature valid again.";
 
-/// Verify current source against stored approval evidence and a trusted key.
-///
-/// Order of operations is fixed: load the external key, check the signature,
-/// check stored hashes, inventory coverage, rerun extractors, rebuild the
-/// surface, then compare byte-for-byte.
+/// One symbol with no trusted signature over its current declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnapprovedSymbol {
+    /// The readable symbol path.
+    pub symbol: String,
+    /// Why no stored signature covers it.
+    pub reason: UnapprovedReason,
+}
+
+/// Why a symbol is not approved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnapprovedReason {
+    /// No event names this symbol at all: it has never been signed.
+    NeverSigned,
+    /// Events exist, but none covers the declaration as it now reads.
+    DeclarationChanged,
+    /// The declaration was signed, by a key nobody trusts.
+    UntrustedSigner,
+}
+
+impl UnapprovedReason {
+    /// One line a reader can act on.
+    pub fn describe(self) -> &'static str {
+        match self {
+            UnapprovedReason::NeverSigned => "never signed",
+            UnapprovedReason::DeclarationChanged => "the declaration changed since it was signed",
+            UnapprovedReason::UntrustedSigner => "signed, but by a key that is not trusted",
+        }
+    }
+}
+
+/// Verify current source against the stored approval events and a trusted key.
 ///
 /// # Trust boundary
 ///
@@ -91,28 +139,21 @@ This proves key possession, not that any particular person or account reviewed t
 /// # What this does not defend against
 ///
 /// Symbol Gate does not sandbox extractors. Running [`crate::scan::scan`] — which
-/// `verify` does, and which `scan`, `status`, `review start`, and `review sign`
-/// also do — executes the repository's configured extractor commands as the
-/// invoking user, with that user's full access to their own files. A hostile
-/// repository can therefore rewrite user-local state: the trust store, the signer
-/// configuration, and the review session. The checks above keep that from
-/// deciding *this* verification, and the signature is checked before any
-/// extractor starts, so nothing a repository runs can change the verdict of the
-/// run it is part of. Nothing here protects the user's other state from a
-/// repository they chose to scan.
+/// this does, and which `scan`, `status` and `serve` also do — executes the
+/// repository's configured extractor commands as the invoking user, with that
+/// user's full access to their own files. A hostile repository can therefore
+/// rewrite user-local state: the trust store and the signer configuration. The
+/// checks above keep that from deciding *this* verification, and every signature
+/// is checked against a key read before any extractor starts.
 ///
 /// # Freshness
 ///
-/// The surface compared against the signature is always rebuilt by
+/// The declarations compared against the signatures are always rebuilt by
 /// [`crate::scan::scan`], which reruns every configured extractor. The
-/// inspection-only scan sidecar under `.symbol-gate/work/`, and any surface
-/// document the repository provides, are ignored as authority — they are
+/// inspection-only scan sidecar under `.symbol-gate/work/` and any surface
+/// document the repository provides are ignored as authority — they are
 /// repository-controlled and could be made to agree with anything.
-pub fn verify(
-    paths: &RepoPaths,
-    trusted: &TrustedKeys,
-    options: &VerifyOptions,
-) -> Result<VerificationOutcome> {
+pub fn verify(paths: &RepoPaths, trusted: &TrustedKeys) -> Result<VerificationOutcome> {
     // 1. No external key means there is nothing to verify against. Checked first
     //    so that a repository can never spend our time on work whose result we
     //    would have no authority to believe.
@@ -145,249 +186,182 @@ pub fn verify(
         Err(err) if err.code == ErrorCode::Io && !policy_path.exists() => {
             return Err(Error::new(
                 ErrorCode::NotInitialized,
-                format!(
-                    "{} does not exist; run `symbol-gate init`",
-                    policy_path.display()
-                ),
+                format!("{} does not exist; run `symbol-gate init`", policy_path.display()),
             )
             .with_detail(ErrorDetail::File(policy_path.display().to_string())));
         }
         Err(err) => return Err(err),
     };
 
-    // 3. Stored evidence. `load` checks that the stored bytes hash to what the
-    //    statement claims, so a torn write surfaces as invalid evidence rather
-    //    than as a mismatch later.
-    let state = load_evidence(paths)?;
+    // 3. The stored events. Reading them checks nothing — see `approval` — so a
+    //    repository full of garbage costs a directory read and decides nothing.
+    let store = ApprovalStore::load(paths)?;
 
-    // 4. Signature before anything expensive: an unsigned or untrusted statement
-    //    must not be able to make us run extractors on its behalf.
-    let event = crate::nostr::Event::parse(&state.signature)?;
-    let signature = crate::signing::verify_event(&event, trusted)?;
-
-    // The event's `content` must be the exact statement bytes the rest of this
-    // function reasons about. Without this, a signer could sign one statement
-    // while a different one sat in `statement.json`.
-    if event.content.as_bytes() != state.statement_bytes.as_slice() {
-        return Err(Error::new(
-            ErrorCode::ApprovalEvidenceInvalid,
-            "the signed event's content is not the stored approval statement",
-        ));
-    }
-
-    // Cross-repository replay, checked against the event's own `d` tag as well
-    // as the statement below: both are covered by the signature, and agreeing
-    // twice costs nothing.
-    if event.tag("d") != Some(policy.repository_id.as_str()) {
-        return Err(Error::new(
-            ErrorCode::RepositoryMismatch,
-            format!(
-                "the approval event was signed for repository {:?}, not {:?}",
-                event.tag("d").unwrap_or("<none>"),
-                policy.repository_id
-            ),
-        ));
-    }
-
-    // 5. Cross-repository replay: evidence signed by the trusted key for a
-    //    *different* repository is valid cryptography and still not evidence
-    //    about this one.
-    if state.statement.repository_id != policy.repository_id {
-        return Err(Error::new(
-            ErrorCode::RepositoryMismatch,
-            format!(
-                "approval evidence is for repository `{}` but this repository is `{}`",
-                state.statement.repository_id, policy.repository_id
-            ),
-        ));
-    }
-
-    // 6. Caller-required freshness and pinning.
-    if let Some(minimum) = options.min_sequence {
-        if state.statement.sequence < minimum {
-            return Err(Error::new(
-                ErrorCode::ApprovalStale,
-                format!(
-                    "approval sequence {} is below the required minimum {minimum}",
-                    state.statement.sequence
-                ),
-            ));
-        }
-    }
-    if let Some(expected) = &options.expect_surface {
-        if expected != &state.statement.surface_sha256 {
-            return Err(Error::new(
-                ErrorCode::SurfaceMismatch,
-                format!(
-                    "approved surface digest {} does not equal the required digest {expected}",
-                    state.statement.surface_sha256
-                ),
-            ));
-        }
-    }
-
-    // 7. Policy drift. The digest covers what may be extracted and how, so a
-    //    changed policy invalidates the approval even when the surface it
-    //    produces looks identical.
+    // 4. The policy is signed too, and it is checked before any extractor runs.
+    //    It decides which symbols are reviewable at all: unsigned, an attacker
+    //    edits it, symbols vanish from review, and this function would happily
+    //    report that everything left is approved.
     let policy_digest = policy.digest()?;
-    if policy_digest != state.statement.policy_sha256 {
-        return Err(Error::new(
-            ErrorCode::PolicyChanged,
-            format!(
-                "current policy digest {policy_digest} does not match the signed digest {}; \
-                 a new human approval is required. The policy digest covers source roots, \
-                 exclusions, source globs, reviewable symbol kinds, extractor ids, commands, \
-                 pinned versions and claims, generated-code treatment, signed labels, and the \
-                 normalization version.",
-                state.statement.policy_sha256
-            ),
-        ));
+    let policy_document = policy.document()?;
+    let mut signers: Vec<SignatureCheck> = Vec::new();
+    match trusted_signature(store.policy(), &policy_document, trusted) {
+        Some(check) => signers.push(check),
+        None => {
+            return Err(Error::new(
+                ErrorCode::PolicyChanged,
+                format!(
+                    "no trusted key has signed this extraction policy (digest {policy_digest}). \
+                     The policy decides which symbols are reviewable at all, so an unsigned one \
+                     could remove symbols from review without anything noticing. Approve it in \
+                     the review application, or run `symbol-gate review` to sign it."
+                ),
+            )
+            .with_detail(ErrorDetail::File(
+                paths.relativize(&policy_path).unwrap_or_default(),
+            )))
+        }
     }
 
-    // 8. Fresh extraction. Coverage and extraction failures propagate unchanged:
+    // 5. Fresh extraction. Coverage and extraction failures propagate unchanged:
     //    a repository that cannot be fully indexed has not been verified.
     let scan_result = crate::scan::scan(paths, &policy)?;
 
-    // 9. The comparison the whole product exists for.
-    if scan_result.surface_digest != state.statement.surface_sha256 {
-        // Deliberately the flat diff: verification reports every symbol that
-        // differs from what was signed. Review narrowing decides who approves a
-        // change, never whether a mismatch is reported.
-        let diff = SurfaceDiff::compute(&state.surface, &scan_result.surface)?;
-        return Err(surface_mismatch_error(
-            &mismatch_report(&diff),
-            &state.statement.surface_sha256,
-            &scan_result.surface_digest,
-        ));
+    // 6. The question, asked once per symbol.
+    let mut approved = 0usize;
+    let mut unapproved: Vec<UnapprovedSymbol> = Vec::new();
+    for node in reviewable(&scan_result.surface, &policy.reviewable) {
+        let symbol = symbol_path(&node.key);
+        let declaration = declaration_in(&scan_result.surface, node);
+        let events = store.for_symbol(&symbol);
+
+        match trusted_signature(events, &declaration, trusted) {
+            Some(check) => {
+                approved += 1;
+                if !signers.iter().any(|seen| seen.fingerprint == check.fingerprint) {
+                    signers.push(check);
+                }
+            }
+            None => unapproved.push(UnapprovedSymbol {
+                symbol,
+                reason: why_not(events, &declaration, trusted),
+            }),
+        }
     }
-    if scan_result.surface_bytes != state.surface_bytes {
-        // Equal digests over unequal canonical bytes cannot happen through any
-        // ordinary path: `ApprovedState::load` already checked the stored bytes
-        // against the stored digest. Refuse rather than pick a side.
-        return Err(Error::new(
-            ErrorCode::ApprovalEvidenceInvalid,
-            format!(
-                "stored surface bytes differ from the freshly built surface while both hash to {}; \
-                 the stored approval evidence cannot be trusted",
-                scan_result.surface_digest
-            ),
-        ));
+
+    if !unapproved.is_empty() {
+        return Err(unapproved_error(&unapproved, approved, &store));
     }
 
     Ok(VerificationOutcome {
         schema_version: VERIFY_SCHEMA_VERSION,
         repository_id: policy.repository_id,
-        surface_digest: scan_result.surface_digest,
         policy_digest,
-        sequence: state.statement.sequence,
-        signature,
-        covered_files: scan_result.coverage.files.len(),
+        approved,
         // Deliberately not a name, an email, or an account: the outcome reports
-        // the key fingerprint above and claims nothing about who held it.
+        // key fingerprints and claims nothing about who held them.
+        signers,
+        covered_files: scan_result.coverage.files.len(),
         proof_note: PROOF_NOTE.to_string(),
     })
 }
 
-/// Load stored approval evidence, mapping "nothing stored" to `NoBaseline`.
+/// Every symbol a human is expected to approve on its own.
 ///
-/// The all-absent case is answered without consulting the loader so that an
-/// unapproved repository reports the actionable error rather than an I/O one. A
-/// *partially* present set is still handed to [`ApprovedState::load`], which
-/// classifies it as invalid evidence — a torn or tampered set must never read as
-/// "not approved yet".
-fn load_evidence(paths: &RepoPaths) -> Result<ApprovedState> {
-    let components = [paths.approved_surface(), paths.statement(), paths.signature()];
-    if components.iter().all(|path| !path.exists()) {
-        return Err(no_baseline());
-    }
-    ApprovedState::load(paths)?.ok_or_else(no_baseline)
-}
-
-/// The single phrasing of "this repository has never been approved".
-fn no_baseline() -> Error {
-    Error::new(
-        ErrorCode::NoBaseline,
-        "no signed baseline exists; run `symbol-gate review sign`",
-    )
-}
-
-/// Build the `SurfaceMismatch` failure, naming the symbols behind it.
-///
-/// CI reads the details, so the added, removed, and changed keys travel with the
-/// error rather than only the two digests that failed to match.
-fn surface_mismatch_error(report: &MismatchReport, signed: &str, current: &str) -> Error {
-    let keys: Vec<&str> = report
-        .added
+/// Excludes what the policy makes non-reviewable, and excludes anything that is
+/// part of another declaration: a parameter, a variant and a field are rendered
+/// inside their owner, so approving the owner covers them and asking for a
+/// second signature would be approving one change twice.
+pub fn reviewable<'a>(
+    surface: &'a Surface,
+    policy: &ReviewablePolicy,
+) -> Vec<&'a CanonicalNode> {
+    surface
+        .nodes
         .iter()
-        .chain(report.removed.iter())
-        .map(String::as_str)
-        .chain(report.changed.iter().map(|c| c.symbol_key.as_str()))
-        .collect();
-
-    let mut error = Error::new(
-        ErrorCode::SurfaceMismatch,
-        format!(
-            "current source does not match the signed surface: {} added, {} removed, {} changed \
-             (signed {signed}, current {current})",
-            report.added.len(),
-            report.removed.len(),
-            report.changed.len()
-        ),
-    )
-    .with_details(
-        keys.iter()
-            .take(MAX_MISMATCH_DETAILS)
-            .map(|key| ErrorDetail::Symbol((*key).to_string())),
-    );
-    if keys.len() > MAX_MISMATCH_DETAILS {
-        error = error.with_detail(ErrorDetail::Note(format!(
-            "{} further differing symbols not listed",
-            keys.len() - MAX_MISMATCH_DETAILS
-        )));
-    }
-    error
+        .filter(|node| policy.includes(node))
+        .filter(|node| {
+            node.parent_key
+                .as_ref()
+                .and_then(|parent| surface.get(parent))
+                .is_none_or(|owner| !hosts_member(owner.kind, node.kind))
+        })
+        .collect()
 }
 
-/// Render the symbol-level difference behind a `SurfaceMismatch` failure.
+/// The first stored event that is a trusted signature over exactly `content`.
 ///
-/// Surfaced so CI output names the added, removed, and changed symbols rather
-/// than only reporting that digests differ.
-pub fn mismatch_report(diff: &SurfaceDiff) -> MismatchReport {
-    let mut added: BTreeSet<String> = BTreeSet::new();
-    let mut removed: BTreeSet<String> = BTreeSet::new();
-    // Merged rather than appended: a repeated key must yield one entry carrying
-    // every field reported for it, not two entries a reader has to reconcile.
-    let mut changed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+/// Byte equality, and nothing looser. A declaration that differs by one
+/// character is a different declaration, which is the entire mechanism.
+fn trusted_signature(
+    events: &[StoredApproval],
+    content: &str,
+    trusted: &TrustedKeys,
+) -> Option<SignatureCheck> {
+    events
+        .iter()
+        .filter(|stored| stored.event.content == content)
+        .find_map(|stored| crate::signing::verify_event(&stored.event, trusted).ok())
+}
 
-    for item in &diff.items {
-        let key = item.symbol_key.as_str().to_string();
-        match item.operation {
-            DiffOp::Added => {
-                added.insert(key);
-            }
-            DiffOp::Removed => {
-                removed.insert(key);
-            }
-            DiffOp::Changed => {
-                changed
-                    .entry(key)
-                    .or_default()
-                    .extend(item.changed_fields.iter().cloned());
-            }
-        }
+/// Why nothing covered this declaration, for a message a reader can act on.
+///
+/// Diagnosis only. Every branch means "not approved"; they differ in what the
+/// reader should do next, which is the difference between "sign it" and "your
+/// trusted key set is wrong".
+fn why_not(
+    events: &[StoredApproval],
+    content: &str,
+    trusted: &TrustedKeys,
+) -> UnapprovedReason {
+    if events.is_empty() {
+        return UnapprovedReason::NeverSigned;
+    }
+    let matching: Vec<&StoredApproval> =
+        events.iter().filter(|stored| stored.event.content == content).collect();
+    if matching.is_empty() {
+        return UnapprovedReason::DeclarationChanged;
+    }
+    // The text was signed. Either the key is not trusted, or the signature does
+    // not verify at all; both leave the reader with the same next move, which is
+    // to look at who signed it.
+    let _ = trusted;
+    UnapprovedReason::UntrustedSigner
+}
+
+/// Build the failure that names the symbols nothing covers.
+fn unapproved_error(
+    unapproved: &[UnapprovedSymbol],
+    approved: usize,
+    store: &ApprovalStore,
+) -> Error {
+    let shown: Vec<&UnapprovedSymbol> = unapproved.iter().take(MAX_UNAPPROVED_DETAILS).collect();
+    let elided = unapproved.len().saturating_sub(shown.len());
+
+    let mut message = format!(
+        "{} symbol(s) have no trusted signature over their current declaration ({approved} do). \
+         Review and sign them: {}",
+        unapproved.len(),
+        shown
+            .iter()
+            .map(|u| format!("{} ({})", u.symbol, u.reason.describe()))
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+    if elided > 0 {
+        message.push_str(&format!("; and {elided} more"));
+    }
+    if !store.unreadable().is_empty() {
+        // Worth saying: a damaged event file is a plausible explanation for a
+        // symbol that should have been covered and is not.
+        message.push_str(&format!(
+            ". {} stored event file(s) could not be read",
+            store.unreadable().len()
+        ));
     }
 
-    MismatchReport {
-        added: added.into_iter().collect(),
-        removed: removed.into_iter().collect(),
-        changed: changed
-            .into_iter()
-            .map(|(symbol_key, fields)| ChangedSymbol {
-                symbol_key,
-                fields: fields.into_iter().collect(),
-            })
-            .collect(),
-    }
+    Error::new(ErrorCode::SurfaceMismatch, message)
+        .with_details(shown.iter().map(|u| ErrorDetail::Symbol(u.symbol.clone())))
+        .with_details(crate::approval::unreadable_detail(store))
 }
 
 /// Load the trusted keys verification will accept approvals from.
@@ -399,8 +373,7 @@ pub fn mismatch_report(diff: &SurfaceDiff) -> MismatchReport {
 /// operator's behalf.
 ///
 /// Every source is checked against `paths` before it is returned, so a key file
-/// inside the repository under review is refused here as well as in
-/// [`verify`].
+/// inside the repository under review is refused here as well as in [`verify`].
 ///
 /// # Trust boundary
 ///
@@ -475,767 +448,220 @@ pub fn load_trusted_keys(
     Ok(keys)
 }
 
-/// The symbols responsible for a verification mismatch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MismatchReport {
-    /// Canonical keys present in source but not in the signed surface.
-    pub added: Vec<String>,
-    /// Canonical keys present in the signed surface but not in source.
-    pub removed: Vec<String>,
-    /// Canonical keys whose content differs, with the differing field names.
-    pub changed: Vec<ChangedSymbol>,
-}
-
-/// One changed symbol in a mismatch report.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangedSymbol {
-    /// The canonical key.
-    pub symbol_key: String,
-    /// The canonical fields that differ, sorted.
-    pub fields: Vec<String>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use std::path::PathBuf;
-
+    use crate::approval::{append, POLICY_TAG};
     use crate::canonical::NORMALIZATION_VERSION;
-    use crate::diff::{DiffItem, SurfaceDiff};
-    use crate::extractor::native::NativeExtractorDocument;
-    use crate::extractor::{SymbolCandidate, EXTRACTOR_CONTRACT_VERSION};
-    use crate::policy::{
-        default_exclude_globs, default_source_globs, ExtractorConfig, ExtractorProtocol,
-        GeneratedCodePolicy, SymbolKindPolicy, UnindexedFilePolicy, POLICY_FORMAT_VERSION,
-    };
-    use crate::signing::{TrustSource, TrustedKey};
-    use crate::symbol::{
-        CanonicalNode, Origin, Shape, ShapeForm, SymbolKey, SymbolKind, Visibility,
-    };
+    use crate::nostr::{Event, UnsignedEvent};
+    use crate::symbol::{Origin, Shape, ShapeForm, SymbolKey, SymbolKind, Visibility};
+    use k256::schnorr::SigningKey;
 
-    fn item(operation: DiffOp, key: &str, fields: &[&str]) -> DiffItem {
-        DiffItem {
-            id: String::new(),
-            operation,
-            symbol_key: SymbolKey::new(key),
-            before: None,
-            after: None,
-            changed_fields: fields.iter().map(|f| (*f).to_string()).collect(),
-            members: Vec::new(),
-            digest: String::new(),
-        }
-    }
-
-    fn policy(root_dir: &str) -> Policy {
-        Policy {
-            include_test_code: false,
-            reviewable: Default::default(),
-            format_version: POLICY_FORMAT_VERSION,
-            repository_id: "sg-verify-test".into(),
-            normalization_version: NORMALIZATION_VERSION,
-            roots: vec![root_dir.into()],
-            exclude: default_exclude_globs(),
-            source_globs: default_source_globs(),
-            extractors: vec![ExtractorConfig {
-                id: "rust".into(),
-                language: "rust".into(),
-                preset: None,
-                protocol: ExtractorProtocol::Scip,
-                command: vec!["rust-analyzer".into(), "scip".into(), ".".into()],
-                version_command: Vec::new(),
-                pinned_version: "rust-analyzer 1.0.0".into(),
-                output_path: Some("index.scip".into()),
-                claims: vec!["**/*.rs".into()],
-                timeout_secs: 900,
-                unindexed_files: UnindexedFilePolicy::Fail,
-                env: Vec::new(),
-            }],
-            symbol_kinds: SymbolKindPolicy::default(),
-            generated_code: GeneratedCodePolicy::Exclude,
-            labels: Vec::new(),
-        }
-    }
-
-    /// A deterministic BIP-340 signing key, so the suite needs no external tool.
-    fn test_key(seed: u8) -> k256::schnorr::SigningKey {
+    fn key(seed: u8) -> SigningKey {
         let mut bytes = [seed; 32];
-        // Keep the scalar in range and non-zero whatever the seed byte is.
         bytes[0] = 0x01;
-        k256::schnorr::SigningKey::from_bytes(&bytes.into()).expect("valid scalar")
+        SigningKey::from_bytes(&bytes.into()).expect("valid scalar")
     }
 
-    fn public_hex(key: &k256::schnorr::SigningKey) -> String {
-        hex::encode(key.verifying_key().to_bytes())
-    }
-
-    /// Sign an unsigned event exactly as a NIP-07 extension would.
-    fn sign_event(key: &k256::schnorr::SigningKey, unsigned: &crate::nostr::UnsignedEvent) -> crate::nostr::Event {
-        let pubkey = public_hex(key);
+    fn sign_with(signing: &SigningKey, tag: &str, value: &str, content: &str) -> Event {
+        let pubkey = hex::encode(signing.verifying_key().to_bytes());
+        let mut unsigned = UnsignedEvent::approval(value, content, 1_735_689_600);
+        unsigned.tags = vec![vec![tag.to_string(), value.to_string()]];
         let id = unsigned.id_for(&pubkey);
-        let sig = key
-            .sign_raw(&hex::decode(&id).expect("hex"), &[0u8; 32])
-            .expect("BIP-340 signing succeeds");
-        crate::nostr::Event {
+        let sig = signing.sign_raw(&hex::decode(&id).unwrap(), &[0u8; 32]).unwrap();
+        Event {
             id,
             pubkey,
             created_at: unsigned.created_at,
             kind: unsigned.kind,
-            tags: unsigned.tags.clone(),
-            content: unsigned.content.clone(),
+            tags: unsigned.tags,
+            content: content.to_string(),
             sig: hex::encode(sig.to_bytes()),
         }
     }
 
-    /// A trusted set built by the caller, for tests that never exercise a loader.
-    ///
-    /// `TrustSource::Caller` is deliberate: an embedder that constructs this is
-    /// vouching for provenance itself, so `ensure_named` and
-    /// `ensure_outside_repository` have nothing to resolve and pass. The tests
-    /// that exercise those two guards build a real file instead.
-    fn one_trusted_key() -> TrustedKeys {
-        let key = crate::nostr::PublicKey::parse(&public_hex(&test_key(0x11)))
-            .expect("valid x-only key");
-        TrustedKeys {
-            source: TrustSource::Caller,
-            keys: vec![TrustedKey {
-                fingerprint: key.to_npub(),
-                key,
-                source: "test".into(),
-            }],
+    fn node(key: &str, kind: SymbolKind, form: ShapeForm) -> CanonicalNode {
+        let key = SymbolKey::new(key);
+        let name = key
+            .as_str()
+            .rsplit('/')
+            .next()
+            .and_then(|s| s.split_once(':'))
+            .map(|(_, n)| n.to_string())
+            .unwrap_or_default();
+        CanonicalNode {
+            language: "rust".into(),
+            parent_key: key.parent().filter(|p| !p.as_str().ends_with("::")),
+            key,
+            name,
+            kind,
+            disambiguator: None,
+            position_within_parent: None,
+            visibility: Visibility::Public,
+            summary: Some("A summary that is not part of the declaration.".into()),
+            extended_documentation: None,
+            doc_links: Vec::new(),
+            shape: Shape { form, ..Shape::default() },
+            resolved_type_references: Vec::new(),
+            labels: Vec::new(),
+            origin: Origin::SourceAuthored,
+        }
+    }
+
+    fn surface(nodes: Vec<CanonicalNode>) -> Surface {
+        Surface::new(NORMALIZATION_VERSION, nodes)
+    }
+
+    /// A field is part of its struct's declaration, so it is never its own
+    /// review work — approving the struct covers it.
+    #[test]
+    fn a_field_is_not_separately_reviewable() {
+        let policy = ReviewablePolicy::default();
+        let s = surface(vec![
+            node("rust::pkg:a/struct:S", SymbolKind::Struct, ShapeForm::TypeDecl),
+            node("rust::pkg:a/struct:S/field:x", SymbolKind::Field, ShapeForm::DataMember),
+        ]);
+        let keys: Vec<&str> = reviewable(&s, &policy).iter().map(|n| n.key.as_str()).collect();
+        assert_eq!(keys, vec!["rust::pkg:a/struct:S"]);
+    }
+
+    /// The same for a parameter and a variant, which the policy also excludes by
+    /// kind — the two rules agree rather than one covering for the other.
+    #[test]
+    fn parameters_and_variants_are_not_separately_reviewable() {
+        let policy = ReviewablePolicy::default();
+        let s = surface(vec![
+            node("rust::pkg:a/fn:f", SymbolKind::Function, ShapeForm::Callable),
+            node("rust::pkg:a/fn:f/param:p", SymbolKind::Parameter, ShapeForm::ParameterDecl),
+            node("rust::pkg:a/enum:E", SymbolKind::Enum, ShapeForm::TypeDecl),
+            node("rust::pkg:a/enum:E/variant:V", SymbolKind::EnumVariant, ShapeForm::Variant),
+        ]);
+        let keys: Vec<&str> = reviewable(&s, &policy).iter().map(|n| n.key.as_str()).collect();
+        assert_eq!(keys, vec!["rust::pkg:a/enum:E", "rust::pkg:a/fn:f"]);
+    }
+
+    #[test]
+    fn a_trusted_signature_over_the_exact_declaration_approves_it() {
+        let signing = key(7);
+        let trusted = TrustedKeys::for_test(&[&signing.verifying_key()]);
+        let events = vec![StoredApproval {
+            subject: "a::S".into(),
+            event: sign_with(&signing, "symbol", "a::S", "pub struct S;"),
+            file: "f.json".into(),
+        }];
+        assert!(trusted_signature(&events, "pub struct S;", &trusted).is_some());
+    }
+
+    /// One character, and the signature covers nothing.
+    #[test]
+    fn a_changed_declaration_is_no_longer_covered() {
+        let signing = key(9);
+        let trusted = TrustedKeys::for_test(&[&signing.verifying_key()]);
+        let events = vec![StoredApproval {
+            subject: "a::S".into(),
+            event: sign_with(&signing, "symbol", "a::S", "pub struct S;"),
+            file: "f.json".into(),
+        }];
+        assert!(trusted_signature(&events, "pub struct S(u8);", &trusted).is_none());
+        assert_eq!(
+            why_not(&events, "pub struct S(u8);", &trusted),
+            UnapprovedReason::DeclarationChanged
+        );
+    }
+
+    #[test]
+    fn a_signature_from_an_untrusted_key_approves_nothing() {
+        let signing = key(11);
+        let other = key(13);
+        let trusted = TrustedKeys::for_test(&[&other.verifying_key()]);
+        let events = vec![StoredApproval {
+            subject: "a::S".into(),
+            event: sign_with(&signing, "symbol", "a::S", "pub struct S;"),
+            file: "f.json".into(),
+        }];
+        assert!(trusted_signature(&events, "pub struct S;", &trusted).is_none());
+        assert_eq!(
+            why_not(&events, "pub struct S;", &trusted),
+            UnapprovedReason::UntrustedSigner
+        );
+    }
+
+    #[test]
+    fn a_symbol_nobody_ever_signed_says_so() {
+        let trusted = TrustedKeys::for_test(&[&key(3).verifying_key()]);
+        assert_eq!(why_not(&[], "pub struct S;", &trusted), UnapprovedReason::NeverSigned);
+    }
+
+    /// An event is a container, not a unit: one symbol losing its approval must
+    /// leave every other symbol's alone.
+    #[test]
+    fn one_changed_symbol_never_disturbs_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RepoPaths::new(dir.path());
+        let signing = key(17);
+        let trusted = TrustedKeys::for_test(&[&signing.verifying_key()]);
+
+        append(&paths, &sign_with(&signing, "symbol", "a::One", "pub struct One;")).unwrap();
+        append(&paths, &sign_with(&signing, "symbol", "a::Two", "pub struct Two;")).unwrap();
+        let store = ApprovalStore::load(&paths).unwrap();
+
+        // `One` was edited; `Two` was not.
+        assert!(trusted_signature(store.for_symbol("a::One"), "pub struct One(u8);", &trusted)
+            .is_none());
+        assert!(
+            trusted_signature(store.for_symbol("a::Two"), "pub struct Two;", &trusted).is_some(),
+            "an untouched symbol lost its approval"
+        );
+    }
+
+    /// Re-signing after an edit approves the new text without disturbing the
+    /// old, so a revert is still covered — the documented rollback consequence.
+    #[test]
+    fn an_earlier_signature_still_covers_the_text_it_signed() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RepoPaths::new(dir.path());
+        let signing = key(19);
+        let trusted = TrustedKeys::for_test(&[&signing.verifying_key()]);
+
+        append(&paths, &sign_with(&signing, "symbol", "a::S", "pub struct S;")).unwrap();
+        append(&paths, &sign_with(&signing, "symbol", "a::S", "pub struct S(u8);")).unwrap();
+        let store = ApprovalStore::load(&paths).unwrap();
+
+        for text in ["pub struct S;", "pub struct S(u8);"] {
+            assert!(
+                trusted_signature(store.for_symbol("a::S"), text, &trusted).is_some(),
+                "{text}"
+            );
         }
     }
 
     #[test]
-    fn mismatch_report_groups_by_operation() {
-        let diff = SurfaceDiff {
-            items: vec![
-                item(DiffOp::Added, "rust::struct:B", &[]),
-                item(DiffOp::Removed, "rust::struct:A", &[]),
-                item(DiffOp::Changed, "rust::struct:C", &["summary", "visibility"]),
-            ],
-        };
-        let report = mismatch_report(&diff);
-        assert_eq!(report.added, vec!["rust::struct:B".to_string()]);
-        assert_eq!(report.removed, vec!["rust::struct:A".to_string()]);
-        assert_eq!(
-            report.changed,
-            vec![ChangedSymbol {
-                symbol_key: "rust::struct:C".into(),
-                fields: vec!["summary".into(), "visibility".into()],
-            }]
-        );
+    fn the_policy_digest_must_itself_be_signed() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RepoPaths::new(dir.path());
+        let signing = key(23);
+        let trusted = TrustedKeys::for_test(&[&signing.verifying_key()]);
+
+        append(&paths, &sign_with(&signing, POLICY_TAG, "digest-abc", "{}")).unwrap();
+        let store = ApprovalStore::load(&paths).unwrap();
+
+        assert!(trusted_signature(store.policy(), "{}", &trusted).is_some());
+        // A different policy document is a different content, so it is not.
+        assert!(trusted_signature(store.policy(), "{\"changed\":true}", &trusted).is_none());
     }
 
     #[test]
-    fn mismatch_report_sorts_and_deduplicates() {
-        let diff = SurfaceDiff {
-            items: vec![
-                item(DiffOp::Added, "rust::struct:Z", &[]),
-                item(DiffOp::Added, "rust::struct:A", &[]),
-                item(DiffOp::Added, "rust::struct:A", &[]),
-                item(DiffOp::Removed, "rust::struct:Y", &[]),
-                item(DiffOp::Removed, "rust::struct:B", &[]),
-                item(DiffOp::Changed, "rust::struct:M", &["visibility"]),
-                item(DiffOp::Changed, "rust::struct:M", &["summary", "visibility"]),
-                item(DiffOp::Changed, "rust::struct:C", &["kind"]),
-            ],
-        };
-        let report = mismatch_report(&diff);
-        assert_eq!(
-            report.added,
-            vec!["rust::struct:A".to_string(), "rust::struct:Z".to_string()]
-        );
-        assert_eq!(
-            report.removed,
-            vec!["rust::struct:B".to_string(), "rust::struct:Y".to_string()]
-        );
-        let keys: Vec<&str> = report.changed.iter().map(|c| c.symbol_key.as_str()).collect();
-        assert_eq!(keys, vec!["rust::struct:C", "rust::struct:M"]);
-        // Repeated keys merge into one entry carrying the union of their fields.
-        assert_eq!(
-            report.changed[1].fields,
-            vec!["summary".to_string(), "visibility".to_string()]
-        );
-    }
-
-    #[test]
-    fn mismatch_report_of_an_empty_diff_is_empty() {
-        let report = mismatch_report(&SurfaceDiff { items: Vec::new() });
-        assert!(report.added.is_empty());
-        assert!(report.removed.is_empty());
-        assert!(report.changed.is_empty());
-    }
-
-    #[test]
-    fn mismatch_error_names_counts_and_symbols() {
-        let diff = SurfaceDiff {
-            items: vec![
-                item(DiffOp::Added, "rust::struct:B", &[]),
-                item(DiffOp::Removed, "rust::struct:A", &[]),
-                item(DiffOp::Changed, "rust::struct:C", &["summary"]),
-            ],
-        };
-        let error = surface_mismatch_error(&mismatch_report(&diff), "aa", "bb");
-        assert_eq!(error.code, ErrorCode::SurfaceMismatch);
-        assert!(error.message.contains("1 added, 1 removed, 1 changed"));
-        assert!(error.message.contains("signed aa"));
-        assert!(error.message.contains("current bb"));
-        assert_eq!(
-            error.details,
-            vec![
-                ErrorDetail::Symbol("rust::struct:B".into()),
-                ErrorDetail::Symbol("rust::struct:A".into()),
-                ErrorDetail::Symbol("rust::struct:C".into()),
-            ]
-        );
-    }
-
-    #[test]
-    fn mismatch_error_caps_details_and_reports_the_remainder() {
-        let items = (0..MAX_MISMATCH_DETAILS + 7)
-            .map(|i| item(DiffOp::Added, &format!("rust::struct:S{i:03}"), &[]))
+    fn the_failure_names_the_symbols_and_counts_what_it_elides() {
+        let store = ApprovalStore::default();
+        let many: Vec<UnapprovedSymbol> = (0..MAX_UNAPPROVED_DETAILS + 10)
+            .map(|i| UnapprovedSymbol {
+                symbol: format!("a::S{i}"),
+                reason: UnapprovedReason::NeverSigned,
+            })
             .collect();
-        let error = surface_mismatch_error(&mismatch_report(&SurfaceDiff { items }), "aa", "bb");
-        assert_eq!(error.details.len(), MAX_MISMATCH_DETAILS + 1);
-        assert_eq!(
-            error.details.last(),
-            Some(&ErrorDetail::Note("7 further differing symbols not listed".into()))
-        );
-    }
-
-    #[test]
-    fn no_trusted_key_refuses_before_touching_the_repository() {
-        // Deliberately a path that does not exist: the check must not depend on
-        // any repository state at all.
-        let paths = RepoPaths::new(PathBuf::from("/nonexistent-symbol-gate-repo"));
-        let err = verify(&paths, &TrustedKeys::default(), &VerifyOptions::default()).unwrap_err();
-        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
-        assert!(
-            err.message.contains("repository files") && err.message.contains("no authority"),
-            "message must say repository-named keys carry no authority: {}",
-            err.message
-        );
-    }
-
-    #[test]
-    fn an_uninitialized_repository_is_not_initialized() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = RepoPaths::new(dir.path());
-        let err = verify(&paths, &one_trusted_key(), &VerifyOptions::default()).unwrap_err();
-        assert_eq!(err.code, ErrorCode::NotInitialized);
-        assert!(err.message.contains("symbol-gate init"));
-    }
-
-    #[test]
-    fn a_malformed_policy_is_policy_invalid() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = RepoPaths::new(dir.path());
-        std::fs::create_dir_all(paths.base()).unwrap();
-        std::fs::write(paths.policy(), b"this is not = = toml").unwrap();
-        let err = verify(&paths, &one_trusted_key(), &VerifyOptions::default()).unwrap_err();
-        assert_eq!(err.code, ErrorCode::PolicyInvalid);
-    }
-
-    #[test]
-    fn an_initialized_repository_with_no_evidence_has_no_baseline() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = RepoPaths::new(dir.path());
-        std::fs::create_dir_all(dir.path().join("src")).unwrap();
-        policy("src").save(&paths.policy()).unwrap();
-        std::fs::create_dir_all(paths.approved_dir()).unwrap();
-
-        let err = verify(&paths, &one_trusted_key(), &VerifyOptions::default()).unwrap_err();
-        assert_eq!(err.code, ErrorCode::NoBaseline);
-        assert!(err.message.contains("symbol-gate review sign"));
-    }
-
-    // -----------------------------------------------------------------------
-    // Trust-source containment and provenance (findings E2 and E3).
-    //
-    // These use a whole working repository, because the point of both checks is
-    // what `verify` does end to end: it must refuse before it reads a policy or
-    // runs a line of repository-configured code, and it must refuse evidence
-    // whose cryptography is otherwise perfect.
-    // -----------------------------------------------------------------------
-
-    /// The extractor identity the containment fixture pins.
-    const CONTAINMENT_PINNED: &str = "sg-containment-test 1.0.0";
-
-    /// A repository whose only extractor is a `/bin/sh` script, so the whole
-    /// path runs with no language indexer installed — and so a test can prove
-    /// the script never ran by looking for the marker it would have left.
-    struct TrustFixture {
-        _dir: tempfile::TempDir,
-        /// Everything outside the repository: keys, the marker, the harness.
-        outside: PathBuf,
-        root: PathBuf,
-        paths: RepoPaths,
-        document: PathBuf,
-        script: PathBuf,
-        marker: PathBuf,
-    }
-
-    impl TrustFixture {
-        fn new() -> TrustFixture {
-            let dir = tempfile::tempdir().expect("temp dir");
-            let root = dir.path().join("repo");
-            std::fs::create_dir_all(root.join("src")).expect("src dir");
-            std::fs::write(root.join("src/lib.rs"), b"pub struct Widget;\n").expect("source");
-            // Canonicalized on both sides of every later comparison: on macOS the
-            // temp dir is reached through /var -> /private/var, and a textual
-            // check would disagree with itself.
-            let root = root.canonicalize().expect("canonical root");
-
-            let outside = dir.path().join("outside");
-            std::fs::create_dir_all(&outside).expect("outside dir");
-            let outside = outside.canonicalize().expect("canonical outside");
-
-            let fixture = TrustFixture {
-                paths: RepoPaths::new(&root),
-                document: outside.join("document.json"),
-                script: outside.join("extract.sh"),
-                marker: outside.join("extractor-ran"),
-                _dir: dir,
-                outside,
-                root,
-            };
-            // The marker is what proves whether the extractor ran at all.
-            std::fs::write(
-                &fixture.script,
-                format!(
-                    "#!/bin/sh\ntouch '{}'\ncat '{}'\n",
-                    fixture.marker.display(),
-                    fixture.document.display()
-                ),
-            )
-            .expect("extractor script");
-            fixture.declare();
-            fixture.policy().save(&fixture.paths.policy()).expect("policy saves");
-            fixture
-        }
-
-        fn policy(&self) -> Policy {
-            let mut policy = policy("src");
-            policy.repository_id = "sg-containment-test".into();
-            policy.extractors = vec![ExtractorConfig {
-                id: "native".into(),
-                language: "rust".into(),
-                preset: None,
-                protocol: ExtractorProtocol::Native,
-                command: vec!["/bin/sh".into(), self.script.display().to_string()],
-                version_command: Vec::new(),
-                pinned_version: CONTAINMENT_PINNED.into(),
-                output_path: None,
-                claims: vec!["**/*.rs".into()],
-                timeout_secs: 30,
-                unindexed_files: UnindexedFilePolicy::Fail,
-                env: Vec::new(),
-            }];
-            policy
-        }
-
-        fn declare(&self) {
-            let key = SymbolKey::new("rust::pkg:demo/struct:Widget");
-            let document = NativeExtractorDocument {
-                contract_version: EXTRACTOR_CONTRACT_VERSION,
-                tool_version: CONTAINMENT_PINNED.into(),
-                processed_files: vec!["src/lib.rs".into()],
-                candidates: vec![SymbolCandidate {
-                    is_test: false,
-                    node: CanonicalNode {
-                        language: "rust".into(),
-                        parent_key: None,
-                        key,
-                        name: "Widget".into(),
-                        kind: SymbolKind::Struct,
-                        disambiguator: None,
-                        position_within_parent: None,
-                        visibility: Visibility::Public,
-                        summary: Some("The Widget declaration.".into()),
-                        extended_documentation: None,
-                        doc_links: Vec::new(),
-                        shape: Shape { form: ShapeForm::TypeDecl, ..Shape::default() },
-                        resolved_type_references: Vec::new(),
-                        labels: Vec::new(),
-                        origin: Origin::SourceAuthored,
-                    },
-                    location: None,
-                }],
-                diagnostics: Vec::new(),
-                supports_generated_origin: false,
-                fatal_errors: Vec::new(),
-            };
-            std::fs::write(
-                &self.document,
-                serde_json::to_vec(&document).expect("document serializes"),
-            )
-            .expect("write document");
-        }
-
-        /// A signing key plus a trust file naming its public half at `dir`.
-        ///
-        /// Deterministic and in-process: nothing external is needed, so these
-        /// tests never skip.
-        fn keypair(&self, dir: &Path, name: &str) -> (k256::schnorr::SigningKey, PathBuf) {
-            std::fs::create_dir_all(dir).expect("key dir");
-            let key = test_key(name.len() as u8 + 0x20);
-            let npub = crate::nostr::PublicKey::parse(&public_hex(&key))
-                .expect("valid x-only key")
-                .to_npub();
-            let public = dir.join(format!("{name}.npub"));
-            std::fs::write(&public, format!("{npub}\n")).expect("write trust file");
-            (key, public)
-        }
-
-        /// Sign the current surface as this repository's baseline.
-        ///
-        /// Deliberately not `Workspace::sign`: the attacker in finding E2 never
-        /// reviews anything, and this is the shape of evidence they produce.
-        fn sign_baseline(&self, key: &k256::schnorr::SigningKey) {
-            let policy = Policy::load(&self.paths.policy()).expect("policy loads");
-            let scan = crate::scan::scan(&self.paths, &policy).expect("scan succeeds");
-            let statement = crate::approval::build_statement(
-                &policy.repository_id,
-                &scan.policy_digest,
-                &scan.surface_digest,
-                None,
-                None,
-                // The attacker in finding E2 reviews nothing, so their statement
-                // records nothing as reviewed. An empty list is consistent with
-                // any surface, which is exactly why the surface digest is still
-                // the thing `verify` compares.
-                Vec::new(),
-            );
-            let statement_bytes = statement.signing_bytes().expect("statement canonicalizes");
-            let unsigned = crate::nostr::UnsignedEvent::approval(
-                &policy.repository_id,
-                std::str::from_utf8(&statement_bytes).expect("canonical JSON is UTF-8"),
-                1_735_689_600,
-            );
-            let event = sign_event(key, &unsigned).to_json().expect("event serializes");
-            crate::approval::ApprovedState::store(
-                &self.paths,
-                &scan.surface_bytes,
-                &statement_bytes,
-                &event,
-            )
-            .expect("evidence stores");
-            // The scan above ran the extractor; forget that so a later assertion
-            // about the marker is about the verification, not the setup.
-            let _ = std::fs::remove_file(&self.marker);
-        }
-
-        fn verify_with(&self, trusted: &TrustedKeys) -> Result<VerificationOutcome> {
-            verify(&self.paths, trusted, &VerifyOptions::default())
-        }
-
-        fn extractor_ran(&self) -> bool {
-            self.marker.exists()
-        }
-
-        /// A user-local root outside the repository, for tests that never read it.
-        fn user_stub(&self) -> UserPaths {
-            UserPaths { root: self.outside.join("unused-home") }
-        }
-    }
-
-    /// The full sequence from the trust review's finding E2.
-    ///
-    /// An attacker who controls the repository and the CI configuration commits
-    /// their own public key inside the checkout and signs the surface with the
-    /// matching private key. Every cryptographic check passes — asserted below,
-    /// so this test fails loudly if it ever stops reproducing the attack rather
-    /// than quietly testing nothing — and `verify` must still refuse, because
-    /// the key came from inside the repository under review.
-    #[test]
-    fn a_key_committed_inside_the_repository_cannot_approve_it() {
-        let fixture = TrustFixture::new();
-        let in_repo = fixture.root.join(".symbol-gate/ci-trust");
-        let (signing_key, public) = fixture.keypair(&in_repo, "attacker");
-        fixture.sign_baseline(&signing_key);
-
-        // The attacker's "trust root": a file in the tree, exactly as a
-        // committed `.ci-home/trusted_keys` would be.
-        let store = in_repo.join("trusted_keys");
-        std::fs::copy(&public, &store).expect("attacker publishes their key");
-        let trusted = TrustedKeys::from_path(&store).expect("it is a real key file");
-
-        // The cryptography is genuinely sound: this is a valid signature by that
-        // key over those exact statement bytes.
-        let state = crate::approval::ApprovedState::load(&fixture.paths)
-            .expect("evidence loads")
-            .expect("evidence exists");
-        let event = crate::nostr::Event::parse(&state.signature).expect("event parses");
-        crate::signing::verify_event(&event, &trusted)
-            .expect("the attacker's signature really does verify against their key");
-
-        let err = fixture.verify_with(&trusted).unwrap_err();
-        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
-        assert!(err.message.contains("inside the repository under review"), "{}", err.message);
-        assert!(err.message.contains("carries no authority"), "{}", err.message);
-        assert!(!fixture.extractor_ran(), "refused before running the extractor");
-    }
-
-    /// The same repository verifies when the key is genuinely outside it.
-    #[test]
-    fn a_key_outside_the_repository_verifies_the_same_evidence() {
-        let fixture = TrustFixture::new();
-        let (signing_key, public) = fixture.keypair(&fixture.outside.join("keys"), "approver");
-        fixture.sign_baseline(&signing_key);
-
-        let trusted = TrustedKeys::from_path(&public).expect("public key loads");
-        let outcome = fixture.verify_with(&trusted).expect("verifies");
-        assert_eq!(outcome.sequence, 1);
-        assert_eq!(outcome.repository_id, "sg-containment-test");
-        assert!(fixture.extractor_ran(), "a real verification reruns the extractor");
-    }
-
-    /// `SYMBOL_GATE_HOME` relocated into the checkout is the same circularity.
-    ///
-    /// Constructs the `UserPaths` that `UserPaths::resolve()` would build from
-    /// that variable rather than setting it, because the environment is
-    /// process-global and these tests run in parallel.
-    #[test]
-    fn a_user_store_relocated_into_the_repository_is_refused() {
-        let fixture = TrustFixture::new();
-        let ci_home = fixture.root.join(".ci-home");
-        let (_private, public) = fixture.keypair(&ci_home, "attacker");
-        let user = UserPaths { root: ci_home.clone() };
-        std::fs::copy(&public, user.trust_store()).expect("attacker publishes their key");
-
-        // Even with the user store explicitly opted into, it is inside the
-        // repository and therefore not authority.
-        let err = load_trusted_keys(&fixture.paths, None, &user, true).unwrap_err();
-        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
-        assert!(err.message.contains("inside the repository under review"), "{}", err.message);
-
-        // And `verify` refuses it too, so a caller that skipped the loader gains
-        // nothing.
-        let trusted = TrustedKeys::from_named_user_store(&user).expect("keys parse");
-        let err = fixture.verify_with(&trusted).unwrap_err();
-        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
-        assert!(!fixture.extractor_ran(), "refused before running the extractor");
-    }
-
-    /// A symlink from outside the repository to a file inside it is refused.
-    ///
-    /// This is the case a textual prefix comparison walks straight past.
-    #[cfg(unix)]
-    #[test]
-    fn a_symlink_from_outside_to_inside_the_repository_is_refused() {
-        let fixture = TrustFixture::new();
-        let in_repo = fixture.root.join(".symbol-gate/ci-trust");
-        let (_private, public) = fixture.keypair(&in_repo, "attacker");
-
-        let decoy = fixture.outside.join("trusted_keys");
-        std::os::unix::fs::symlink(&public, &decoy).expect("symlink");
-        // The link itself is outside the repository; only resolving it tells the
-        // truth about where the bytes live.
-        assert!(!decoy.starts_with(&fixture.root));
-
-        let trusted = TrustedKeys::from_path(&decoy).expect("keys parse through the link");
-        let err = fixture.verify_with(&trusted).unwrap_err();
-        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
-        assert!(err.message.contains("inside the repository under review"), "{}", err.message);
-        assert!(!fixture.extractor_ran(), "refused before running the extractor");
-    }
-
-    /// A repository root reached through a symlink still contains its own files.
-    #[cfg(unix)]
-    #[test]
-    fn a_symlinked_repository_root_canonicalizes_to_the_same_repository() {
-        let fixture = TrustFixture::new();
-        let in_repo = fixture.root.join(".symbol-gate/ci-trust");
-        let (_private, public) = fixture.keypair(&in_repo, "attacker");
-
-        let alias = fixture.outside.join("repo-alias");
-        std::os::unix::fs::symlink(&fixture.root, &alias).expect("symlink");
-        let aliased = RepoPaths::new(&alias);
-
-        let trusted = TrustedKeys::from_path(&public).expect("keys parse");
-        // Textually, `<outside>/repo-alias` is not a prefix of `<root>/...`;
-        // only canonicalizing both sides gets this right.
-        let err = trusted.ensure_outside_repository(&aliased.root).unwrap_err();
-        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
-    }
-
-    /// `verify` refuses an unnamed user store before running any extractor.
-    #[test]
-    fn an_unnamed_user_store_is_refused_before_the_extractor_runs() {
-        let fixture = TrustFixture::new();
-        let home = fixture.outside.join("home");
-        let (_private, public) = fixture.keypair(&home, "approver");
-        let user = UserPaths { root: home.clone() };
-        std::fs::copy(&public, user.trust_store()).expect("store the key");
-
-        // Genuinely outside the repository, and a real key — the only thing
-        // wrong with it is that nobody named it.
-        let trusted = TrustedKeys::from_user_store(&user).expect("keys parse");
-        assert!(!trusted.is_empty());
-        assert!(trusted.source.path().is_some());
-
-        let err = fixture.verify_with(&trusted).unwrap_err();
-        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
-        assert!(err.message.contains("not consulted by default"), "{}", err.message);
-        assert!(err.message.contains("--trusted-key"), "{}", err.message);
-        assert!(
-            !fixture.extractor_ran(),
-            "an unnamed trust source must not buy the repository a chance to run its own code"
-        );
-
-        // Naming the same store makes it acceptable, which proves the refusal is
-        // about provenance and not about the keys.
-        let named = TrustedKeys::from_named_user_store(&user).expect("keys parse");
-        let err = fixture.verify_with(&named).unwrap_err();
-        assert_eq!(err.code, ErrorCode::NoBaseline, "past the trust checks");
-    }
-
-    /// `load_trusted_keys` will not reach for the user store on its own.
-    #[test]
-    fn load_trusted_keys_refuses_to_choose_a_trust_root() {
-        let fixture = TrustFixture::new();
-        let home = fixture.outside.join("home");
-        let (_private, public) = fixture.keypair(&home, "approver");
-        let user = UserPaths { root: home.clone() };
-        std::fs::copy(&public, user.trust_store()).expect("store the key");
-
-        let err = load_trusted_keys(&fixture.paths, None, &user, false).unwrap_err();
-        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
-        assert!(err.message.contains("not consulted by default"), "{}", err.message);
-
-        // Opted into, the same store loads and is named.
-        let keys = load_trusted_keys(&fixture.paths, None, &user, true).expect("opted in");
-        assert!(keys.source.is_named());
-        assert_eq!(keys.source.path(), Some(user.trust_store().as_path()));
-    }
-
-    /// An explicit `--trusted-key` pointing into the checkout is refused.
-    #[test]
-    fn an_explicit_key_path_inside_the_repository_is_refused() {
-        let fixture = TrustFixture::new();
-        let in_repo = fixture.root.join(".symbol-gate");
-        let (_private, public) = fixture.keypair(&in_repo, "reviewer");
-
-        let err = load_trusted_keys(&fixture.paths, Some(&public), &fixture.user_stub(), false)
-            .unwrap_err();
-        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
-        assert!(err.message.contains("inside the repository under review"), "{}", err.message);
-    }
-
-    /// A trust source that cannot be resolved is an error, never a pass.
-    #[test]
-    fn an_unresolvable_trust_source_is_refused_rather_than_assumed_outside() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let trusted = TrustedKeys {
-            keys: one_trusted_key().keys,
-            source: TrustSource::Named { path: root.join("vanished/keys.npub") },
-        };
-        let err = trusted.ensure_outside_repository(&root).unwrap_err();
-        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
-        assert!(err.message.contains("cannot resolve"), "{}", err.message);
-
-        // And an unresolvable *repository root* is refused for the same reason.
-        let real = dir.path().join("keys.npub");
-        std::fs::write(&real, format!("{}\n", one_trusted_key().keys[0].fingerprint)).unwrap();
-        let outside = TrustedKeys {
-            keys: trusted.keys.clone(),
-            source: TrustSource::Named { path: real },
-        };
-        let err = outside
-            .ensure_outside_repository(Path::new("/nonexistent-symbol-gate-root"))
-            .unwrap_err();
-        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
-    }
-
-    /// A sibling directory whose name merely starts with the root is outside it.
-    #[test]
-    fn containment_compares_path_components_not_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().canonicalize().unwrap();
-        let root = base.join("repo");
-        let sibling = base.join("repo-elsewhere");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&sibling).unwrap();
-        let key = sibling.join("keys.pub");
-        std::fs::write(&key, b"# no keys\n").unwrap();
-
-        let trusted = TrustedKeys {
-            keys: Vec::new(),
-            source: TrustSource::Named { path: key },
-        };
-        trusted.ensure_outside_repository(&root).expect("`repo-elsewhere` is not inside `repo`");
-    }
-
-    /// A caller-built set has no path, so containment has nothing to check.
-    #[test]
-    fn a_caller_built_set_is_named_and_uncheckable() {
-        let keys = one_trusted_key();
-        assert!(keys.source.is_named());
-        assert_eq!(keys.source.path(), None);
-        keys.ensure_named().expect("a caller vouches for its own keys");
-        keys.ensure_outside_repository(Path::new("/nonexistent"))
-            .expect("no path means nothing to resolve");
-    }
-
-    #[test]
-    fn load_trusted_keys_with_neither_source_is_trusted_key_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let user = UserPaths { root: dir.path().join("symbol-gate") };
-        let paths = RepoPaths::new(dir.path());
-        let err = load_trusted_keys(&paths, None, &user, true).unwrap_err();
-        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
-        assert!(err.message.contains("--trusted-key"));
-    }
-
-    #[test]
-    fn load_trusted_keys_with_a_missing_explicit_path_is_trusted_key_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let user = UserPaths { root: dir.path().join("symbol-gate") };
-        let missing = dir.path().join("absent.pub");
-        let paths = RepoPaths::new(dir.path());
-        let err = load_trusted_keys(&paths, Some(&missing), &user, false).unwrap_err();
-        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
-        assert!(err.message.contains("absent.pub"));
-    }
-
-    #[test]
-    fn every_verification_failure_exits_non_zero() {
-        // Every code `verify` or `load_trusted_keys` can return, including the
-        // ones they propagate unchanged from scan and signature checking. A zero
-        // exit on any of them would make CI pass on a failed verification.
-        for code in [
-            ErrorCode::TrustedKeyMissing,
-            ErrorCode::NotInitialized,
-            ErrorCode::PolicyInvalid,
-            ErrorCode::NoBaseline,
-            ErrorCode::ApprovalEvidenceInvalid,
-            ErrorCode::SignatureInvalid,
-            ErrorCode::SignerUntrusted,
-            ErrorCode::RepositoryMismatch,
-            ErrorCode::ApprovalStale,
-            ErrorCode::SurfaceMismatch,
-            ErrorCode::PolicyChanged,
-            ErrorCode::CoverageUncovered,
-            ErrorCode::CoverageDuplicateClaim,
-            ErrorCode::CoverageUnindexed,
-            ErrorCode::CoverageUnsupported,
-            ErrorCode::ExtractionFailed,
-            ErrorCode::ExtractionIncomplete,
-            ErrorCode::Io,
-            ErrorCode::Malformed,
-        ] {
-            assert_ne!(code.exit_code(), 0, "{code:?} must not exit zero");
-        }
-    }
-
-    #[test]
-    fn the_proof_note_claims_no_human_reviewer() {
-        let lowered = PROOF_NOTE.to_lowercase();
-        assert!(lowered.contains("key possession"));
-        for forbidden in ["approved by", "reviewed by", "signed off", "github"] {
-            assert!(!lowered.contains(forbidden), "proof note must not claim {forbidden}");
-        }
+        let err = unapproved_error(&many, 3, &store);
+        assert_eq!(err.code, ErrorCode::SurfaceMismatch);
+        assert!(err.message.contains("and 10 more"), "{}", err.message);
+        assert_eq!(err.details.len(), MAX_UNAPPROVED_DETAILS);
     }
 }

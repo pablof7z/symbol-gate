@@ -1,7 +1,6 @@
 //! `symbol-gate status`.
 
 use serde::Serialize;
-use symbol_gate_core::approval::ApprovalKind;
 use symbol_gate_core::workspace::Status;
 use symbol_gate_core::Result;
 
@@ -9,61 +8,52 @@ use crate::commands::{plural, workspace, Ctx};
 use crate::json::Outcome;
 
 /// The honest limit of what `status` establishes.
-const EVIDENCE_NOTE: &str = "status compares source against stored approval evidence; it does not \
-check a signature. Run `symbol-gate verify --trusted-key <path>` for that.";
+const EVIDENCE_NOTE: &str = "status counts declarations some stored event covers; it checks no \
+signature and consults no key. A coding agent that controls this repository can write any event \
+it likes. Run `symbol-gate verify --trusted-key <path>` for an answer that means something.";
 
-/// What `status` reports: the workspace status plus what it does not prove.
+/// How many unsigned symbols to name before counting the rest.
+const NAMED: usize = 10;
+
+/// What `status` reports: the workspace standing plus what it does not prove.
 #[derive(Debug, Serialize)]
 struct StatusResult {
-    /// The repository's standing against its stored approval.
+    /// What is signed and what is not.
     #[serde(flatten)]
     status: Status,
     /// What a `status` verdict does and does not establish.
     note: &'static str,
 }
 
-/// Report whether the current surface is approved, and what differs.
+/// Report which declarations carry a stored signature and which do not.
 pub fn run(ctx: &Ctx) -> Result<Outcome> {
     let workspace = workspace()?;
     ctx.progress("running extractors");
     let status = workspace.status()?;
 
     // The verdict first; the arithmetic behind it after.
-    let mut lines = vec![match (status.approved, status.approval_kind) {
-        (true, _) => format!("approved: {}", &status.surface_digest[..12.min(status.surface_digest.len())]),
-        (false, ApprovalKind::Baseline) => {
-            format!(
-                "not approved: no signed baseline, {} in scope",
-                plural(status.added, "symbol", "symbols")
-            )
-        }
-        (false, ApprovalKind::Change) => format!(
-            "not approved: +{} -{} ~{} against the signed surface",
-            status.added, status.removed, status.changed
-        ),
+    let mut lines = vec![if status.unsigned.is_empty() && status.policy_signed {
+        format!("signed: every one of {}", plural(status.symbols, "symbol", "symbols"))
+    } else {
+        format!(
+            "unsigned: {} of {}",
+            status.unsigned.len(),
+            plural(status.symbols, "symbol", "symbols")
+        )
     }];
 
-    if let Some(approval) = &status.approval {
-        lines.push(format!("signed: {}", approval.describe()));
+    if !status.policy_signed {
+        lines.push("the extraction policy is not signed".to_string());
     }
-    lines.push(format!("surface {}", status.surface_digest));
+    for symbol in status.unsigned.iter().take(NAMED) {
+        lines.push(format!("  {symbol}"));
+    }
+    if status.unsigned.len() > NAMED {
+        lines.push(format!("  and {} more", status.unsigned.len() - NAMED));
+    }
+
     lines.push(format!("policy  {}", status.policy_digest));
-    lines.push(format!(
-        "coverage: {}",
-        plural(status.covered_files, "file", "files")
-    ));
-    if let Some(readiness) = &status.readiness {
-        lines.push(if readiness.ready {
-            "session: ready to sign".to_string()
-        } else {
-            format!(
-                "session: {} pending, {} with feedback, {} incomplete",
-                readiness.pending.len(),
-                readiness.feedback_requested.len(),
-                readiness.incomplete.len()
-            )
-        });
-    }
+    lines.push(format!("coverage: {}", plural(status.covered_files, "file", "files")));
     lines.push(EVIDENCE_NOTE.to_string());
 
     Outcome::lines(&StatusResult { status, note: EVIDENCE_NOTE }, lines)

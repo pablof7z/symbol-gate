@@ -12,11 +12,9 @@
 use std::path::{Path, PathBuf};
 
 use symbol_gate_core::error::ErrorCode;
-use symbol_gate_core::notes;
 use symbol_gate_core::store::{
-    read_file, to_slash, write_all_atomic, write_atomic, RepoPaths, UserPaths, REPO_DIR,
+    to_slash, write_all_atomic, write_atomic, RepoPaths, UserPaths, REPO_DIR,
 };
-use symbol_gate_core::symbol::SymbolKey;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -186,115 +184,15 @@ fn repository_layout_stays_under_the_symbol_gate_directory() {
     for path in [
         paths.policy(),
         paths.approved_dir(),
-        paths.approved_surface(),
-        paths.statement(),
-        paths.signature(),
+        paths.events_dir(),
+        paths.approval_index(),
         paths.notes_dir(),
-        paths.feedback_dir(),
-        paths.feedback_export(),
+        paths.note_file("quiet-brass-lantern.md"),
         paths.work_dir(),
-        paths.note(&SymbolKey::new("rust::struct:A")),
     ] {
         assert!(path.starts_with(&base), "{} escaped {}", path.display(), base.display());
     }
     assert_eq!(base.file_name().unwrap(), REPO_DIR);
-}
-
-// ---------------------------------------------------------------------------
-// Note file names
-// ---------------------------------------------------------------------------
-
-fn note_name(paths: &RepoPaths, key: &str) -> String {
-    paths
-        .note(&SymbolKey::new(key))
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned()
-}
-
-/// Symbol keys that would be hostile, ambiguous, or unrepresentable as filenames.
-const HOSTILE_KEYS: &[&str] = &[
-    "rust::pkg:a/struct:B",
-    "rust::pkg:a/struct:b",
-    "rust::pkg:a/struct:B/method:read#0",
-    "ts::ns:a/iface:With Spaces",
-    "rust::pkg:\u{e9}t\u{e9}/struct:Caf\u{e9}",
-    "rust::pkg:e\u{301}te\u{301}/struct:Cafe\u{301}",
-    "rust::pkg:a/struct:..",
-    "rust::pkg:a/struct:CON",
-    "rust::pkg:a/struct:a:b\\c",
-];
-
-#[test]
-fn note_names_are_thirty_two_lowercase_hex_digits_and_md() {
-    let paths = RepoPaths::new(native(&["repo"]));
-    for key in HOSTILE_KEYS {
-        let name = note_name(&paths, key);
-        let stem = name.strip_suffix(".md").expect("note files are Markdown");
-        assert_eq!(stem.len(), 32, "{key} produced {name}");
-        assert!(
-            stem.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
-            "{key} produced {name}, which is not lowercase hex"
-        );
-        // No separator, no drive letter, no Unicode, nothing a filesystem or a
-        // shell could reinterpret.
-        assert!(!name.contains('/') && !name.contains('\\') && !name.contains(':'));
-        assert!(name.is_ascii());
-        assert_eq!(name, name.to_lowercase());
-    }
-}
-
-#[test]
-fn note_names_are_stable_and_never_collide() {
-    let paths = RepoPaths::new(native(&["repo"]));
-    let mut seen: Vec<(String, &str)> = Vec::new();
-    for key in HOSTILE_KEYS {
-        let name = note_name(&paths, key);
-        // Stable across calls: a note written yesterday is found today.
-        assert_eq!(name, note_name(&paths, key));
-        if let Some((_, other)) = seen.iter().find(|(existing, _)| existing == &name) {
-            panic!("{key} and {other} share note file {name}");
-        }
-        seen.push((name, key));
-    }
-    assert_eq!(seen.len(), HOSTILE_KEYS.len());
-}
-
-#[test]
-fn note_names_distinguish_keys_that_differ_only_by_case() {
-    // Case-insensitive filesystems are the hazard: `B` and `b` are different
-    // symbols and must not land in the same file on APFS or NTFS.
-    let paths = RepoPaths::new(native(&["repo"]));
-    let upper = note_name(&paths, "rust::pkg:a/struct:B");
-    let lower = note_name(&paths, "rust::pkg:a/struct:b");
-    assert_ne!(upper, lower);
-    assert_ne!(upper.to_lowercase(), lower.to_lowercase());
-}
-
-#[test]
-fn note_names_are_independent_of_the_repository_root() {
-    // The stem hashes the symbol key alone, so a checkout at a different path
-    // finds the same note.
-    let a = RepoPaths::new(native(&["one", "repo"]));
-    let b = RepoPaths::new(native(&["another", "place", "repo"]));
-    assert_eq!(note_name(&a, "rust::struct:A"), note_name(&b, "rust::struct:A"));
-}
-
-#[test]
-fn note_files_round_trip_through_a_real_filesystem() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = RepoPaths::new(dir.path());
-    for key in HOSTILE_KEYS {
-        let note = paths.note(&SymbolKey::new(*key));
-        write_atomic(&note, key.as_bytes()).unwrap();
-    }
-    for key in HOSTILE_KEYS {
-        let note = paths.note(&SymbolKey::new(*key));
-        assert_eq!(read_file(&note).unwrap(), key.as_bytes(), "{key} was overwritten");
-    }
-    let written = std::fs::read_dir(paths.notes_dir()).unwrap().count();
-    assert_eq!(written, HOSTILE_KEYS.len(), "two keys collided on this filesystem");
 }
 
 // ---------------------------------------------------------------------------
@@ -306,13 +204,12 @@ fn user_layout_stays_under_its_root() {
     let paths = UserPaths { root: native(&["home", "state", "symbol-gate"]) };
     for path in [
         paths.repo_dir("sg-abc"),
-        paths.session("sg-abc"),
         paths.trust_store(),
         paths.signer_config(),
+        paths.client_dir("web"),
     ] {
         assert!(path.starts_with(&paths.root), "{} escaped its root", path.display());
     }
-    assert_eq!(paths.session("sg-abc").parent().unwrap(), paths.repo_dir("sg-abc"));
 }
 
 /// Repository ids arrive from `.symbol-gate/policy.toml`, which a hostile
@@ -340,7 +237,7 @@ fn a_hostile_repository_id_cannot_escape_the_user_state_directory() {
     for id in HOSTILE_IDS {
         let dir = paths.repo_dir(id);
         assert!(dir.starts_with(&repos), "{id:?} produced {}", dir.display());
-        assert!(paths.session(id).starts_with(&repos));
+        assert!(dir.join("anything.json").starts_with(&repos));
 
         // At most one component below `repos`: the id can neither climb out nor
         // fan out into a subtree. The empty id is the degenerate case — it adds
@@ -368,9 +265,9 @@ fn a_hostile_repository_id_writes_only_where_it_is_allowed_to() {
     let paths = UserPaths { root: root.clone() };
 
     for id in HOSTILE_IDS {
-        let session = paths.session(id);
-        write_atomic(&session, b"{}").unwrap();
-        assert!(session.canonicalize().unwrap().starts_with(&root));
+        let file = paths.repo_dir(id).join("anything.json");
+        write_atomic(&file, b"{}").unwrap();
+        assert!(file.canonicalize().unwrap().starts_with(&root));
     }
     // Nothing landed outside `repos/`.
     let stray = walkdir::WalkDir::new(&root)
@@ -479,9 +376,8 @@ fn write_all_atomic_lands_every_file_and_creates_parents() {
     let dir = tempfile::tempdir().unwrap();
     let paths = RepoPaths::new(dir.path());
     let files = vec![
-        (paths.approved_surface(), b"surface".to_vec()),
-        (paths.statement(), b"statement".to_vec()),
-        (paths.signature(), b"signature".to_vec()),
+        (paths.events_dir().join("quiet-brass-lantern.json"), b"one".to_vec()),
+        (paths.approval_index(), b"index".to_vec()),
         (paths.notes_dir().join("deep").join("note.md"), b"note".to_vec()),
     ];
     write_all_atomic(&files).unwrap();
@@ -496,20 +392,15 @@ fn write_all_atomic_lands_every_file_and_creates_parents() {
 fn write_all_atomic_replaces_a_whole_set_of_existing_files() {
     let dir = tempfile::tempdir().unwrap();
     let paths = RepoPaths::new(dir.path());
-    let first = vec![
-        (paths.approved_surface(), b"old surface".to_vec()),
-        (paths.statement(), b"old statement".to_vec()),
-    ];
-    write_all_atomic(&first).unwrap();
-    let second = vec![
-        (paths.approved_surface(), b"new surface".to_vec()),
-        (paths.statement(), b"new statement".to_vec()),
-    ];
-    write_all_atomic(&second).unwrap();
+    let one = paths.events_dir().join("quiet-brass-lantern.json");
+    let two = paths.approval_index();
+    write_all_atomic(&[(one.clone(), b"old one".to_vec()), (two.clone(), b"old two".to_vec())])
+        .unwrap();
+    write_all_atomic(&[(one.clone(), b"new one".to_vec()), (two.clone(), b"new two".to_vec())])
+        .unwrap();
 
-    assert_eq!(std::fs::read(paths.approved_surface()).unwrap(), b"new surface");
-    assert_eq!(std::fs::read(paths.statement()).unwrap(), b"new statement");
-    assert_eq!(std::fs::read_dir(paths.approved_dir()).unwrap().count(), 2);
+    assert_eq!(std::fs::read(&one).unwrap(), b"new one");
+    assert_eq!(std::fs::read(&two).unwrap(), b"new two");
     assert!(temp_leftovers(dir.path()).is_empty());
 }
 
@@ -517,20 +408,21 @@ fn write_all_atomic_replaces_a_whole_set_of_existing_files() {
 fn write_all_atomic_lands_nothing_when_one_member_cannot_be_staged() {
     let dir = tempfile::tempdir().unwrap();
     let paths = RepoPaths::new(dir.path());
-    write_all_atomic(&[(paths.approved_surface(), b"signed surface".to_vec())]).unwrap();
+    let kept = paths.events_dir().join("quiet-brass-lantern.json");
+    write_all_atomic(&[(kept.clone(), b"signed event".to_vec())]).unwrap();
 
     // Every temp file is staged before any rename, so a failure on the second
     // member must leave the first member's target exactly as it was.
     let err = write_all_atomic(&[
-        (paths.approved_surface(), b"replacement surface".to_vec()),
+        (kept.clone(), b"replacement event".to_vec()),
         (PathBuf::from(""), b"unwritable".to_vec()),
-        (paths.statement(), b"statement".to_vec()),
+        (paths.approval_index(), b"index".to_vec()),
     ])
     .unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidArgument);
 
-    assert_eq!(std::fs::read(paths.approved_surface()).unwrap(), b"signed surface");
-    assert!(!paths.statement().exists());
+    assert_eq!(std::fs::read(&kept).unwrap(), b"signed event");
+    assert!(!paths.approval_index().exists());
     assert!(temp_leftovers(dir.path()).is_empty());
 }
 
@@ -541,93 +433,3 @@ fn write_all_atomic_accepts_an_empty_set() {
 
 // ---------------------------------------------------------------------------
 // NoteLocation identity
-// ---------------------------------------------------------------------------
-
-#[test]
-fn locate_reports_an_absent_note_without_a_digest() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = RepoPaths::new(dir.path());
-    let key = SymbolKey::new("rust::pkg:a/struct:B");
-
-    let location = notes::locate(&paths, &key).unwrap();
-    assert!(!location.exists);
-    assert_eq!(location.content_digest, None);
-    assert_eq!(location.symbol_key, key);
-    // The reported path is repository-relative with `/`, on every host.
-    assert!(!location.path.contains('\\'));
-    assert_eq!(location.path, format!(".symbol-gate/notes/{}.md", key.note_stem()));
-}
-
-#[test]
-fn a_note_content_digest_matches_the_bytes_on_disk_and_is_stable() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = RepoPaths::new(dir.path());
-    let key = SymbolKey::new("rust::pkg:a/struct:B");
-
-    let written = notes::write_body(&paths, &key, "Reviewed: the relay field is intentional.")
-        .unwrap();
-    assert!(written.exists);
-    let digest = written.content_digest.clone().unwrap();
-    let on_disk = std::fs::read(dir.path().join(&written.path)).unwrap();
-    assert_eq!(digest, symbol_gate_core::canonical::sha256_hex(&on_disk));
-
-    // Stable across runs: re-locating an untouched note yields the same digest.
-    assert_eq!(notes::locate(&paths, &key).unwrap().content_digest, Some(digest.clone()));
-    assert_eq!(notes::locate(&paths, &key).unwrap().content_digest, Some(digest.clone()));
-
-    // And moves when the body does.
-    let edited = notes::write_body(&paths, &key, "Reviewed again.").unwrap();
-    assert_ne!(edited.content_digest.unwrap(), digest);
-}
-
-#[test]
-fn two_symbols_never_share_a_note_path_or_a_content_digest() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = RepoPaths::new(dir.path());
-
-    let mut paths_seen: Vec<(String, &str)> = Vec::new();
-    let mut digests_seen: Vec<(String, &str)> = Vec::new();
-    for raw in HOSTILE_KEYS {
-        let key = SymbolKey::new(*raw);
-        // Identical bodies on purpose: the digest must still differ, because
-        // front matter binds each note to its own symbol key.
-        let location = notes::write_body(&paths, &key, "Same body everywhere.").unwrap();
-        let digest = location.content_digest.clone().unwrap();
-
-        if let Some((_, other)) = paths_seen.iter().find(|(p, _)| p == &location.path) {
-            panic!("{raw} and {other} share note path {}", location.path);
-        }
-        if let Some((_, other)) = digests_seen.iter().find(|(d, _)| d == &digest) {
-            panic!("{raw} and {other} share content digest {digest}");
-        }
-        paths_seen.push((location.path, raw));
-        digests_seen.push((digest, raw));
-    }
-    assert_eq!(paths_seen.len(), HOSTILE_KEYS.len());
-    assert_eq!(digests_seen.len(), HOSTILE_KEYS.len());
-}
-
-#[test]
-fn a_conditional_note_write_refuses_a_stale_digest() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = RepoPaths::new(dir.path());
-    let key = SymbolKey::new("rust::pkg:a/struct:B");
-
-    // Expecting a prior version of a note that does not exist is stale.
-    let err = notes::write_body_if_unchanged(&paths, &key, "body", Some(&"0".repeat(64)))
-        .unwrap_err();
-    assert_eq!(err.code, ErrorCode::NoteStale);
-
-    let first = notes::write_body(&paths, &key, "first").unwrap();
-    let digest = first.content_digest.unwrap();
-
-    // The digest a reader saw still matches, so the write lands.
-    let second =
-        notes::write_body_if_unchanged(&paths, &key, "second", Some(&digest)).unwrap();
-    assert_ne!(second.content_digest.as_deref(), Some(digest.as_str()));
-
-    // The same digest is now stale: someone else wrote in between.
-    let err = notes::write_body_if_unchanged(&paths, &key, "third", Some(&digest)).unwrap_err();
-    assert_eq!(err.code, ErrorCode::NoteStale);
-    assert!(notes::read(&paths, &key).unwrap().unwrap().body.contains("second"));
-}

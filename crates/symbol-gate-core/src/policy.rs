@@ -165,6 +165,21 @@ impl Default for ReviewablePolicy {
     }
 }
 
+impl Policy {
+    /// The document a key signs to approve this policy.
+    ///
+    /// The canonical projection, indented — the policy as a person would read
+    /// it, for the same reason a reviewer is shown a declaration rather than a
+    /// hash of one. Normalized first, so authoring order cannot change the text.
+    ///
+    /// One implementation, used by signing and by verification alike. Two would
+    /// be two chances to disagree, and any disagreement makes every policy
+    /// signature fail.
+    pub fn document(&self) -> Result<String> {
+        crate::canonical::to_canonical_indented_string(&self.clone().normalized())
+    }
+}
+
 impl ReviewablePolicy {
     /// Whether a symbol is something a human approves on its own.
     ///

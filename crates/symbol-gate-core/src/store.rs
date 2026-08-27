@@ -1,13 +1,12 @@
 //! Repository and user-local storage layout, and atomic file writes.
 //!
-//! Repository state under `.symbol-gate/` is untrusted: it is verified against a
-//! signature before it is believed. User-local review state is never authority
-//! for verification.
+//! Repository state under `.symbol-gate/` is untrusted: every approval in it is
+//! checked against a trusted key before it is believed, and an event that
+//! cannot be is simply inert. Nothing user-local is ever authority.
 
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, ErrorCode, Result};
-use crate::symbol::SymbolKey;
 
 /// Directory name Symbol Gate owns inside a repository.
 pub const REPO_DIR: &str = ".symbol-gate";
@@ -59,39 +58,33 @@ impl RepoPaths {
         self.base().join("approved")
     }
 
-    /// The approved canonical surface.
-    pub fn approved_surface(&self) -> PathBuf {
-        self.approved_dir().join("surface.json")
+    /// The directory holding one file per signed approval event.
+    ///
+    /// Append-only. Signing a symbol today must not disturb the evidence that
+    /// covers a symbol nobody has touched, so nothing here is ever overwritten.
+    pub fn events_dir(&self) -> PathBuf {
+        self.approved_dir().join("events")
     }
 
-    /// The canonical approval statement.
-    pub fn statement(&self) -> PathBuf {
-        self.approved_dir().join("statement.json")
+    /// The symbol-path lookup for approvals, notes, and open questions.
+    ///
+    /// A convenience for finding files, never an authority: the events are the
+    /// evidence, and this is rebuilt whenever it disagrees with them.
+    pub fn approval_index(&self) -> PathBuf {
+        self.approved_dir().join("index.json")
     }
 
-    /// The signed Nostr approval event carrying the statement.
-    pub fn signature(&self) -> PathBuf {
-        self.approved_dir().join("statement.event.json")
-    }
-
-    /// The symbol-owned notes directory.
+    /// The directory holding one Markdown note per symbol.
+    ///
+    /// Written by an agent with an ordinary file write, read by the review
+    /// application. Nothing in this crate mediates it.
     pub fn notes_dir(&self) -> PathBuf {
         self.base().join("notes")
     }
 
-    /// The note file for one canonical symbol key.
-    pub fn note(&self, key: &SymbolKey) -> PathBuf {
-        self.notes_dir().join(format!("{}.md", key.note_stem()))
-    }
-
-    /// The collaborative feedback export directory.
-    pub fn feedback_dir(&self) -> PathBuf {
-        self.base().join("feedback")
-    }
-
-    /// The collaborative feedback export.
-    pub fn feedback_export(&self) -> PathBuf {
-        self.feedback_dir().join("current.json")
+    /// One note file by its name, as `index.json` records it.
+    pub fn note_file(&self, file: &str) -> PathBuf {
+        self.notes_dir().join(file)
     }
 
     /// Working directory for extractor output, ignored by scope and never signed.
@@ -136,11 +129,6 @@ impl UserPaths {
     /// Per-repository user-local state directory.
     pub fn repo_dir(&self, repository_id: &str) -> PathBuf {
         self.root.join("repos").join(sanitize_id(repository_id))
-    }
-
-    /// The user-local review session for one repository.
-    pub fn session(&self, repository_id: &str) -> PathBuf {
-        self.repo_dir(repository_id).join("session.json")
     }
 
     /// The user-local trust store of accepted approval keys.
@@ -355,12 +343,13 @@ mod tests {
         assert_eq!(paths.repo_dir("sg-abc"), paths.repo_dir("sg-abc"));
     }
 
+    /// A note file name is chosen by the tool, not derived from a symbol, so
+    /// nothing about a symbol path can make one unrepresentable.
     #[test]
-    fn note_paths_are_portable() {
+    fn note_paths_stay_under_the_notes_directory() {
         let paths = RepoPaths::new("/repo");
-        let note = paths.note(&SymbolKey::new("rust::pkg:a/struct:B"));
-        let name = note.file_name().unwrap().to_string_lossy();
-        assert!(name.ends_with(".md"));
-        assert!(name.chars().all(|c| c.is_ascii_hexdigit() || c == '.' || c == 'm' || c == 'd'));
+        let note = paths.note_file("quiet-brass-lantern.md");
+        assert!(note.starts_with(paths.notes_dir()));
+        assert_eq!(note.file_name().unwrap(), "quiet-brass-lantern.md");
     }
 }

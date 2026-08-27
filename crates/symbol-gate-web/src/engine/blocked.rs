@@ -7,23 +7,16 @@
 //! operation reports the same concrete reason, which the frontend renders as
 //! its one blocking screen with whatever recovery command applies.
 //!
-//! This is the "show one blocking browser state for invalid baseline,
-//! extraction, coverage, policy, or trusted-key failures" requirement, for the
-//! subset of those failures that happen before an engine exists.
-//!
-//! Nothing here is approvable, signable, or writable. Every method fails with
-//! the original error, so no route can mistake a blocked repository for an
-//! empty one.
+//! Nothing here is signable or writable. Every method fails with the original
+//! error, so no route can mistake a blocked repository for an empty one — an
+//! empty tree would read as "nothing to review", and a reviewer signing nothing
+//! is exactly the outcome this screen exists to prevent.
 
 use std::path::Path;
 
-use symbol_gate_core::symbol::SymbolKey;
 use symbol_gate_core::{Error, Result};
 
-use super::{
-    Engine, EngineNote, EngineSignOutcome, EngineSnapshot, FeedbackPreset, RepositoryIdentity,
-    SignedEvent,
-};
+use super::{Engine, EngineSnapshot, RepositoryIdentity, SignedEvent};
 
 /// An [`Engine`] that reports one opening failure and refuses everything else.
 pub struct BlockedEngine {
@@ -72,58 +65,11 @@ impl Engine for BlockedEngine {
         self.blocked()
     }
 
-    fn approve(&self, _item_id: &str, _expect_revision: u64) -> Result<EngineSnapshot> {
+    fn store_approvals(&self, _events: &[SignedEvent]) -> Result<usize> {
         self.blocked()
     }
 
-    fn unapprove(&self, _item_id: &str, _expect_revision: u64) -> Result<EngineSnapshot> {
-        self.blocked()
-    }
-
-    fn request_feedback(
-        &self,
-        _item_id: &str,
-        _message: &str,
-        _expect_revision: u64,
-    ) -> Result<EngineSnapshot> {
-        self.blocked()
-    }
-
-    fn clear_feedback(&self, _item_id: &str, _expect_revision: u64) -> Result<EngineSnapshot> {
-        self.blocked()
-    }
-
-    fn set_labels(&self, _symbol_key: &SymbolKey, _values: &[String]) -> Result<EngineSnapshot> {
-        self.blocked()
-    }
-
-    fn note(&self, _symbol_key: &SymbolKey) -> Result<EngineNote> {
-        self.blocked()
-    }
-
-    fn write_note(
-        &self,
-        _symbol_key: &SymbolKey,
-        _body: &str,
-        _expect_digest: Option<&str>,
-    ) -> Result<EngineNote> {
-        self.blocked()
-    }
-
-    fn presets(&self) -> Result<Vec<FeedbackPreset>> {
-        self.blocked()
-    }
-
-    fn save_presets(&self, _presets: &[FeedbackPreset]) -> Result<Vec<FeedbackPreset>> {
-        self.blocked()
-    }
-
-    fn sign(
-        &self,
-        _event: &SignedEvent,
-        _allow_baseline: bool,
-        _allow_policy_change: bool,
-    ) -> Result<EngineSignOutcome> {
+    fn ask(&self, _symbol: &str, _question: &str) -> Result<()> {
         self.blocked()
     }
 }
@@ -132,19 +78,6 @@ impl Engine for BlockedEngine {
 mod tests {
     use super::*;
     use symbol_gate_core::ErrorCode;
-
-    /// Any well-formed signed event: a blocked repository never looks at one.
-    fn signed_event() -> SignedEvent {
-        SignedEvent {
-            id: "0".repeat(64),
-            pubkey: "1".repeat(64),
-            kind: 29999,
-            created_at: 1_735_689_600,
-            tags: vec![vec!["d".into(), "sg-fake".into()]],
-            content: "{}".into(),
-            sig: "2".repeat(128),
-        }
-    }
 
     fn blocked() -> BlockedEngine {
         BlockedEngine::new(
@@ -163,24 +96,11 @@ mod tests {
     #[test]
     fn every_operation_reports_the_original_reason() {
         let engine = blocked();
-        let key = SymbolKey::new("rust::pkg:a");
-
-        // A blocked repository must never look like an empty one: an empty
-        // session would render as "nothing to review", and signing nothing is
-        // exactly the outcome this screen exists to prevent.
         for err in [
             engine.snapshot().unwrap_err(),
             engine.rescan().unwrap_err(),
-            engine.approve("item", 1).unwrap_err(),
-            engine.unapprove("item", 1).unwrap_err(),
-            engine.request_feedback("item", "change it", 1).unwrap_err(),
-            engine.clear_feedback("item", 1).unwrap_err(),
-            engine.set_labels(&key, &[]).unwrap_err(),
-            engine.note(&key).unwrap_err(),
-            engine.write_note(&key, "body", None).unwrap_err(),
-            engine.presets().unwrap_err(),
-            engine.save_presets(&[]).unwrap_err(),
-            engine.sign(&signed_event(), true, true).unwrap_err(),
+            engine.store_approvals(&[]).unwrap_err(),
+            engine.ask("a::B", "what is this?").unwrap_err(),
         ] {
             assert_eq!(err.code, ErrorCode::PolicyInvalid);
             assert_eq!(err.message, "policy declares no extractors");

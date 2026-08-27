@@ -2,14 +2,18 @@
 
 use symbol_gate_core::signing::TrustedKeys;
 use symbol_gate_core::store::UserPaths;
-use symbol_gate_core::verify::{VerificationOutcome, VerifyOptions};
+use symbol_gate_core::verify::VerificationOutcome;
 use symbol_gate_core::{Error, ErrorCode, Result};
 
 use crate::cli::VerifyArgs;
 use crate::commands::{plural, workspace, Ctx};
 use crate::json::Outcome;
 
-/// Check current source against signed approval evidence.
+/// Ask, for every symbol, whether a trusted key signed its current declaration.
+///
+/// Everything this needs is the repository and a key from outside it. There is
+/// no server, no session and no sequence number in the answer, which is what
+/// makes it something CI can run against a fresh clone.
 pub fn run(ctx: &Ctx, args: &VerifyArgs) -> Result<Outcome> {
     let workspace = workspace()?;
 
@@ -35,26 +39,17 @@ pub fn run(ctx: &Ctx, args: &VerifyArgs) -> Result<Outcome> {
     };
 
     ctx.progress("rerunning extractors");
-    let outcome: VerificationOutcome = workspace.verify(
-        &trusted,
-        &VerifyOptions {
-            min_sequence: args.min_sequence,
-            expect_surface: args.expect_surface.clone(),
-        },
-    )?;
+    let outcome: VerificationOutcome = workspace.verify(&trusted)?;
 
-    let lines = vec![
-        format!(
-            "verified {} #{}",
-            &outcome.surface_digest[..12.min(outcome.surface_digest.len())],
-            outcome.sequence
-        ),
-        format!(
-            "key {} from {}",
-            outcome.signature.fingerprint, outcome.signature.trusted_key_source
-        ),
-        format!("coverage: {}", plural(outcome.covered_files, "file", "files")),
-        outcome.proof_note.clone(),
-    ];
+    let mut lines = vec![format!(
+        "approved: {}",
+        plural(outcome.approved, "symbol", "symbols")
+    )];
+    for signer in &outcome.signers {
+        lines.push(format!("key {} from {}", signer.fingerprint, signer.trusted_key_source));
+    }
+    lines.push(format!("policy  {}", outcome.policy_digest));
+    lines.push(format!("coverage: {}", plural(outcome.covered_files, "file", "files")));
+    lines.push(outcome.proof_note.clone());
     Outcome::lines(&outcome, lines)
 }

@@ -1,9 +1,10 @@
 //! Nostr keys, events, and BIP-340 Schnorr signatures.
 //!
-//! Approval evidence is a NIP-01 event whose `content` is the canonical approval
-//! statement verbatim. The event is signed with a Nostr key — in the review web
-//! application through NIP-07, or headlessly through an external signer command.
-//! Symbol Gate never handles a private key.
+//! Approval evidence is a NIP-01 event whose `content` is **one symbol's
+//! declaration, verbatim** — the text a reviewer read — and whose `symbol` tag
+//! names the declaration it is about. The event is signed with a Nostr key,
+//! through NIP-07 in the review web application or through an external signer
+//! command headlessly. Symbol Gate never handles a private key.
 
 use k256::schnorr::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -20,11 +21,8 @@ use crate::error::{Error, ErrorCode, ErrorDetail, Result};
 /// cannot quietly become part of someone's feed.
 pub const APPROVAL_KIND: u32 = 29999;
 
-/// Tag name marking an event as Symbol Gate approval evidence.
-pub const MARKER_TAG: &str = "symbol-gate";
-
-/// Tag value marking the approval format this build produces and accepts.
-pub const MARKER_VERSION: &str = "v1";
+/// Tag naming the declaration an approval event is about.
+pub const MARKER_TAG: &str = "symbol";
 
 /// A Nostr x-only public key.
 ///
@@ -144,7 +142,7 @@ pub struct Event {
     pub kind: u32,
     /// Event tags.
     pub tags: Vec<Vec<String>>,
-    /// The canonical approval statement JSON, verbatim.
+    /// One symbol's declaration, verbatim.
     pub content: String,
     /// BIP-340 Schnorr signature over the event id, 128 lowercase hex.
     pub sig: String,
@@ -161,27 +159,29 @@ pub struct UnsignedEvent {
     pub created_at: u64,
     /// Event kind; always [`APPROVAL_KIND`].
     pub kind: u32,
-    /// Event tags, carrying the repository `d` tag and the Symbol Gate marker.
+    /// Event tags, carrying the `symbol` tag and nothing else.
     pub tags: Vec<Vec<String>>,
-    /// The canonical approval statement JSON, verbatim.
+    /// One symbol's declaration, verbatim.
     pub content: String,
 }
 
 impl UnsignedEvent {
-    /// Build the approval event for a repository and canonical statement.
+    /// Build the approval event for one symbol's declaration.
     ///
-    /// The `d` tag records which repository the approval is for. It carries no
-    /// protocol meaning at this kind — it is a plain tag, covered by the
-    /// signature, that makes cross-repository replay detectable.
-    pub fn approval(repository_id: &str, statement_json: &str, created_at: u64) -> UnsignedEvent {
+    /// The `symbol` tag is the readable path — `fava::BuildError` — and is what
+    /// makes a stored event findable. It carries no protocol meaning at this
+    /// kind; it is a plain tag, covered by the signature.
+    ///
+    /// There is deliberately no repository tag. A signature says a trusted key
+    /// approved this declaration text, and that is true wherever the text
+    /// appears. Scoping it to a repository would be claiming something the
+    /// signature does not establish.
+    pub fn approval(symbol: &str, declaration: &str, created_at: u64) -> UnsignedEvent {
         UnsignedEvent {
             created_at,
             kind: APPROVAL_KIND,
-            tags: vec![
-                vec!["d".to_string(), repository_id.to_string()],
-                vec![MARKER_TAG.to_string(), MARKER_VERSION.to_string()],
-            ],
-            content: statement_json.to_string(),
+            tags: vec![vec![MARKER_TAG.to_string(), symbol.to_string()]],
+            content: declaration.to_string(),
         }
     }
 
@@ -227,14 +227,6 @@ impl Event {
             .map(String::as_str)
     }
 
-    /// Whether the event carries the Symbol Gate marker tag.
-    pub fn has_marker(&self) -> bool {
-        self.tags.iter().any(|tag| {
-            tag.first().is_some_and(|n| n == MARKER_TAG)
-                && tag.get(1).is_some_and(|v| v == MARKER_VERSION)
-        })
-    }
-
     /// Recompute the NIP-01 event id from the event's own fields.
     pub fn computed_id(&self) -> String {
         crate::canonical::sha256_hex(&serialize_for_id(
@@ -246,7 +238,7 @@ impl Event {
         ))
     }
 
-    /// Check the event's structure, id, marker, and signature.
+    /// Check the event's structure, id, and signature.
     ///
     /// Does not consult the trusted key set; [`crate::signing::verify_event`]
     /// does that. Splitting them keeps "this event is internally sound" separate
@@ -260,15 +252,6 @@ impl Event {
                     "event kind {} is not a Symbol Gate approval (kind {APPROVAL_KIND}); a Nostr \
                      event signed for another purpose is not approval evidence",
                     self.kind
-                ),
-            ));
-        }
-        if !self.has_marker() {
-            return Err(Error::new(
-                ErrorCode::SignatureInvalid,
-                format!(
-                    "event carries no [{MARKER_TAG:?}, {MARKER_VERSION:?}] tag; a Nostr event \
-                     signed for another purpose is not approval evidence"
                 ),
             ));
         }
@@ -440,14 +423,17 @@ mod tests {
         assert!(err.message.contains("another purpose"), "{}", err.message);
     }
 
+    /// There is no protocol marker and no repository binding. Both were
+    /// considered and rejected: a signature says a trusted key approved this
+    /// declaration text, which is true wherever the text appears, and the kind
+    /// alone separates an approval from an ordinary note.
     #[test]
-    fn a_missing_marker_tag_is_not_approval() {
-        let key = test_key(17);
-        let mut unsigned = UnsignedEvent::approval("sg-abc", "hello", 1);
-        unsigned.tags = vec![vec!["d".into(), "sg-abc".into()]];
-        let event = sign(&key, &unsigned);
-        let err = event.check_self_consistent().unwrap_err();
-        assert!(err.message.contains("symbol-gate"), "{}", err.message);
+    fn an_approval_carries_the_symbol_tag_and_nothing_else() {
+        let event = approval_event(17);
+        assert_eq!(event.tags, vec![vec!["symbol".to_string(), "sg-abc".to_string()]]);
+        assert_eq!(event.tag("d"), None);
+        assert_eq!(event.tag("symbol-gate"), None);
+        event.check_self_consistent().expect("a kind 29999 event with a symbol tag is an approval");
     }
 
     #[test]
@@ -460,8 +446,8 @@ mod tests {
     }
 
     #[test]
-    fn the_repository_tag_is_readable() {
-        assert_eq!(approval_event(23).tag("d"), Some("sg-abc"));
+    fn the_symbol_tag_is_readable() {
+        assert_eq!(approval_event(23).tag("symbol"), Some("sg-abc"));
     }
 
     #[test]

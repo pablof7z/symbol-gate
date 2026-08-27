@@ -48,12 +48,10 @@ fn run(ctx: &Ctx, cli: &Cli) -> Result<Outcome> {
             // A bare `review` is the interactive entry point, not a usage error.
             None => commands::serve::serve(ctx, None, true),
         },
-        Command::Feedback(args) => commands::feedback::run(ctx, &args.command),
-        Command::Notes(args) => commands::notes::run(ctx, &args.command),
+        Command::Feedback => commands::feedback::run(ctx),
         Command::Verify(args) => commands::verify::run(ctx, args),
         Command::Trust(args) => commands::trust::run(ctx, &args.command),
         Command::Signer(args) => commands::signer::run(ctx, &args.command),
-        Command::Label(args) => commands::label::run(ctx, &args.command),
         Command::Serve(args) => commands::serve::run(ctx, args),
     }
 }

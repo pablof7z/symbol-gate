@@ -1582,7 +1582,7 @@ fn read_manifest(dir: &Path) -> Option<(String, String)> {
 /// Applied only when the indexer's declaration text said nothing. The defaults
 /// are language rules, not guesses: a TypeScript class member with no modifier
 /// is public, and a module-scope declaration is reachable only through `export`.
-fn visibility_from_prefix(prefix: &str, inside_type: bool) -> Visibility {
+fn visibility_from_prefix(prefix: &str, inside_type: bool, language: &str) -> Visibility {
     let tokens: Vec<&str> = prefix.split_whitespace().collect();
     for token in &tokens {
         match *token {
@@ -1593,7 +1593,15 @@ fn visibility_from_prefix(prefix: &str, inside_type: bool) -> Visibility {
         }
     }
     if inside_type {
-        Visibility::Public
+        // The default a member takes when it states nothing is a language rule
+        // and the two languages disagree. A TypeScript class member with no
+        // modifier is public; a Rust field or associated item without `pub` is
+        // private, and calling it public tells a reviewer something false about
+        // the API in the one place a tool exists to be truthful about it.
+        match language {
+            "rust" => Visibility::Private,
+            _ => Visibility::Public,
+        }
     } else if tokens.is_empty() {
         Visibility::Unspecified
     } else {
@@ -2023,7 +2031,7 @@ fn build_node(
                 .checked_sub(2)
                 .and_then(|at| parsed.descriptors.get(at))
                 .is_some_and(|d| d.suffix == DescriptorSuffix::Type);
-            visibility = visibility_from_prefix(&prefix, inside_type);
+            visibility = visibility_from_prefix(&prefix, inside_type, language);
         }
     }
     // A trait implementation's member takes the trait's visibility, and the

@@ -48,6 +48,8 @@ export type { VirtualWindow } from "./useVirtualRows";
 
 export {
   elideHiddenRows,
+  filterFromHiddenKinds,
+  hiddenKindsFor,
   isPolicyReviewable,
   kindsPresent,
   visibleRowKeys,

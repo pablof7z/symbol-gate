@@ -8,6 +8,8 @@ import typescriptApp from "../../fixtures/typescript-app.json";
 import { buildIndex, flattenAll } from "./rowModel";
 import {
   elideHiddenRows,
+  filterFromHiddenKinds,
+  hiddenKindsFor,
   isPolicyReviewable,
   kindsPresent,
   visibleRowKeys,
@@ -83,6 +85,44 @@ describe("kindsPresent", () => {
     const kinds = kindsPresent(session.nodes);
     const positions = kinds.map((k: SymbolKind) => SYMBOL_KINDS.indexOf(k));
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  });
+});
+
+describe("hiddenKindsFor and filterFromHiddenKinds", () => {
+  const kinds: SymbolKind[] = ["struct", "function", "method"];
+
+  it("round-trips an explicit selection through the hidden representation", () => {
+    const shown = new Set<SymbolKind>(["struct", "method"]);
+    const hidden = hiddenKindsFor(kinds, shown);
+    expect(hidden).toEqual(["function"]);
+    expect(filterFromHiddenKinds(kinds, hidden)).toEqual(shown);
+  });
+
+  it("stores no filter as no hidden kinds, and reads no hidden kinds back as no filter", () => {
+    expect(hiddenKindsFor(kinds, null)).toEqual([]);
+    expect(filterFromHiddenKinds(kinds, [])).toBeNull();
+    expect(filterFromHiddenKinds(kinds)).toBeNull();
+  });
+
+  it("does not record a kind that is not present, and ignores one on the way back", () => {
+    // "enum" was never a checkbox for this tree; excluding it from `shown`
+    // must not manufacture a stored exclusion for a kind that isn't there.
+    const shown = new Set<SymbolKind>(kinds);
+    expect(hiddenKindsFor(kinds, shown)).toEqual([]);
+
+    // A hidden list naming a kind the current session doesn't have (left over
+    // from a rescan, or another repository's tree) is simply inert.
+    expect(filterFromHiddenKinds(kinds, ["enum", "trait"])).toBeNull();
+  });
+
+  it("shows a kind the stored filter never named, including one that arrived after the filter was saved", () => {
+    // The filter was saved back when "method" did not exist in this tree yet.
+    const hidden = ["function"];
+    const restored = filterFromHiddenKinds(kinds, hidden);
+    expect(restored).not.toBeNull();
+    expect(restored?.has("method")).toBe(true);
+    expect(restored?.has("struct")).toBe(true);
+    expect(restored?.has("function")).toBe(false);
   });
 });
 

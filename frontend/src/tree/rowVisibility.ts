@@ -59,6 +59,53 @@ export function kindsPresent(nodes: readonly TreeNode[]): SymbolKind[] {
   return SYMBOL_KINDS.filter((kind) => present.has(kind));
 }
 
+/** Shared empty, so a filter with nothing hidden allocates nothing. */
+const NO_HIDDEN: readonly string[] = [];
+
+/**
+ * Convert `KindFilter`'s value (the *shown* set) to the *hidden* kinds, for
+ * persistence.
+ *
+ * Only kinds actually present are ever recorded: a kind that has since left
+ * the session has nothing to hide, and recording it anyway would let a stale
+ * exclusion outlive the thing it excluded for no reason.
+ *
+ * `null` (no filter) becomes `[]`, matching {@link filterFromHiddenKinds}'s
+ * reverse direction so the round trip is exact.
+ */
+export function hiddenKindsFor(
+  kinds: readonly SymbolKind[],
+  shown: ReadonlySet<SymbolKind> | null,
+): string[] {
+  if (shown === null) return [];
+  return kinds.filter((kind) => !shown.has(kind));
+}
+
+/**
+ * Convert stored *hidden* kinds back to `KindFilter`'s value (the *shown*
+ * set), against the kinds actually present in the current session.
+ *
+ * Storing the hidden kinds rather than the shown ones is what makes a kind
+ * that appears for the first time after a rescan visible by default: it was
+ * never named in the stored exclusion list, so it is not excluded by it. The
+ * alternative — storing what was shown — would silently hide any kind that
+ * did not exist yet when the filter was last saved, which is review work
+ * going unseen rather than a stale value sitting inert.
+ *
+ * Returns `null` (no filter) rather than an equivalent full set whenever
+ * nothing present is actually hidden, so an unfiltered session costs no
+ * allocation and reads the same as a filter that was never touched.
+ */
+export function filterFromHiddenKinds(
+  kinds: readonly SymbolKind[],
+  hidden: readonly string[] = NO_HIDDEN,
+): ReadonlySet<SymbolKind> | null {
+  if (hidden.length === 0) return null;
+  const excluded = new Set(hidden);
+  if (!kinds.some((kind) => excluded.has(kind))) return null;
+  return new Set(kinds.filter((kind) => !excluded.has(kind)));
+}
+
 /**
  * Whether the signed policy makes this symbol separately approvable at all.
  *

@@ -40,6 +40,7 @@ import type { InspectorSubject, InspectorTab } from "@/inspector";
 import { LabelEditor, LabelList } from "@/labels";
 import { NotesTab } from "@/notes";
 import { SearchPalette, useTypeNavigation } from "@/search";
+import { usePreference } from "@/state/preferences";
 import { useSelectedKey, useSelectedProjectedKey, useSelectionActions } from "@/state/selection";
 import type { FatalReason, SessionStore } from "@/state/session";
 import {
@@ -48,7 +49,7 @@ import {
   useSessionLifecycle,
   useSessionPhase,
 } from "@/state/session";
-import { KindFilter, kindsPresent, SymbolTree } from "@/tree";
+import { filterFromHiddenKinds, hiddenKindsFor, KindFilter, kindsPresent, SymbolTree } from "@/tree";
 
 import { BlockingState } from "./shell/BlockingState";
 import { Header } from "./shell/Header";
@@ -119,18 +120,47 @@ function ReviewShell({ store }: { store: SessionStore }) {
   const [tab, setTab] = useState<InspectorTab>("review");
   const feedbackRef = useRef<FeedbackComposerHandle>(null);
 
-  // Presentation only, not a preference: it narrows which real rows render and
-  // never touches a decision, `session.readiness`, or `Sign`. Deliberately not
-  // persisted (`src/state/preferences.ts` is a closed allow-list of exactly
-  // three things, and this is not one of them).
-  const [kindFilter, setKindFilter] = useState<ReadonlySet<SymbolKind> | null>(null);
-
   const nodeByKey = index?.nodeByKey ?? EMPTY_NODES_BY_KEY;
   const navigation = useTypeNavigation({ nodeByKey });
 
   const kinds = useMemo(
     () => kindsPresent(index?.nodes ?? EMPTY_NODES),
     [index],
+  );
+
+  // Presentation only: it narrows which real rows `SymbolTree` renders and
+  // never touches a decision, `session.readiness`, or `Sign`. It is
+  // nonetheless persisted (`src/state/preferences.ts`'s `kindFilters`),
+  // because a reviewer who has narrowed a large tree to the kinds they care
+  // about otherwise re-does that narrowing on every reload, and this app
+  // reloads often mid-review.
+  //
+  // Keyed by `session.repository.id`, one entry per repository in the single
+  // stored map: a filter tuned for one repository says nothing about another,
+  // and two repositories reviewed in two tabs must not overwrite each other's
+  // choice.
+  //
+  // Stored as the *hidden* kinds rather than the *shown* ones — see
+  // `hiddenKindsFor` / `filterFromHiddenKinds` in `tree/rowVisibility.ts` —
+  // so a kind that appears for the first time after a rescan is shown by
+  // default, since it was never named in the stored exclusion list, rather
+  // than hidden by a selection made before it existed. A stored kind that no
+  // longer exists in the session is simply inert; a kind newly arrived being
+  // invisible would be review work going unseen, which is the worse of the
+  // two failures.
+  const repositoryId = index?.session.repository.id ?? null;
+  const [kindFilters, setKindFilters] = usePreference("kindFilters");
+  const storedHiddenKinds = repositoryId === null ? undefined : kindFilters[repositoryId];
+  const kindFilter = useMemo(
+    () => filterFromHiddenKinds(kinds, storedHiddenKinds),
+    [kinds, storedHiddenKinds],
+  );
+  const setKindFilter = useCallback(
+    (next: ReadonlySet<SymbolKind> | null) => {
+      if (repositoryId === null) return;
+      setKindFilters({ ...kindFilters, [repositoryId]: hiddenKindsFor(kinds, next) });
+    },
+    [repositoryId, kinds, kindFilters, setKindFilters],
   );
 
   const selectKey = useCallback(

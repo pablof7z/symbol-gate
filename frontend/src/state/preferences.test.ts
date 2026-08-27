@@ -33,12 +33,16 @@ describe("round trip", () => {
     writePreference("splitWidthPercent", 48);
     writePreference("collapsedKeys", ["rust::pkg:a", "rust::pkg:a::Mod"]);
     writePreference("inspectorTab", "notes");
+    writePreference("kindFilters", { "sg-abc123": ["parameter", "enum_variant"] });
 
     resetPreferenceCacheForTests();
 
     expect(readPreference("splitWidthPercent")).toBe(48);
     expect(readPreference("collapsedKeys")).toEqual(["rust::pkg:a", "rust::pkg:a::Mod"]);
     expect(readPreference("inspectorTab")).toBe("notes");
+    expect(readPreference("kindFilters")).toEqual({
+      "sg-abc123": ["parameter", "enum_variant"],
+    });
   });
 
   it("clears everything", () => {
@@ -51,11 +55,12 @@ describe("round trip", () => {
 });
 
 describe("forbidden keys", () => {
-  it("allows exactly the three presentation keys", () => {
+  it("allows exactly the four presentation keys", () => {
     expect([...PREFERENCE_KEYS]).toEqual([
       "splitWidthPercent",
       "collapsedKeys",
       "inspectorTab",
+      "kindFilters",
     ]);
   });
 
@@ -97,6 +102,7 @@ describe("forbidden keys", () => {
     expect(Object.keys(loaded).sort()).toEqual([
       "collapsedKeys",
       "inspectorTab",
+      "kindFilters",
       "splitWidthPercent",
     ]);
     expect(JSON.stringify(loaded)).not.toContain("Tzt7k9QpX2mA");
@@ -109,6 +115,7 @@ describe("forbidden keys", () => {
     expect(Object.keys(persisted).sort()).toEqual([
       "collapsedKeys",
       "inspectorTab",
+      "kindFilters",
       "splitWidthPercent",
     ]);
   });
@@ -199,5 +206,29 @@ describe("corrupt storage", () => {
     resetPreferenceCacheForTests();
 
     expect(readPreference("splitWidthPercent")).toBe(DEFAULT_PREFERENCES.splitWidthPercent);
+  });
+
+  it("ignores a kindFilters value that is not a repository-keyed object", () => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ kindFilters: ["not", "a", "map"] }));
+    resetPreferenceCacheForTests();
+
+    expect(readPreference("kindFilters")).toEqual(DEFAULT_PREFERENCES.kindFilters);
+  });
+
+  it("drops a repository entry whose value is not an array, and non-string entries within one that is", () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        kindFilters: {
+          "sg-good": ["parameter", 7, null, "enum_variant"],
+          "sg-bad": "struct",
+        },
+      }),
+    );
+    resetPreferenceCacheForTests();
+
+    expect(readPreference("kindFilters")).toEqual({
+      "sg-good": ["parameter", "enum_variant"],
+    });
   });
 });

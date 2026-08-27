@@ -3,11 +3,12 @@
  *
  * ## What may live here
  *
- * Exactly three things, and the allow-list below is the enforcement:
+ * Exactly four things, and the allow-list below is the enforcement:
  *
  * - `splitWidthPercent` — the desktop panel divider position;
  * - `collapsedKeys` — which tree branches the reviewer collapsed;
- * - `inspectorTab` — the inspector tab that was open last.
+ * - `inspectorTab` — the inspector tab that was open last;
+ * - `kindFilters` — the tree's kind filter, one entry per repository id.
  *
  * ## What may never live here
  *
@@ -43,10 +44,24 @@ export interface Preferences {
   collapsedKeys: string[];
   /** Value of the inspector tab that was open last. */
   inspectorTab: string;
+  /**
+   * The tree's kind filter, keyed by `session.repository.id`.
+   *
+   * Each entry is the kinds *hidden* from that repository's tree, not the
+   * kinds shown — see `tree/rowVisibility.ts`'s `hiddenKindsFor` /
+   * `filterFromHiddenKinds` for why. A repository with no entry, or an empty
+   * array, has no filter applied.
+   */
+  kindFilters: Record<string, string[]>;
 }
 
 /** The allow-list, at runtime. Anything not named here is rejected. */
-export const PREFERENCE_KEYS = ["splitWidthPercent", "collapsedKeys", "inspectorTab"] as const;
+export const PREFERENCE_KEYS = [
+  "splitWidthPercent",
+  "collapsedKeys",
+  "inspectorTab",
+  "kindFilters",
+] as const;
 
 /** A key that may be stored. */
 export type PreferenceKey = (typeof PREFERENCE_KEYS)[number];
@@ -56,6 +71,7 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   splitWidthPercent: 62,
   collapsedKeys: [],
   inspectorTab: "review",
+  kindFilters: {},
 });
 
 /**
@@ -165,6 +181,18 @@ function loadFromStorage(): Partial<Preferences> {
   const tab = record["inspectorTab"];
   if (typeof tab === "string") {
     out.inspectorTab = tab;
+  }
+
+  const kindFilters = record["kindFilters"];
+  if (typeof kindFilters === "object" && kindFilters !== null && !Array.isArray(kindFilters)) {
+    const byRepository: Record<string, string[]> = {};
+    for (const [repositoryId, hidden] of Object.entries(kindFilters as Record<string, unknown>)) {
+      if (!Array.isArray(hidden)) continue;
+      byRepository[repositoryId] = hidden.filter(
+        (entry): entry is string => typeof entry === "string",
+      );
+    }
+    out.kindFilters = byRepository;
   }
 
   return out;

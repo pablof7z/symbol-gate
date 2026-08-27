@@ -11,7 +11,7 @@ import { expect, test } from "../harness/test.ts";
 
 test("the app loads the session over the real protocol", async ({ app, stub }) => {
   await expect(app.tree.root).toBeVisible();
-  await expect(app.repositoryName).toHaveText("nostr-mesh-protocol");
+  await expect(app.repositoryName).toHaveText(stub.session.view.repository.display_name);
 
   const session = stub.requestsTo("/session");
   expect(session.length).toBeGreaterThan(0);

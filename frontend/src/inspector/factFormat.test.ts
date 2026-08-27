@@ -3,11 +3,8 @@ import { describe, expect, it } from "vitest";
 import type { TypeReference } from "./deps";
 import {
   ABSENT_VALUE_TEXT,
-  CANONICAL_FIELD_LABELS,
   buildTypeResolver,
-  fieldLabel,
   firstResolver,
-  isKnownField,
   kindLabel,
   resolveNothing,
   toFactSpans,
@@ -19,29 +16,6 @@ const resolved = (text: string, key: string): TypeReference => ({
   role: "declared_type",
   text,
   target: { kind: "resolved", symbol_key: key },
-});
-
-describe("fieldLabel", () => {
-  it("gives the design's short labels for the dotted shape fields", () => {
-    expect(fieldLabel("shape.declared_type")).toBe("parameter type");
-    expect(fieldLabel("shape.return_type")).toBe("return type");
-    expect(fieldLabel("shape.payload")).toBe("payload");
-    expect(fieldLabel("parent_key")).toBe("parent");
-    expect(fieldLabel("visibility")).toBe("visibility");
-    expect(fieldLabel("summary")).toBe("summary");
-  });
-
-  it("renders an unknown field as itself rather than dropping it", () => {
-    expect(isKnownField("shape.never_heard_of_it")).toBe(false);
-    expect(fieldLabel("shape.never_heard_of_it")).toBe("shape.never_heard_of_it");
-    expect(fieldLabel("")).toBe("");
-  });
-
-  it("never maps a field to an empty label", () => {
-    for (const label of Object.values(CANONICAL_FIELD_LABELS)) {
-      expect(label.length).toBeGreaterThan(0);
-    }
-  });
 });
 
 describe("absent values", () => {

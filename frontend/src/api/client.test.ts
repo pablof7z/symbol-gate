@@ -39,22 +39,14 @@ function signedEvent(): SignedEvent {
     pubkey: "b".repeat(64),
     kind: 29999,
     created_at: 1_735_689_600,
-    tags: [
-      ["d", "sg-1"],
-      ["symbol-gate", "v1"],
-    ],
-    content: '{\n  "format_version": 1\n}',
+    tags: [["symbol", "nmp-nip29::relay::RelayUrl"]],
+    content: "pub struct RelayUrl",
     sig: "c".repeat(128),
   };
 }
 
-const OK_MUTATION = {
-  schema_version: 1,
-  api_version: 1,
-  revision: 8,
-  item: null,
-  session_replaced: true,
-};
+const OK_SIGN = { schema_version: 1, api_version: 1, stored: 1, note: "Stored, not verified." };
+const OK_ASK = { schema_version: 1, api_version: 1, note: "Run symbol-gate ask." };
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
@@ -77,105 +69,53 @@ function headerOf(init: RequestInit, name: string): string | undefined {
   return (init.headers as Record<string, string>)[name];
 }
 
+describe("the endpoint set", () => {
+  it("is exactly the four the protocol defines", () => {
+    // Every route the decision layer needed is gone, and none of them may come
+    // back by accident: a client that could still reach one would be a client
+    // that still had somewhere to record a decision.
+    expect(Object.keys(client.reviewApi).sort()).toEqual(["ask", "getSession", "rescan", "sign"]);
+  });
+});
+
 describe("request shape", () => {
   const invocations: Array<[string, () => Promise<unknown>]> = [
     ["getSession", () => client.getSession()],
-    ["getSymbol", () => client.getSymbol("rust::pkg:a")],
-    ["getNote", () => client.getNote("rust::pkg:a")],
-    [
-      "getPresets",
-      () => {
-        fetchMock.mockResolvedValueOnce(
-          jsonResponse({ schema_version: 1, api_version: 1, presets: [] }),
-        );
-        return client.getPresets();
-      },
-    ],
-    [
-      "approveItem",
-      () => {
-        fetchMock.mockResolvedValueOnce(jsonResponse(OK_MUTATION));
-        return client.approveItem({ item_id: "i1", item_digest: "d1", session_revision: 3 });
-      },
-    ],
-    [
-      "unapproveItem",
-      () => {
-        fetchMock.mockResolvedValueOnce(jsonResponse(OK_MUTATION));
-        return client.unapproveItem({ item_id: "i1", item_digest: "d1", session_revision: 3 });
-      },
-    ],
-    [
-      "requestFeedback",
-      () => {
-        fetchMock.mockResolvedValueOnce(jsonResponse(OK_MUTATION));
-        return client.requestFeedback(
-          { item_id: "i1", item_digest: "d1", session_revision: 3 },
-          "needs a better name",
-        );
-      },
-    ],
-    [
-      "clearFeedback",
-      () => {
-        fetchMock.mockResolvedValueOnce(jsonResponse(OK_MUTATION));
-        return client.clearFeedback({ item_id: "i1", item_digest: "d1", session_revision: 3 });
-      },
-    ],
-    [
-      "saveNote",
-      () =>
-        client.saveNote({ symbol_key: "rust::pkg:a", base_revision: null, body: "# note" }),
-    ],
-    [
-      "setLabels",
-      () => {
-        fetchMock.mockResolvedValueOnce(jsonResponse(OK_MUTATION));
-        return client.setLabels({ session_revision: 3, symbol_key: "rust::pkg:a", values: ["x"] });
-      },
-    ],
-    [
-      "savePresets",
-      () => {
-        fetchMock.mockResolvedValueOnce(
-          jsonResponse({ schema_version: 1, api_version: 1, presets: [] }),
-        );
-        return client.savePresets([{ id: "p1", text: "Add examples." }]);
-      },
-    ],
     [
       "rescan",
       () => {
-        fetchMock.mockResolvedValueOnce(jsonResponse(OK_MUTATION));
+        fetchMock.mockResolvedValueOnce(
+          jsonResponse({ schema_version: 1, api_version: 1, state: "blocked" }),
+        );
         return client.rescan();
       },
     ],
     [
       "sign",
       () => {
-        fetchMock.mockResolvedValueOnce(
-          jsonResponse({ state: "signer_failed", message: "the signer declined" }),
-        );
-        return client.sign({
-          session_revision: 3,
-          event: signedEvent(),
-          accept_baseline: false,
-          accept_policy_change: false,
-        });
+        fetchMock.mockResolvedValueOnce(jsonResponse(OK_SIGN));
+        return client.sign({ events: [signedEvent()] });
+      },
+    ],
+    [
+      "ask",
+      () => {
+        fetchMock.mockResolvedValueOnce(jsonResponse(OK_ASK));
+        return client.ask({ symbol: "nmp-nip29::relay::RelayUrl", question: "why this name?" });
       },
     ],
   ];
 
-  it.each(invocations)("%s sends the API version header and no Authorization header", async (
-    _name,
-    run,
-  ) => {
-    await run();
-    const [, init] = lastCall();
+  it.each(invocations)(
+    "%s sends the API version header and no Authorization header",
+    async (_name, run) => {
+      await run();
+      const [, init] = lastCall();
 
-    expect(headerOf(init, "X-Symbol-Gate-Api")).toBe("1");
-    expect(headerOf(init, "Authorization")).toBeUndefined();
-  });
+      expect(headerOf(init, "X-Symbol-Gate-Api")).toBe("1");
+      expect(headerOf(init, "Authorization")).toBeUndefined();
+    },
+  );
 
   it.each(invocations)("%s uses a relative same-origin path", async (_name, run) => {
     await run();
@@ -188,17 +128,17 @@ describe("request shape", () => {
     expect(init.mode).toBe("same-origin");
   });
 
-  it.each(invocations)("%s omits credentials, disables caching, and refuses redirects", async (
-    _name,
-    run,
-  ) => {
-    await run();
-    const [, init] = lastCall();
+  it.each(invocations)(
+    "%s omits credentials, disables caching, and refuses redirects",
+    async (_name, run) => {
+      await run();
+      const [, init] = lastCall();
 
-    expect(init.credentials).toBe("omit");
-    expect(init.cache).toBe("no-store");
-    expect(init.redirect).toBe("error");
-  });
+      expect(init.credentials).toBe("omit");
+      expect(init.cache).toBe("no-store");
+      expect(init.redirect).toBe("error");
+    },
+  );
 
   it("passes an AbortSignal through on reads", async () => {
     const controller = new AbortController();
@@ -216,46 +156,39 @@ describe("request shape", () => {
     expect(headerOf(init, "Content-Type")).toBeUndefined();
   });
 
-  it("sends the exact item digest and session revision on an item mutation", async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(OK_MUTATION));
-    await client.approveItem({ item_id: "i9", item_digest: "sha256:abc", session_revision: 12 });
+  it("sends the signed events verbatim, and nothing else", async () => {
+    // The event id is the SHA-256 of the NIP-01 serialization of exactly these
+    // values. Adding a field, reordering `tags`, or re-serializing `content`
+    // would produce a body whose signature covers different bytes.
+    const event = signedEvent();
+    fetchMock.mockResolvedValueOnce(jsonResponse(OK_SIGN));
+    await client.sign({ events: [event] });
+    const [, init] = lastCall();
+
+    expect(JSON.parse(init.body as string)).toEqual({ events: [event] });
+  });
+
+  it("carries no session revision, digest, or confirmation on a sign", async () => {
+    // There is no session state to be stale against and nothing to confirm.
+    // An event that matches no declaration is inert, so the server has nothing
+    // to refuse and a refusal would establish nothing.
+    fetchMock.mockResolvedValueOnce(jsonResponse(OK_SIGN));
+    await client.sign({ events: [signedEvent()] });
+    const [, init] = lastCall();
+
+    const body = JSON.parse(init.body as string) as Record<string, unknown>;
+    expect(Object.keys(body)).toEqual(["events"]);
+  });
+
+  it("sends the readable symbol path and the question on an ask", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(OK_ASK));
+    await client.ask({ symbol: "nmp-nip29::relay::RelayUrl", question: "why this name?" });
     const [, init] = lastCall();
 
     expect(JSON.parse(init.body as string)).toEqual({
-      item_id: "i9",
-      item_digest: "sha256:abc",
-      session_revision: 12,
+      symbol: "nmp-nip29::relay::RelayUrl",
+      question: "why this name?",
     });
-  });
-});
-
-describe("query encoding", () => {
-  // Canonical keys contain every character that would otherwise truncate or
-  // split a URL.
-  const key = "rust::pkg:nmp/relay#RelayUrl%3Cinner%3E::mèthode";
-
-  it("percent-encodes a canonical key round-trip on GET /symbol", async () => {
-    await client.getSymbol(key);
-    const [url] = lastCall();
-
-    expect(url).toBe(`/api/v1/symbol?key=${encodeURIComponent(key)}`);
-    // The path must not be split, the fragment must not begin, and the literal
-    // must not survive.
-    expect(url.slice("/api/v1/symbol?key=".length)).not.toContain("/");
-    expect(url).not.toContain("#");
-    expect(url.split("?")[0]).toBe("/api/v1/symbol");
-
-    const parsed = new URL(url, "http://127.0.0.1:9999");
-    expect(parsed.searchParams.get("key")).toBe(key);
-  });
-
-  it("percent-encodes a canonical key round-trip on GET /notes", async () => {
-    await client.getNote(key);
-    const [url] = lastCall();
-
-    const parsed = new URL(url, "http://127.0.0.1:9999");
-    expect(parsed.pathname).toBe("/api/v1/notes");
-    expect(parsed.searchParams.get("key")).toBe(key);
   });
 });
 
@@ -268,10 +201,8 @@ describe("error envelope parsing", () => {
     [403, "origin_rejected", "other"],
     [400, "incompatible_version", "incompatible_version"],
     [409, "session_stale", "stale"],
-    [409, "note_stale", "stale"],
     [404, "not_found", "other"],
-    [422, "summary_missing", "other"],
-    [502, "signer_failed", "other"],
+    [413, "payload_too_large", "other"],
     [500, "internal", "other"],
   ];
 
@@ -289,18 +220,12 @@ describe("error envelope parsing", () => {
     expect(typeof thrown).not.toBe("string");
   });
 
-  it("gives a stale write its own class for both codes", async () => {
+  it("gives a stale write its own class", async () => {
     fetchMock.mockResolvedValueOnce(errorResponse(409, "session_stale"));
-    const sessionStale = await client
-      .approveItem({ item_id: "i1", item_digest: "d1", session_revision: 1 })
+    const thrown = await client
+      .sign({ events: [signedEvent()] })
       .catch((error: unknown) => error);
-    expect(sessionStale).toBeInstanceOf(StaleWriteError);
-
-    fetchMock.mockResolvedValueOnce(errorResponse(409, "note_stale"));
-    const noteStale = await client
-      .saveNote({ symbol_key: "k", base_revision: "r", body: "b" })
-      .catch((error: unknown) => error);
-    expect(noteStale).toBeInstanceOf(StaleWriteError);
+    expect(thrown).toBeInstanceOf(StaleWriteError);
   });
 
   it("gives incompatible_version its own class", async () => {
@@ -317,12 +242,12 @@ describe("error envelope parsing", () => {
           schema_version: 1,
           api_version: 1,
           error: {
-            code: "summary_missing",
-            message: "That symbol has no summary.",
+            code: "malformed",
+            message: "That request body was not an event batch.",
             details: [{ kind: "symbol", value: "rust::pkg:a::Type" }],
           },
         },
-        422,
+        400,
       ),
     );
 
@@ -355,50 +280,30 @@ describe("error envelope parsing", () => {
 });
 
 describe("retry policy", () => {
-  it("never retries a mutation on HTTP 500", async () => {
+  it("never retries a sign on HTTP 500", async () => {
+    // A retried sign would write the reviewer's events into the repository a
+    // second time. They would be duplicates rather than forgeries, but the
+    // store is append-only and nothing removes them.
     fetchMock.mockResolvedValue(errorResponse(500, "internal"));
 
-    await client
-      .approveItem({ item_id: "i1", item_digest: "d1", session_revision: 1 })
-      .catch(() => undefined);
+    await client.sign({ events: [signedEvent()] }).catch(() => undefined);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("never retries a mutation on a transport failure", async () => {
-    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
-
-    const error = await client
-      .approveItem({ item_id: "i1", item_digest: "d1", session_revision: 1 })
-      .catch((e: unknown) => e);
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(error).toBeInstanceOf(TransportError);
-  });
-
-  it("never retries any other mutation", async () => {
     const mutations: Array<() => Promise<unknown>> = [
-      () => client.unapproveItem({ item_id: "i", item_digest: "d", session_revision: 1 }),
-      () => client.clearFeedback({ item_id: "i", item_digest: "d", session_revision: 1 }),
-      () => client.requestFeedback({ item_id: "i", item_digest: "d", session_revision: 1 }, "m"),
-      () => client.saveNote({ symbol_key: "k", base_revision: null, body: "b" }),
-      () => client.setLabels({ session_revision: 1, symbol_key: "k", values: [] }),
-      () => client.savePresets([]),
+      () => client.sign({ events: [signedEvent()] }),
+      () => client.ask({ symbol: "k", question: "why?" }),
       () => client.rescan(),
-      () =>
-        client.sign({
-          session_revision: 1,
-          event: signedEvent(),
-          accept_baseline: true,
-          accept_policy_change: false,
-        }),
     ];
 
     for (const run of mutations) {
       fetchMock.mockClear();
       fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
-      await run().catch(() => undefined);
+      const error = await run().catch((e: unknown) => e);
       expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(error).toBeInstanceOf(TransportError);
     }
   });
 
@@ -436,21 +341,5 @@ describe("query confinement", () => {
     expect(error.message).toContain("/api/v1/events");
     expect(error.message).not.toContain("foo=bar");
     expect(error.message).not.toContain("?");
-  });
-});
-
-describe("presets envelope", () => {
-  it("unwraps the presets array", async () => {
-    fetchMock.mockResolvedValueOnce(
-      jsonResponse({
-        schema_version: 1,
-        api_version: 1,
-        presets: [{ id: "p1", text: "Add examples to illustrate this further." }],
-      }),
-    );
-
-    await expect(client.getPresets()).resolves.toEqual([
-      { id: "p1", text: "Add examples to illustrate this further." },
-    ]);
   });
 });

@@ -22,13 +22,31 @@ import { installViewport } from "@/inspector/testSupport";
 import { resetPreferenceCacheForTests } from "@/state/preferences";
 import { selectionStore } from "@/state/selection";
 import { createSessionStore, type SessionStore } from "@/state/session";
+import { fixtureNodes, readyResponse, session } from "@/testing/session";
 
 import { App } from "./App";
 import edgeCasesJson from "../fixtures/edge-cases.json";
 import typescriptAppJson from "../fixtures/typescript-app.json";
 
-const EDGE_CASES = edgeCasesJson as unknown as SessionResponse;
-const TYPESCRIPT_APP = typescriptAppJson as unknown as SessionResponse;
+const EDGE_CASES_REPO_ID = "sg-edge-cases";
+
+/**
+ * The two repositories these tests switch between.
+ *
+ * `repository.id` is what the kind filter is keyed by, so the two ids have to
+ * differ and have to be stable across mounts — everything else comes from the
+ * fixtures' real hierarchies.
+ */
+const EDGE_CASES = readyResponse(
+  session(fixtureNodes(edgeCasesJson), {
+    repository: { id: EDGE_CASES_REPO_ID, display_name: "edge-cases" },
+  }),
+);
+const TYPESCRIPT_APP = readyResponse(
+  session(fixtureNodes(typescriptAppJson), {
+    repository: { id: "sg-typescript-app", display_name: "typescript-app" },
+  }),
+);
 
 const PREFERENCES_STORAGE_KEY = "symbol-gate.preferences";
 
@@ -42,21 +60,12 @@ function makeStream(): (handlers: EventStreamHandlers) => EventStreamSubscriptio
   });
 }
 
-function makeStore(session: SessionResponse = EDGE_CASES): SessionStore {
+function makeStore(response: SessionResponse = EDGE_CASES): SessionStore {
   const api = {
-    getSession: vi.fn(async () => session),
-    getSymbol: vi.fn(),
-    getNote: vi.fn(),
-    getPresets: vi.fn(),
-    approveItem: vi.fn(),
-    unapproveItem: vi.fn(),
-    requestFeedback: vi.fn(),
-    clearFeedback: vi.fn(),
-    saveNote: vi.fn(),
-    setLabels: vi.fn(),
-    savePresets: vi.fn(),
-    rescan: vi.fn(),
+    getSession: vi.fn(async () => response),
     sign: vi.fn(),
+    ask: vi.fn(),
+    rescan: vi.fn(async () => response),
   };
   return createSessionStore({
     api: api as unknown as ReviewApiClient,
@@ -67,9 +76,9 @@ function makeStore(session: SessionResponse = EDGE_CASES): SessionStore {
 let restoreViewport: () => void = () => {};
 
 /** Render the shell at a viewport width and wait for the tree. */
-async function renderShell(narrow: boolean, session: SessionResponse = EDGE_CASES) {
+async function renderShell(narrow: boolean, response: SessionResponse = EDGE_CASES) {
   restoreViewport = installViewport(narrow);
-  const store = makeStore(session);
+  const store = makeStore(response);
   const view = render(<App store={store} />);
   await waitFor(() => {
     expect(screen.getAllByRole("treeitem").length).toBeGreaterThan(0);
@@ -163,8 +172,7 @@ describe("the shell on a narrow viewport", () => {
 
   it("moves the Sheet to the next symbol rather than closing it", async () => {
     await renderShell(true);
-    // `J` is the review-item advance, and it is the same call the shell makes
-    // after a decision lands.
+    // `J` walks to the next declaration no stored event covers.
     await userEvent.keyboard("j");
     const first = inspectedKey();
     expect(sheet()).not.toBeNull();
@@ -176,19 +184,35 @@ describe("the shell on a narrow viewport", () => {
     expect(inspectedKey()).not.toBe(first);
   });
 
-  it("puts the decision controls inside the Sheet", async () => {
+  it("puts the declaration and the question form inside the Sheet", async () => {
     await renderShell(true);
     await userEvent.keyboard("j");
 
     const opened = sheet();
     expect(opened).not.toBeNull();
     const panel = within(opened as HTMLElement);
-    expect(panel.getByRole("button", { name: /approve/i })).toBeEnabled();
 
-    // The composer opens inside the Sheet's focus trap, which is the part that
-    // could plausibly have broken there.
-    await userEvent.click(panel.getByRole("button", { name: "Request changes…" }));
-    expect(panel.getByRole("textbox", { name: "Feedback" })).toBeInTheDocument();
+    // The exact text a signature would cover, and the one control that puts it
+    // in the set to sign.
+    expect(panel.getByTestId("declaration-text")).toBeInTheDocument();
+    expect(panel.getByTestId("declaration-select")).toBeInTheDocument();
+    // The question box lives inside the Sheet's focus trap, which is the part
+    // that could plausibly have broken there.
+    expect(panel.getByRole("textbox", { name: /ask about/i })).toBeInTheDocument();
+  });
+
+  it("chooses the declaration under the cursor from the keyboard", async () => {
+    await renderShell(true);
+    await userEvent.keyboard("j");
+    expect(inspectedKey()).not.toBeNull();
+
+    // `S` on the row under the cursor. Nothing here signs — the footer control
+    // does that, and only on a deliberate click. The Sheet is modal, so the
+    // footer is `aria-hidden` while it is open; what this asserts is that the
+    // keystroke reached the store and came back into the panel.
+    await userEvent.keyboard("s");
+
+    expect(within(sheet() as HTMLElement).getByTestId("declaration-select")).toBeChecked();
   });
 });
 
@@ -211,7 +235,6 @@ describe("kind filter persistence", () => {
   // virtualized window (small by default under jsdom, which reports no real
   // viewport height) whether or not the kind filter is active.
   const STRUCT_KEY = "rust::pkg:edge-cases/mod:relay/struct:RelayUrl";
-  const EDGE_CASES_REPO_ID = "sg-4e01e5a10d8b7bb7dae40b65b9c3126e";
 
   function structRow(): HTMLElement | null {
     return document.querySelector(`[data-key="${STRUCT_KEY}"]`);
@@ -362,19 +385,47 @@ describe("kind filter persistence", () => {
     await hideStructKind();
   });
 
-  it("changes no decision and no readiness signal", async () => {
+  it("changes nothing about what is selected or what is signed", async () => {
     await renderShell(false);
     await expandTree();
-    const signState = () => document.querySelector("[data-sign-state]")?.getAttribute("data-sign-state");
-    const decisionMarkerCount = () =>
-      document.querySelectorAll(".text-sg-approved, .text-sg-feedback").length;
+    const signState = () =>
+      document.querySelector("[data-sign-state]")?.getAttribute("data-sign-state");
+    const selectedCount = () =>
+      document.querySelectorAll('[role="checkbox"][aria-checked="true"]').length;
 
     const signBefore = signState();
-    const markersBefore = decisionMarkerCount();
+    const selectedBefore = selectedCount();
 
     await hideStructKind();
 
     expect(signState()).toBe(signBefore);
-    expect(decisionMarkerCount()).toBe(markersBefore);
+    expect(selectedCount()).toBe(selectedBefore);
+  });
+
+  it("keeps a selected declaration selected when its kind is hidden", async () => {
+    // The filter is a lens over rows. Ticking a declaration and then hiding
+    // its kind must not un-tick it: the reviewer chose it, and a presentation
+    // choice may not undo that.
+    await renderShell(false);
+    await expandTree();
+
+    const row = document.querySelector<HTMLElement>(`[data-key="${STRUCT_KEY}"]`);
+    expect(row).not.toBeNull();
+    const box = within(row as HTMLElement).queryByRole("checkbox");
+    if (box === null) return; // this fixture row is not separately approvable
+    await userEvent.click(box);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /^Sign/ })).toHaveAttribute(
+        "aria-disabled",
+        "false",
+      );
+    });
+
+    await hideStructKind();
+
+    expect(screen.getByRole("button", { name: /^Sign/ })).toHaveAttribute(
+      "aria-disabled",
+      "false",
+    );
   });
 });

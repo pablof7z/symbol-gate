@@ -1,36 +1,47 @@
 /**
- * Parameters and variants are read on the symbol that declares them.
+ * The parts of a declaration are read on the declaration that contains them.
  *
- * They are not review items and have no row of their own, so this panel is the
- * only place a reviewer can see a parameter's name, its type, or the prose the
- * author wrote about it. A test that only proved the names render would miss
- * the point: the descriptions are the reason the section exists.
+ * A parameter, a variant and a field have no row of their own and nothing of
+ * their own to sign — they sit inside the owner's signed text — so this panel
+ * is the only place a reviewer sees a parameter's name, its type, or the prose
+ * the author wrote about it. A test that only proved the names render would
+ * miss the point: the descriptions are the reason the section exists.
  */
 
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import { fixtureNodes, member as makeMember } from "@/testing/session";
+
 import rustNip29 from "../../fixtures/rust-nip29.json";
-import { SymbolMembers, memberKindFor, selectMembers } from "./SymbolMembers";
-import type { SessionFixture, TreeNode } from "./testSupport";
+import { SymbolMembers, membersHeading } from "./SymbolMembers";
+import type { MemberView, TreeNode } from "./testSupport";
 
-const fixture = rustNip29 as unknown as SessionFixture;
-const nodes = fixture.session.nodes;
+const nodes = fixtureNodes(rustNip29);
 
-/** Three documented parameters, and a receiver the extractor no longer emits. */
+/** Three documented parameters. */
 const SEND = "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send";
 const MEMBERSHIP = "rust::pkg:nmp-nip29/mod:group/enum:Membership";
-/** Carries a lifetime parameter, a type parameter and two fields. */
-const CURSOR = "rust::pkg:nmp-nip29/mod:cursor/struct:Cursor";
 
-function childrenOf(key: string): TreeNode[] {
-  return nodes.filter((node) => node.parent_key === key);
-}
-
-function nodeFor(key: string): TreeNode {
-  const found = nodes.find((node) => node.key === key);
-  if (found === undefined) throw new Error(`fixture has no node ${key}`);
-  return found;
+/**
+ * The members of one fixture node, as the server would fold them in.
+ *
+ * `hosts_member` in the core decides this; here it is approximated by kind so
+ * the panel is exercised against real extractor output. What is asserted is
+ * how a member renders, never which members exist.
+ */
+function membersOf(key: string, kinds: readonly TreeNode["kind"][]): MemberView[] {
+  return nodes
+    .filter((node) => node.parent_key === key && kinds.includes(node.kind))
+    .map((node) =>
+      makeMember(node.key, {
+        name: node.name,
+        kind: node.kind,
+        shape: node.shape,
+        summary: node.summary,
+        type_references: node.type_references,
+      }),
+    );
 }
 
 /** The rendered text of one member row, whitespace-collapsed. */
@@ -42,42 +53,29 @@ function memberText(key: string): string {
   return (row.textContent ?? "").replace(/\s+/g, " ").trim();
 }
 
-function renderFor(key: string) {
-  const subject = nodeFor(key);
-  return render(<SymbolMembers subjectKind={subject.kind} candidates={childrenOf(key)} />);
-}
-
-describe("which symbols own members", () => {
-  it("gives a callable its parameters", () => {
-    expect(memberKindFor("function")).toBe("parameter");
-    expect(memberKindFor("method")).toBe("parameter");
-    expect(memberKindFor("constructor")).toBe("parameter");
+describe("membersHeading", () => {
+  it("names a homogeneous list by what it holds", () => {
+    expect(membersHeading([makeMember("a", { kind: "parameter" })])).toBe("Parameters");
+    expect(membersHeading([makeMember("a", { kind: "enum_variant" })])).toBe("Variants");
+    expect(membersHeading([makeMember("a", { kind: "field" })])).toBe("Fields");
   });
 
-  it("gives an enum its variants", () => {
-    expect(memberKindFor("enum")).toBe("enum_variant");
-    expect(memberKindFor("union")).toBe("enum_variant");
-  });
-
-  it("gives a struct, module or field none", () => {
-    // A field is a declaration in its own right and keeps its own row and its
-    // own decision. Folding it in here would hide a reviewable name.
-    for (const kind of ["struct", "class", "module", "trait", "field", "constant"] as const) {
-      expect(memberKindFor(kind), kind).toBeNull();
-    }
-  });
-
-  it("takes only the owned kind, never every child", () => {
-    const cursor = nodeFor(CURSOR);
-    const kinds = childrenOf(CURSOR).map((child) => child.kind);
-    expect(kinds).toContain("field");
-    expect(selectMembers(cursor.kind, childrenOf(CURSOR))).toEqual([]);
+  it("calls a mix parts, rather than inventing two sections", () => {
+    // A Rust function with both parameters and type parameters is one
+    // declaration with two sorts of part. Two sections would imply two things
+    // to approve, and there is only ever one.
+    expect(
+      membersHeading([
+        makeMember("a", { kind: "parameter" }),
+        makeMember("b", { kind: "type_parameter" }),
+      ]),
+    ).toBe("Parts");
   });
 });
 
 describe("a callable's parameters", () => {
   it("names each parameter, its type, and what the author said about it", () => {
-    renderFor(SEND);
+    render(<SymbolMembers members={membersOf(SEND, ["parameter"])} />);
     const section = screen.getByRole("region", { name: "Parameters" });
     const rows = within(section).getAllByTestId("symbol-member");
     expect(rows).toHaveLength(3);
@@ -95,33 +93,26 @@ describe("a callable's parameters", () => {
     );
   });
 
-  it("keeps declaration order, which is what the signature means", () => {
-    renderFor(SEND);
-    const shown = screen
-      .getAllByTestId("symbol-member")
-      .map((row) => row.dataset.memberKey ?? "");
-    const declared = childrenOf(SEND)
-      .filter((child) => child.kind === "parameter")
-      .map((child) => child.key);
-    expect(shown).toEqual(declared);
+  it("keeps the server's order, which is what the signature means", () => {
+    const members = membersOf(SEND, ["parameter"]);
+    render(<SymbolMembers members={members} />);
+    const shown = screen.getAllByTestId("symbol-member").map((row) => row.dataset.memberKey ?? "");
+    expect(shown).toEqual(members.map((m) => m.key));
   });
 
   it("says so when a parameter carries no prose, rather than showing a blank line", () => {
-    const undocumented = nodes.filter(
-      (node) => node.kind === "parameter" && (node.summary === null || node.summary === ""),
+    render(
+      <SymbolMembers
+        members={[makeMember("fn:x/param:opaque", { name: "opaque", summary: null })]}
+      />,
     );
-    expect(undocumented.length, "the fixture has an undocumented parameter").toBeGreaterThan(0);
-    const owner = undocumented[0]!.parent_key!;
-
-    const subject = nodeFor(owner);
-    render(<SymbolMembers subjectKind={subject.kind} candidates={childrenOf(owner)} />);
     expect(screen.getAllByTestId("member-undocumented").length).toBeGreaterThan(0);
   });
 });
 
 describe("an enum's variants", () => {
   it("names each variant, its payload, and its prose", () => {
-    renderFor(MEMBERSHIP);
+    render(<SymbolMembers members={membersOf(MEMBERSHIP, ["enum_variant"])} />);
     expect(screen.getByRole("region", { name: "Variants" })).toBeInTheDocument();
 
     expect(memberText("variant:Invited")).toBe(
@@ -132,32 +123,21 @@ describe("an enum's variants", () => {
   });
 
   it("shows no colon before a payload, which is not a declared type", () => {
-    const { container } = renderFor(MEMBERSHIP);
+    const { container } = render(
+      <SymbolMembers members={membersOf(MEMBERSHIP, ["enum_variant"])} />,
+    );
     expect(container.textContent).not.toContain("Joined: ");
   });
 });
 
 describe("what it refuses to render", () => {
-  it("renders nothing at all for a symbol with no members", () => {
-    const { container } = renderFor(CURSOR);
+  it("renders nothing at all for a declaration with no parts", () => {
+    const { container } = render(<SymbolMembers members={[]} />);
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("renders nothing for a callable that declares no parameters", () => {
-    const bare = nodes.find(
-      (node) =>
-        (node.kind === "function" || node.kind === "method") &&
-        !nodes.some((child) => child.parent_key === node.key && child.kind === "parameter"),
-    );
-    expect(bare, "the fixture has a parameterless callable").toBeDefined();
-    const { container } = render(
-      <SymbolMembers subjectKind={bare!.kind} candidates={childrenOf(bare!.key)} />,
-    );
-    expect(container).toBeEmptyDOMElement();
-  });
-
-  it("exposes no approval control — a parameter is not a decision", () => {
-    renderFor(SEND);
+  it("exposes no control at all — a part of a declaration is not a thing to sign", () => {
+    render(<SymbolMembers members={membersOf(SEND, ["parameter"])} />);
     expect(screen.queryAllByRole("button")).toHaveLength(0);
     expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
   });

@@ -9,21 +9,27 @@
  *
  * - a target that is a row of the projection becomes ordinary tree selection,
  *   and the tree reveals and scrolls to it;
- * - a target that is not becomes a **read-only** inspector subject fetched with
- *   `GET /symbol`, and no tree row is invented for it;
- * - a target the repository does not own becomes one concrete sentence, and
- *   nothing else — no placeholder symbol, no empty panel pretending to be one.
+ * - a target that is a **member** — a parameter, a variant, a field — has no row
+ *   of its own, so it becomes a read-only inspector subject on the row that
+ *   declares it, and no row is invented for it;
+ * - a target neither of those becomes one concrete sentence, and nothing else —
+ *   no placeholder symbol, no empty panel pretending to be one.
  *
- * Nothing here can decide anything. It has no item id, no digest, and no
- * session revision, so no amount of navigating changes which items are pending
- * or whether the session may be signed.
+ * # It resolves locally
+ *
+ * Every non-member node has a row, and a member carries its own key on its
+ * owner's row, so both cases are answerable from the session already in hand.
+ * There is no request to make, which means no pending state, no failure that is
+ * not simply "no such key", and no response that can arrive after the reviewer
+ * has followed something else.
+ *
+ * Nothing here can decide anything. Following a type reference changes what is
+ * on screen and nothing about what is signed.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
-import { getSymbol } from "@/api/client";
-import { isApiError } from "@/api/errors";
-import type { SymbolView, TreeNode } from "@/api/types";
+import type { MemberView, TreeNode } from "@/api/types";
 import { selectionStore, useSelectionState } from "@/state/selection";
 import type { SelectionEntry, SelectionStore } from "@/state/selection";
 
@@ -41,14 +47,10 @@ export interface NavigationError {
 export type NavigationOutcome =
   /** The target is a projected row: tree selection moved to it. */
   | { kind: "revealed"; symbolKey: string }
-  /** The target is known but not projected: opened read-only. */
+  /** The target is a member: opened read-only on the row that declares it. */
   | { kind: "read_only"; symbolKey: string }
   /** No symbol has that key. Nothing opened, nothing selected. */
-  | { kind: "unknown"; symbolKey: string; message: string }
-  /** The lookup failed some other way. Same: nothing opened. */
-  | { kind: "failed"; symbolKey: string; message: string }
-  /** A newer navigation superseded this one before it resolved. */
-  | { kind: "superseded"; symbolKey: string };
+  | { kind: "unknown"; symbolKey: string; message: string };
 
 /** How to build the controller. */
 export interface TypeNavigationOptions {
@@ -60,8 +62,13 @@ export interface TypeNavigationOptions {
    * what the reviewer sees the way a server-side flag can.
    */
   nodeByKey: ReadonlyMap<string, TreeNode>;
-  /** `GET /symbol`. Injectable so the history logic is testable offline. */
-  loadSymbol?: (symbolKey: string, signal?: AbortSignal) => Promise<SymbolView>;
+  /**
+   * Members by their own canonical key, with the row that declares them.
+   *
+   * A parameter, a variant and a field have no row of their own, and a resolved
+   * type reference can land on one.
+   */
+  memberByKey?: ReadonlyMap<string, { member: MemberView; owner: TreeNode }>;
   /** The selection and history store. Defaults to the application's. */
   store?: SelectionStore;
 }
@@ -74,23 +81,19 @@ export interface TypeNavigationController {
   readonly canGoBack: boolean;
   /** Whether {@link forward} would do anything. */
   readonly canGoForward: boolean;
-  /** Whether a `GET /symbol` is in flight. */
-  readonly pending: boolean;
   /** The last failure, until it is dismissed or superseded. */
   readonly error: NavigationError | null;
   /**
-   * The read-only symbol for the current selection, when it is outside the
-   * projection. `null` whenever the selection is a tree row.
-   *
-   * Feed it to the inspector as `{ kind: "symbol", symbol }`.
+   * The member the current selection names, when it is one, with the row that
+   * declares it. `null` whenever the selection is a tree row.
    */
-  readonly externalSymbol: SymbolView | null;
+  readonly externalMember: { member: MemberView; owner: TreeNode } | null;
   /**
    * Follow a type reference, recording history.
    *
    * Use this for a type reference activated in a tree row or the inspector.
    */
-  navigate(symbolKey: string): Promise<NavigationOutcome>;
+  navigate(symbolKey: string): NavigationOutcome;
   /**
    * Go to a symbol *without* recording history.
    *
@@ -99,7 +102,7 @@ export interface TypeNavigationController {
    * would make `Escape` mean "undo my search" instead of "return from the type
    * I followed".
    */
-  reveal(symbolKey: string): Promise<NavigationOutcome>;
+  reveal(symbolKey: string): NavigationOutcome;
   /** Step back, restoring the previous symbol, scroll offset and expansion. */
   back(): boolean;
   /** Step forward after a {@link back}. */
@@ -115,9 +118,9 @@ export interface TypeNavigationController {
   dismissError(): void;
 }
 
-/** The message shown when `GET /symbol` reports the key is unknown. */
+/** The message shown when no symbol in the session has that key. */
 export function unknownSymbolMessage(symbolKey: string): string {
-  return `No symbol with key ${symbolKey} exists in the current or approved surface.`;
+  return `No symbol with key ${symbolKey} exists in this repository's surface.`;
 }
 
 /**
@@ -148,32 +151,14 @@ export function ancestorChain(
 /** Drive type navigation over the selection store. */
 export function useTypeNavigation(options: TypeNavigationOptions): TypeNavigationController {
   const { nodeByKey } = options;
+  const memberByKey = options.memberByKey ?? EMPTY_MEMBERS;
   const store = options.store ?? selectionStore;
-  const loadSymbol = options.loadSymbol ?? defaultLoadSymbol;
 
   const selection = useSelectionState(store);
-  const [pending, setPending] = useState(false);
   const [error, setError] = useState<NavigationError | null>(null);
 
-  // Symbols fetched for read-only viewing, kept for the session. Going back to
-  // an external entry must not refetch, and must never briefly render an empty
-  // panel where a symbol was.
-  const [loaded, setLoaded] = useState<ReadonlyMap<string, SymbolView>>(new Map());
-
-  // Monotonic request id: a slow lookup that resolves after the reviewer has
-  // followed something else must not open the symbol they moved on from.
-  const requestRef = useRef(0);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
   const go = useCallback(
-    async (symbolKey: string, record: boolean): Promise<NavigationOutcome> => {
-      const request = (requestRef.current += 1);
+    (symbolKey: string, record: boolean): NavigationOutcome => {
       setError(null);
 
       const place = (kind: "projected" | "external", key: string): void => {
@@ -189,53 +174,35 @@ export function useTypeNavigation(options: TypeNavigationOptions): TypeNavigatio
         return { kind: "revealed", symbolKey };
       }
 
-      setPending(true);
-      try {
-        const view = await loadSymbol(symbolKey);
-        if (requestRef.current !== request) return { kind: "superseded", symbolKey };
-
-        if (nodeByKey.has(view.key)) {
-          place("projected", view.key);
-          return { kind: "revealed", symbolKey: view.key };
-        }
-
-        // Known, but not a row of this projection: read-only in the inspector.
-        // The tree is untouched. No row is invented for it, now or ever.
-        setLoaded((previous) => new Map(previous).set(view.key, view));
-        place("external", view.key);
-        return { kind: "read_only", symbolKey: view.key };
-      } catch (cause) {
-        if (requestRef.current !== request) return { kind: "superseded", symbolKey };
-        const notFound = isApiError(cause) && cause.code === "not_found";
-        const message = notFound ? unknownSymbolMessage(symbolKey) : failureMessage(cause, symbolKey);
-        if (mountedRef.current) setError({ symbolKey, message, notFound });
-        return notFound
-          ? { kind: "unknown", symbolKey, message }
-          : { kind: "failed", symbolKey, message };
-      } finally {
-        if (requestRef.current === request && mountedRef.current) setPending(false);
+      if (memberByKey.has(symbolKey)) {
+        // A member: part of the declaration that owns it, so it has no row.
+        // Read-only in the inspector, and the tree is untouched. No row is
+        // invented for it, now or ever.
+        place("external", symbolKey);
+        return { kind: "read_only", symbolKey };
       }
+
+      const message = unknownSymbolMessage(symbolKey);
+      setError({ symbolKey, message, notFound: true });
+      return { kind: "unknown", symbolKey, message };
     },
-    [loadSymbol, nodeByKey, store],
+    [memberByKey, nodeByKey, store],
   );
 
   const navigate = useCallback((symbolKey: string) => go(symbolKey, true), [go]);
   const reveal = useCallback((symbolKey: string) => go(symbolKey, false), [go]);
 
   const back = useCallback(() => {
-    requestRef.current += 1;
     setError(null);
     return store.goBack();
   }, [store]);
 
   const forward = useCallback(() => {
-    requestRef.current += 1;
     setError(null);
     return store.goForward();
   }, [store]);
 
   const escape = useCallback(() => {
-    requestRef.current += 1;
     setError(null);
     return store.escapeTypeNavigation();
   }, [store]);
@@ -243,17 +210,18 @@ export function useTypeNavigation(options: TypeNavigationOptions): TypeNavigatio
   const dismissError = useCallback(() => setError(null), []);
 
   const target = selection.current?.target ?? null;
-  const externalSymbol =
-    target !== null && target.kind === "external" ? (loaded.get(target.key) ?? null) : null;
+  const externalMember =
+    target !== null && target.kind === "external" ? (memberByKey.get(target.key) ?? null) : null;
+
+  const { current, canGoBack, canGoForward } = selection;
 
   return useMemo(
     () => ({
-      current: selection.current,
-      canGoBack: selection.canGoBack,
-      canGoForward: selection.canGoForward,
-      pending,
+      current,
+      canGoBack,
+      canGoForward,
       error,
-      externalSymbol,
+      externalMember,
       navigate,
       reveal,
       back,
@@ -262,12 +230,11 @@ export function useTypeNavigation(options: TypeNavigationOptions): TypeNavigatio
       dismissError,
     }),
     [
-      selection.current,
-      selection.canGoBack,
-      selection.canGoForward,
-      pending,
+      current,
+      canGoBack,
+      canGoForward,
       error,
-      externalSymbol,
+      externalMember,
       navigate,
       reveal,
       back,
@@ -278,13 +245,4 @@ export function useTypeNavigation(options: TypeNavigationOptions): TypeNavigatio
   );
 }
 
-/** The default lookup: the one API client that knows the session token. */
-function defaultLoadSymbol(symbolKey: string, signal?: AbortSignal): Promise<SymbolView> {
-  return signal === undefined ? getSymbol(symbolKey) : getSymbol(symbolKey, { signal });
-}
-
-/** A non-404 failure, said plainly and without a path or raw transport text. */
-function failureMessage(cause: unknown, symbolKey: string): string {
-  if (cause instanceof Error && cause.message.trim() !== "") return cause.message;
-  return `Could not open ${symbolKey}.`;
-}
+const EMPTY_MEMBERS: ReadonlyMap<string, { member: MemberView; owner: TreeNode }> = new Map();

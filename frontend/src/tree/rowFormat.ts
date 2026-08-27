@@ -7,9 +7,6 @@
  */
 
 import type {
-  Decision,
-  DiffOp,
-  ReviewItemView,
   ShapeForm,
   SymbolKind,
   TreeNode,
@@ -72,8 +69,6 @@ export interface ShapeSlot {
 
 /** Everything one row displays, already decided. */
 export interface RowContent {
-  /** `added`, `removed`, `changed`, or null for unchanged context. */
-  changeType: DiffOp | null;
   /** The dominant content. */
   name: string;
   /** Compact declaration shape, in render order. */
@@ -84,10 +79,19 @@ export interface RowContent {
   labels: string[];
   /** One-line summary when it belongs in the row. */
   summary: string | null;
-  /** True when the core says a required summary is missing. */
-  summaryMissing: boolean;
-  /** `approved` / `feedback_requested`; null for pending and for context. */
-  decision: Exclude<Decision, "pending"> | null;
+  /** Whether a human approves this declaration on its own. */
+  reviewable: boolean;
+  /** Whether the reviewer has picked this declaration for the next signing. */
+  selected: boolean;
+  /**
+   * Whether a stored event already covers this exact declaration.
+   *
+   * Evidence, never authorization: nothing behind it consulted a trusted key.
+   * Rendered as "signature stored", and never as "approved".
+   */
+  signed: boolean;
+  /** The state of this symbol's question channel, `null` when it is unused. */
+  conversation: ConversationState | null;
   /**
    * The declaring type, shown only when no ancestor row carries it.
    *
@@ -311,10 +315,10 @@ export function kindWords(kind: SymbolKind): string {
  * "none of the above."
  *
  * This is decorative context, not state: it must stay visually distinct from
- * the change-type/decision-state colours the same row also carries (see
- * `globals.css`'s `--sg-added`/`--sg-removed`/`--sg-changed`/`--sg-approved`/
- * `--sg-feedback`), which remain the only colours a reviewer must treat as
- * meaningful without reading the row's glyph or accessible name.
+ * the row-state colours the same row also carries (see `globals.css`'s
+ * `--sg-selected`/`--sg-signed`/`--sg-asked`), which remain the only colours a
+ * reviewer must treat as meaningful without reading the row's glyph or
+ * accessible name.
  */
 const SHAPE_FORM_COLOR_CLASS: Readonly<Record<ShapeForm, string>> = {
   container: "text-sg-form-container",
@@ -333,14 +337,23 @@ export function shapeFormColorClass(form: ShapeForm): string {
   return SHAPE_FORM_COLOR_CLASS[form];
 }
 
-/** The change marker, or null for unchanged context. */
-export function changeType(
-  node: TreeNode,
-  item: ReviewItemView | undefined,
-): DiffOp | null {
-  if (!node.reviewable) return null;
-  if (node.presence === "removed") return "removed";
-  return item?.operation ?? null;
+/**
+ * Where a symbol's question channel stands, or null when it was never used.
+ *
+ * One marker, not two: whose turn it is is the only thing a reviewer scanning
+ * the tree needs from it.
+ */
+export type ConversationState =
+  /** The reviewer asked; nothing has been written back. */
+  | "asked"
+  /** An answer is on disk. */
+  | "answered";
+
+/** The state of one node's question channel, or null when it is unused. */
+export function conversationState(node: TreeNode): ConversationState | null {
+  if (node.note !== null) return "answered";
+  if (node.question !== null) return "asked";
+  return null;
 }
 
 /** Whether this node's summary belongs directly in its row. */
@@ -350,42 +363,41 @@ export function showsSummaryInRow(node: TreeNode): boolean {
 }
 
 /**
- * Glyphs for change type and decision state.
+ * Row-state glyphs, rendered as real text nodes.
  *
- * These are the characters `globals.css` defines as `--sg-glyph-*`, but the
- * tree renders them as real text nodes rather than through the `::before`
- * variants of `.sg-marker-*`. A generated-content glyph exists only where a
- * stylesheet is applied; a text node is in the accessibility tree, in the
- * clipboard, and in a test's rendered output. Colour comes from the same
- * `--sg-*` tokens either way, and remains redundant with the glyph.
+ * A generated-content glyph exists only where a stylesheet was applied; a text
+ * node is in the accessibility tree, in the clipboard, and in a test's rendered
+ * output. Colour comes from the `--sg-selected`/`--sg-signed`/`--sg-asked`
+ * tokens and remains redundant with the glyph.
  */
-export const CHANGE_GLYPH: Readonly<Record<DiffOp, string>> = {
-  added: "+",
-  removed: "−",
-  changed: "∼",
+
+/** Marker for a declaration the reviewer has picked for the next signing. */
+export const SELECTED_GLYPH = "◆";
+
+/** Marker for a declaration some stored event already covers. */
+export const SIGNED_GLYPH = "✓";
+
+/** Question-channel glyphs: who the symbol is waiting on. */
+export const CONVERSATION_GLYPH: Readonly<Record<ConversationState, string>> = {
+  asked: "?",
+  answered: "!",
 };
 
-/** Glyphs for the two non-pending decisions. Pending has no marker. */
-export const DECISION_GLYPH: Readonly<
-  Record<Exclude<Decision, "pending">, string>
-> = {
-  approved: "✓",
-  feedback_requested: "✎",
-};
-
-/** Marker for a collapsed branch that still hides unresolved review work. */
+/** Marker for a collapsed branch that still hides unsigned declarations. */
 export const HIDDEN_WORK_GLYPH = "•";
 
-/** The words behind each marker, used to build a row's accessible name. */
-const CHANGE_WORD: Readonly<Record<DiffOp, string>> = {
-  added: "added",
-  removed: "removed",
-  changed: "changed",
-};
+/**
+ * The words behind each marker, used to build a row's accessible name.
+ *
+ * "signature stored" rather than "signed" or "approved": the row knows an event
+ * exists and nothing more, and the accessible name is exactly where an
+ * overstated word would be believed.
+ */
+const SIGNED_WORD = "signature stored";
 
-const DECISION_WORD: Readonly<Record<Exclude<Decision, "pending">, string>> = {
-  approved: "approved",
-  feedback_requested: "feedback requested",
+const CONVERSATION_WORD: Readonly<Record<ConversationState, string>> = {
+  asked: "question asked",
+  answered: "answered",
 };
 
 /** The rendered text of one shape slot, separator included. */
@@ -406,17 +418,17 @@ export function rowAccessibleName(
   options: { hiddenWork?: boolean } = {},
 ): string {
   const parts: string[] = [];
-  if (content.changeType) parts.push(CHANGE_WORD[content.changeType]);
+  if (content.selected) parts.push("selected for signing");
   parts.push(content.name + content.slots.map(shapeSlotText).join(""));
   // Screen-reader users have the same problem sighted ones do: seven impls
   // of one trait announce identically without the declaring type.
   if (content.owner) parts.push(`on ${content.owner}`);
   if (content.kindLabel) parts.push(content.kindLabel);
   if (content.labels.length > 0) parts.push(`labels ${content.labels.join(" ")}`);
-  if (content.summaryMissing) parts.push("summary missing");
-  else if (content.summary) parts.push(content.summary);
-  if (content.decision) parts.push(DECISION_WORD[content.decision]);
-  if (options.hiddenWork === true) parts.push("contains unresolved review work");
+  if (content.summary) parts.push(content.summary);
+  if (content.signed) parts.push(SIGNED_WORD);
+  if (content.conversation) parts.push(CONVERSATION_WORD[content.conversation]);
+  if (options.hiddenWork === true) parts.push("contains unsigned declarations");
   return parts.join(", ");
 }
 
@@ -443,24 +455,22 @@ export function ownerFromKey(node: TreeNode): string | null {
   return name.length > 0 ? name : null;
 }
 
-export function formatRow(
-  node: TreeNode,
-  item: ReviewItemView | undefined,
-): RowContent {
-  const summaryMissing = item?.completeness.state === "missing_summary";
+export function formatRow(node: TreeNode, selected: boolean): RowContent {
   const hasSummary = node.summary !== null && node.summary.length > 0;
-  const decision =
-    item !== undefined && item.decision !== "pending" ? item.decision : null;
 
   return {
-    changeType: changeType(node, item),
     name: node.name,
     slots: shapeSlots(node),
     kindLabel: kindLabel(node),
     labels: node.labels,
     summary: hasSummary && showsSummaryInRow(node) ? node.summary : null,
-    summaryMissing,
-    decision,
+    reviewable: node.reviewable,
+    // A row that is not separately approvable cannot be picked, whatever the
+    // selection happens to contain — the basket is keyed, and a stale key must
+    // not paint a marker onto a row that has nothing to sign.
+    selected: node.reviewable && selected,
+    signed: node.reviewable && node.signed,
+    conversation: conversationState(node),
     owner: ownerFromKey(node),
   };
 }

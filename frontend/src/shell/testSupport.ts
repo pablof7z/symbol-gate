@@ -7,23 +7,21 @@
  * not implement.
  *
  * The fake client **records rather than simulates**. Nothing here decides what
- * a response should be: a test supplies a real fixture document or an explicit
- * `SignResult`, and the recorder's only job is to make the exact request bodies
- * assertable — above all the `session_revision` a signature was requested for.
+ * a response should be: a test supplies a session and an explicit `SignResult`,
+ * and the recorder's only job is to make the exact request bodies assertable —
+ * above all the events a signature was requested over.
  */
 
 import type { EventStreamHandlers, EventStreamSubscription } from "@/api/events";
 import type { ReviewApiClient } from "@/api/client";
 import type { SignerOutcome } from "@/api/nostr";
 import type {
-  MutationResult,
-  NoteView,
-  Preset,
+  AskRequest,
+  AskResult,
   SessionResponse,
   SignedEvent,
   SignRequest,
   SignResult,
-  SymbolView,
   UnsignedEvent,
 } from "@/api/types";
 
@@ -33,10 +31,10 @@ export interface RecordedCalls {
   getSession: number;
   /** Every `/sign` body, verbatim. */
   sign: SignRequest[];
-  /** Every item mutation body, by endpoint. */
-  approve: string[];
-  /** Endpoints reached that this harness does not model. */
-  other: string[];
+  /** Every `/ask` body, verbatim. */
+  ask: AskRequest[];
+  /** How many rescans were asked for. */
+  rescan: number;
 }
 
 /** A `ReviewApiClient` that records instead of fetching. */
@@ -47,38 +45,38 @@ export interface FakeReviewApi extends ReviewApiClient {
   /** Replace what the next `POST /sign` returns, or make it hang. */
   setSignResult(next: SignResult | Promise<SignResult>): void;
   /**
-   * Make the next `POST /sign` reject, as a 409 `session_stale` does.
+   * Make the next `POST /sign` reject.
    *
-   * A stale sign is not a `SignResult`: the source moved under the reviewer, so
-   * the answer is the same error envelope every other stale write gets and the
-   * page re-reads. Scripting it needs a rejection, not a value.
+   * A write that failed is not a `SignResult`: the events did not reach the
+   * repository, so the answer is the same error envelope every other failed
+   * write gets. Scripting it needs a rejection, not a value.
    */
   setSignFailure(error: unknown): void;
   /** Total calls of every kind. Zero is the assertion for "issued no request". */
   totalCalls(): number;
 }
 
+/** The response `POST /sign` gives when a test does not script one. */
+export function storedResult(stored: number): SignResult {
+  return {
+    schema_version: 1,
+    api_version: 1,
+    stored,
+    note: "Stored, not verified. Run symbol-gate verify against a trusted key.",
+  };
+}
+
 /**
  * Build a recording client.
  *
  * `session` is the document every `GET /session` returns until `setSession`
- * replaces it. Unmodelled endpoints reject rather than returning a plausible
- * value, so a test that reaches one fails loudly instead of asserting against
- * something the server never said.
+ * replaces it.
  */
 export function createFakeReviewApi(session: SessionResponse): FakeReviewApi {
-  const calls: RecordedCalls = { getSession: 0, sign: [], approve: [], other: [] };
+  const calls: RecordedCalls = { getSession: 0, sign: [], ask: [], rescan: 0 };
   let current = session;
-  let signResult: SignResult | Promise<SignResult> = {
-    state: "signature_invalid",
-    message: "No signing result was scripted for this test.",
-  };
+  let signResult: SignResult | Promise<SignResult> = storedResult(0);
   let signFailure: unknown = null;
-
-  const unmodelled = (endpoint: string): Promise<never> => {
-    calls.other.push(endpoint);
-    return Promise.reject(new Error(`The shell test harness does not model ${endpoint}.`));
-  };
 
   return {
     calls,
@@ -93,7 +91,7 @@ export function createFakeReviewApi(session: SessionResponse): FakeReviewApi {
       signFailure = error;
     },
     totalCalls() {
-      return calls.getSession + calls.sign.length + calls.approve.length + calls.other.length;
+      return calls.getSession + calls.sign.length + calls.ask.length + calls.rescan;
     },
 
     getSession() {
@@ -105,62 +103,66 @@ export function createFakeReviewApi(session: SessionResponse): FakeReviewApi {
       if (signFailure !== null) return Promise.reject(signFailure);
       return Promise.resolve(signResult);
     },
-    approveItem(target) {
-      calls.approve.push(target.item_id);
-      return unmodelled("POST /items/approve") as Promise<MutationResult>;
+    ask(input: AskRequest) {
+      calls.ask.push({ ...input });
+      const result: AskResult = {
+        schema_version: 1,
+        api_version: 1,
+        note: "Run symbol-gate ask to read it.",
+      };
+      return Promise.resolve(result);
     },
-    getSymbol: () => unmodelled("GET /symbol") as Promise<SymbolView>,
-    getNote: () => unmodelled("GET /notes") as Promise<NoteView>,
-    getPresets: () => unmodelled("GET /presets") as Promise<Preset[]>,
-    unapproveItem: () => unmodelled("POST /items/unapprove") as Promise<MutationResult>,
-    requestFeedback: () => unmodelled("POST /items/feedback") as Promise<MutationResult>,
-    clearFeedback: () => unmodelled("POST /items/feedback/clear") as Promise<MutationResult>,
-    saveNote: () => unmodelled("POST /notes/save") as Promise<NoteView>,
-    setLabels: () => unmodelled("POST /labels/set") as Promise<MutationResult>,
-    savePresets: () => unmodelled("POST /presets/save") as Promise<Preset[]>,
-    rescan: () => unmodelled("POST /rescan") as Promise<MutationResult>,
+    rescan() {
+      calls.rescan += 1;
+      return Promise.resolve(current);
+    },
   };
 }
 
 /**
  * A stand-in for the reviewer's NIP-07 extension.
  *
- * Records the events it was asked to sign — which is the assertion that matters
- * now that the page composes them — and returns whatever outcome a test
+ * Records the batches it was asked to sign — which is the assertion that
+ * matters now that the page composes them — and returns whatever outcome a test
  * scripts. It holds no key and computes no signature: whether a signature is
- * valid is the local process's judgement, and the contract suite is where that
- * is exercised against real BIP-340.
+ * valid is the local process's judgement, and the Rust contract suite is where
+ * that is exercised against real BIP-340.
  */
 export interface FakeSigner {
-  /** Every event handed to the extension, in call order. */
+  /** Every batch handed to the extension, in call order. */
+  readonly batches: UnsignedEvent[][];
+  /** Every event handed to the extension, flattened. */
   readonly events: UnsignedEvent[];
   /** Replace what the extension does next. */
   setOutcome(next: SignerOutcome | Promise<SignerOutcome>): void;
   /** The `sign` function to hand `createSessionStore`. */
-  sign(event: UnsignedEvent): Promise<SignerOutcome>;
+  sign(events: UnsignedEvent[]): Promise<SignerOutcome>;
 }
 
 /** Build an extension stand-in that signs whatever it is given. */
 export function createFakeSigner(): FakeSigner {
-  const events: UnsignedEvent[] = [];
+  const batches: UnsignedEvent[][] = [];
   let outcome: SignerOutcome | Promise<SignerOutcome> | null = null;
 
   return {
-    events,
+    batches,
+    get events() {
+      return batches.flat();
+    },
     setOutcome(next) {
       outcome = next;
     },
-    sign(event) {
-      events.push(event);
+    sign(events) {
+      batches.push(events);
       if (outcome !== null) return Promise.resolve(outcome);
       // The default is a plausible signature over exactly what was handed over.
-      const signed: SignedEvent = {
+      const signed: SignedEvent[] = events.map((event, at) => ({
         ...event,
-        id: "a".repeat(64),
+        id: String(at).repeat(64).slice(0, 64),
         pubkey: "b".repeat(64),
         sig: "c".repeat(128),
-      };
-      return Promise.resolve({ kind: "signed", event: signed });
+      }));
+      return Promise.resolve({ kind: "signed", events: signed });
     },
   };
 }

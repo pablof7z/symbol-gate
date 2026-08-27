@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { SYMBOL_KINDS } from "@/api/types";
 import type { ReviewPolicyState, SymbolKind } from "@/api/types";
 
+import { fixtureNodes, node as makeNode } from "@/testing/session";
+
 import rustNip29 from "../../fixtures/rust-nip29.json";
 import typescriptApp from "../../fixtures/typescript-app.json";
 import { buildIndex, flattenAll } from "./rowModel";
@@ -14,28 +16,16 @@ import {
   kindsPresent,
   visibleRowKeys,
 } from "./rowVisibility";
-import type { ReviewItemView, TreeNode } from "./types";
+import type { TreeNode } from "./types";
 
 /** A minimal node; every test overrides only what it is about. */
 function node(partial: Partial<TreeNode> & Pick<TreeNode, "key">): TreeNode {
-  return {
-    parent_key: null,
+  return makeNode(partial.key, {
     name: partial.key,
     kind: "module",
-    visibility: "public",
-    summary: null,
     shape: { form: "container", modifiers: [], bounds: [] },
-    type_references: [],
-    labels: [],
-    generated: false,
-    presence: "current",
-    reviewable: false,
-    item_id: null,
-    has_children: false,
-    extended_documentation: null,
-    doc_links: [],
     ...partial,
-  };
+  });
 }
 
 /**
@@ -48,14 +38,8 @@ const DEFAULT_POLICY: ReviewPolicyState = {
   exclude_non_public: true,
 };
 
-const session = rustNip29.session as unknown as {
-  nodes: TreeNode[];
-  items: ReviewItemView[];
-};
-const tsSession = typescriptApp.session as unknown as {
-  nodes: TreeNode[];
-  items: ReviewItemView[];
-};
+const session = fixtureNodes(rustNip29);
+const tsSession = fixtureNodes(typescriptApp);
 
 describe("kindsPresent", () => {
   it("returns only kinds with at least one row, in SYMBOL_KINDS order", () => {
@@ -74,15 +58,15 @@ describe("kindsPresent", () => {
   });
 
   it("never returns a kind absent from the current nodes", () => {
-    const present = new Set(kindsPresent(session.nodes));
+    const present = new Set(kindsPresent(session));
     for (const kind of SYMBOL_KINDS) {
-      const actuallyThere = session.nodes.some((n: TreeNode) => n.kind === kind);
+      const actuallyThere = session.some((n: TreeNode) => n.kind === kind);
       expect(present.has(kind)).toBe(actuallyThere);
     }
   });
 
   it("respects the SYMBOL_KINDS declaration order regardless of node order", () => {
-    const kinds = kindsPresent(session.nodes);
+    const kinds = kindsPresent(session);
     const positions = kinds.map((k: SymbolKind) => SYMBOL_KINDS.indexOf(k));
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
   });
@@ -173,7 +157,7 @@ describe("isPolicyReviewable", () => {
 
 describe("visibleRowKeys", () => {
   it("returns every key unchanged when no rule is stated", () => {
-    const index = buildIndex(session.nodes);
+    const index = buildIndex(session);
     expect(visibleRowKeys(index, {})).toEqual(new Set(index.byKey.keys()));
   });
 
@@ -209,7 +193,7 @@ describe("visibleRowKeys", () => {
   });
 
   it("never invents a node: every visible key is a real key from the index", () => {
-    const index = buildIndex(session.nodes);
+    const index = buildIndex(session);
     const visible = visibleRowKeys(index, { kinds: new Set<SymbolKind>(["method"]) });
     for (const key of visible) {
       expect(index.byKey.has(key)).toBe(true);
@@ -217,15 +201,15 @@ describe("visibleRowKeys", () => {
   });
 
   it("shows nothing for a filter matching no present kind", () => {
-    const index = buildIndex(session.nodes);
+    const index = buildIndex(session);
     const visible = visibleRowKeys(index, { kinds: new Set<SymbolKind>(["macro"]) });
     expect(visible.size).toBe(0);
   });
 
   it("shows everything when the filter includes every present kind", () => {
-    const index = buildIndex(session.nodes);
+    const index = buildIndex(session);
     const visible = visibleRowKeys(index, {
-      kinds: new Set(kindsPresent(session.nodes)),
+      kinds: new Set(kindsPresent(session)),
     });
     expect(visible).toEqual(new Set(index.byKey.keys()));
   });
@@ -241,9 +225,10 @@ describe("visibleRowKeys", () => {
     expect(visible).toEqual(new Set(["mod", "pub"]));
   });
 
-  it("keeps an excluded symbol that carries a review item, because an item with no row is unreachable work", () => {
-    // The core still emits items for some excluded symbols. Where the two
-    // disagree, the item wins: nobody can approve what has no row.
+  it("keeps a symbol the server marked reviewable, because a signable declaration with no row is unreachable work", () => {
+    // The server holds the policy the core actually applied. Where its answer
+    // and this client's reading of `review` disagree, the server wins: nobody
+    // can sign what has no row.
     const nodes = [
       node({ key: "mod", kind: "module" }),
       node({
@@ -252,7 +237,6 @@ describe("visibleRowKeys", () => {
         kind: "function",
         visibility: "private",
         reviewable: true,
-        item_id: "item-1",
       }),
     ];
     const visible = visibleRowKeys(buildIndex(nodes), { review: DEFAULT_POLICY });
@@ -290,14 +274,14 @@ describe("elideHiddenRows", () => {
   const notModule = { kinds: new Set<SymbolKind>(["struct", "function"]) };
 
   it("hands back the very index it was given when no rule is stated", () => {
-    const index = buildIndex(session.nodes);
+    const index = buildIndex(session);
     expect(elideHiddenRows(index, {}).index).toBe(index);
   });
 
   it("hands back the very index it was given when the rules remove nothing", () => {
-    const index = buildIndex(session.nodes);
+    const index = buildIndex(session);
     const view = elideHiddenRows(index, {
-      kinds: new Set(kindsPresent(session.nodes)),
+      kinds: new Set(kindsPresent(session)),
       review: { excluded_kinds: [], exclude_non_public: false },
     });
     expect(view.index).toBe(index);
@@ -399,7 +383,7 @@ describe("elideHiddenRows", () => {
   });
 
   it("shows nothing at all when no kind is checked — an empty tree, not an unfiltered one", () => {
-    const index = buildIndex(session.nodes);
+    const index = buildIndex(session);
     const view = elideHiddenRows(index, { kinds: new Set<SymbolKind>() });
 
     expect(flattenAll(view.index)).toEqual([]);
@@ -409,7 +393,7 @@ describe("elideHiddenRows", () => {
   });
 
   it("never invents a node: every node in the elided tree is the real one", () => {
-    const index = buildIndex(session.nodes);
+    const index = buildIndex(session);
     const view = elideHiddenRows(index, {
       kinds: new Set<SymbolKind>(["method", "field"]),
     });
@@ -421,9 +405,9 @@ describe("elideHiddenRows", () => {
   });
 
   it("leaves the whole projection untouched when every present kind is checked", () => {
-    const index = buildIndex(session.nodes);
+    const index = buildIndex(session);
     const view = elideHiddenRows(index, {
-      kinds: new Set(kindsPresent(session.nodes)),
+      kinds: new Set(kindsPresent(session)),
     });
 
     expect(flattenAll(view.index).map((row) => row.node.key)).toEqual(
@@ -503,7 +487,6 @@ describe("elideHiddenRows under a review policy", () => {
         kind: "struct",
         visibility: "public",
         reviewable: true,
-        item_id: "item-1",
       }),
     ];
     const view = elideHiddenRows(buildIndex(nodes), { review: DEFAULT_POLICY });
@@ -531,56 +514,54 @@ describe("elideHiddenRows under a review policy", () => {
     expect(index.nodes).toHaveLength(2);
   });
 
-  it("keeps exactly one row per review item, on every fixture", () => {
+  it("keeps exactly one row per reviewable declaration, on every fixture", () => {
     for (const fixture of [session, tsSession]) {
-      const index = buildIndex(fixture.nodes);
+      const index = buildIndex(fixture);
       const view = elideHiddenRows(index, { review: DEFAULT_POLICY });
       const rows = flattenAll(view.index);
 
-      const rowsPerItem = new Map<string, number>();
+      const seen = new Map<string, number>();
       for (const row of rows) {
-        const itemId = row.node.item_id;
-        if (itemId === null) continue;
-        rowsPerItem.set(itemId, (rowsPerItem.get(itemId) ?? 0) + 1);
+        if (!row.node.reviewable) continue;
+        seen.set(row.node.key, (seen.get(row.node.key) ?? 0) + 1);
       }
 
-      for (const item of fixture.items) {
-        expect(rowsPerItem.get(item.id)).toBe(1);
-      }
-      expect(rowsPerItem.size).toBe(fixture.items.length);
+      const reviewable = fixture.filter((n) => n.reviewable);
+      expect(reviewable.length).toBeGreaterThan(0);
+      for (const n of reviewable) expect(seen.get(n.key)).toBe(1);
+      expect(seen.size).toBe(reviewable.length);
     }
   });
 
-  it("elides exactly the fixture's item-less parameters and variants", () => {
-    const index = buildIndex(session.nodes);
+  it("elides exactly the fixture's non-reviewable parameters and variants", () => {
+    const index = buildIndex(session);
     const view = elideHiddenRows(index, { review: DEFAULT_POLICY });
 
     const gone = index.nodes.filter((n: TreeNode) => !view.index.byKey.has(n.key));
-    // Every one is excluded by the policy and carries no item; the eight
-    // parameters and three variants that do carry one keep their rows.
+    // Every one is excluded by the policy and is not separately approvable.
     expect(gone.length).toBeGreaterThan(0);
     for (const n of gone) {
-      expect(n.item_id).toBeNull();
+      expect(n.reviewable).toBe(false);
       expect(isPolicyReviewable(n, DEFAULT_POLICY)).toBe(false);
     }
     expect(
       index.nodes.filter(
-        (n: TreeNode) => n.item_id === null && !isPolicyReviewable(n, DEFAULT_POLICY),
+        (n: TreeNode) => !n.reviewable && !isPolicyReviewable(n, DEFAULT_POLICY),
       ).length,
     ).toBe(gone.length);
   });
 
-  it("keeps a private row that carries an item, even under the policy that excludes it", () => {
+  it("keeps a private row the server marked reviewable, even under the policy that excludes it", () => {
     // `typescript-app.json` has exactly this: a private property the core still
-    // emitted an item for.
-    const index = buildIndex(tsSession.nodes);
+    // makes separately approvable.
+    const index = buildIndex(tsSession);
     const view = elideHiddenRows(index, { review: DEFAULT_POLICY });
 
-    const privateItems = tsSession.nodes.filter(
-      (n: TreeNode) => n.visibility === "private" && n.item_id !== null,
+    const privateReviewable = tsSession.filter(
+      (n: TreeNode) => n.visibility === "private" && n.reviewable,
     );
-    expect(privateItems.length).toBeGreaterThan(0);
-    for (const n of privateItems) {
+    expect(privateReviewable.length).toBeGreaterThan(0);
+    for (const n of privateReviewable) {
       expect(view.index.byKey.has(n.key)).toBe(true);
     }
   });
@@ -679,19 +660,18 @@ describe("the kind filter and the review policy composed", () => {
     ]);
   });
 
-  it("keeps every review item's row on a real fixture with both rules applied", () => {
-    const index = buildIndex(session.nodes);
-    const kinds = new Set(kindsPresent(session.nodes));
+  it("keeps every reviewable declaration's row on a real fixture with both rules applied", () => {
+    const index = buildIndex(session);
+    const kinds = new Set(kindsPresent(session));
     kinds.delete("module");
     const view = elideHiddenRows(index, { kinds, review: DEFAULT_POLICY });
     const rows = flattenAll(view.index);
 
-    const withItems = rows.filter((row) => row.node.item_id !== null);
-    const ids = withItems.map((row) => row.node.item_id);
-    // Unchecking `module` hides modules that carry items — that is the
-    // reviewer's own choice — so the claim is one row per surviving item, not
-    // one row per item in the session.
-    expect(new Set(ids).size).toBe(ids.length);
+    const keys = rows.filter((row) => row.node.reviewable).map((row) => row.node.key);
+    // Unchecking `module` hides reviewable modules — that is the reviewer's own
+    // choice — so the claim is one row per surviving declaration, not one row
+    // per reviewable declaration in the session.
+    expect(new Set(keys).size).toBe(keys.length);
     for (const row of rows) {
       expect(index.byKey.get(row.node.key)).toBe(row.node);
     }

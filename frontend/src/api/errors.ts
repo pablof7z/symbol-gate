@@ -12,7 +12,7 @@
  * escape into a log, a toast, or a screenshot.
  */
 
-import type { DetailKind, WireErrorCode, WireErrorDetail } from "./types";
+import type { DetailKind, DetailView, WireErrorCode } from "./types";
 
 /**
  * One `details` entry in the error envelope.
@@ -20,7 +20,7 @@ import type { DetailKind, WireErrorCode, WireErrorDetail } from "./types";
  * Re-exported under a client-facing name so components never have to reach into
  * the wire module for a value this one already hands them.
  */
-export type ApiErrorDetail = WireErrorDetail;
+export type ApiErrorDetail = DetailView;
 
 /** What one {@link ApiErrorDetail} identifies. */
 export type ApiErrorDetailKind = DetailKind;

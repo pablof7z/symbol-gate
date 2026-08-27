@@ -18,7 +18,12 @@ npm run lint       # eslint (flat config)
 npm test           # vitest run
 npm run build      # production bundle into ./dist
 npm run preview    # serve ./dist locally
+npm run e2e        # tsc over e2e/, then Playwright against the built bundle
 ```
+
+`npm run e2e` serves `dist/` from its own loopback origin, so run
+`npm run build` first — the harness tests the production bundle, never the dev
+server.
 
 There is **no Node.js requirement at runtime**. Node exists only to produce
 `dist/`.
@@ -178,8 +183,8 @@ and an explicit `.light` class that opts back out of the system preference.
 | --- | --- | --- |
 | `--sg-name` | `text-sg-name` + `text-sg-name` size | Symbol names. The dominant content. |
 | `--sg-type` | `text-sg-type` + `text-sg-type` size | Type references and declaration shapes. Dominant with names. |
-| `--sg-secondary` | `text-sg-secondary` | Declaration kind, labels. Must stay quieter than names. |
-| `--sg-muted` | `text-sg-muted` | One-line summaries. |
+| `--sg-secondary` | `text-sg-secondary` | Declaration kind, labels, section headings. Must stay quieter than names. |
+| `--sg-muted` | `text-sg-muted` | Fact labels, and the empty marker slot. |
 
 Type scale (`fontSize`): `sg-name` (0.8125rem/600), `sg-type` (0.8125rem/400),
 `sg-summary` (0.75rem), `sg-secondary` (0.6875rem), `sg-ui` (0.8125rem/500).
@@ -190,25 +195,35 @@ Spacing: `sg-row` (row height), `sg-indent` (one hierarchy level),
 
 ### State roles — colour is redundant, the glyph is required
 
-Change type and decision state must **never** be communicated by colour alone.
-Each state ships as a paired token and glyph, and `globals.css` provides a
-ready-made marker class that emits the glyph through `content`, so a marker is
-never blank:
+Row state must **never** be communicated by colour alone. Each state ships as a
+paired token and glyph; `.sg-marker` sizes the slot and the component writes the
+glyph as a real text node, so it reaches the accessibility tree, the clipboard
+and a test's rendered output rather than existing only where a stylesheet was
+applied:
 
-| State | Class | Glyph | Colour token |
+| State | Glyph | Colour token | Accessible word |
 | --- | --- | --- | --- |
-| added | `.sg-marker .sg-marker-added` | `+` | `--sg-added` |
-| removed | `.sg-marker .sg-marker-removed` | `−` (U+2212) | `--sg-removed` |
-| changed | `.sg-marker .sg-marker-changed` | `∼` (U+223C) | `--sg-changed` |
-| approved | `.sg-marker .sg-marker-approved` | `✓` | `--sg-approved` |
-| feedback requested | `.sg-marker .sg-marker-feedback` | `✎` | `--sg-feedback` |
+| selected for signing | `◆` | `--sg-selected` | `selected for signing` |
+| signature stored | `✓` | `--sg-signed` | `signature stored` |
+| question asked | `?` | `--sg-asked` | `question asked` |
+| answered | `!` | `--sg-asked` | `answered` |
 
-Unchanged context has **no** change marker and pending has **no** decision
-marker; absence is the third state and it must stay visually empty.
+There are only three states and the absence of each is the fourth; an untouched
+row carries no marker at all and must stay visually empty.
+
+**`signature stored` is not `approved`.** It says an event covering this exact
+declaration text is in the repository. Nothing in the browser checked who signed
+it, and a coding agent with write access can produce such an event at will;
+`symbol-gate verify` decides, against a key named from outside the repository.
+No string anywhere in this application may say a symbol is approved or verified.
 
 The marker is decorative: give it `aria-hidden` and put the accessible name on
 the row itself, so assistive technology hears the state once, from the tree
 semantics, rather than twice.
+
+Every `--sg-*` foreground token clears 4.5:1 against both `--background` and
+`--accent`, which is the fill of the row the cursor is on. A row a reviewer is
+looking at must not be the one whose kind label they cannot read.
 
 ### Motion
 

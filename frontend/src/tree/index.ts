@@ -16,20 +16,19 @@ export {
   descendantsOf,
   flattenAll,
   flattenVisible,
-  indexItems,
   reconcileCollapsed,
   rowIndexByKey,
-  unresolvedItemIds,
-  unresolvedSubtrees,
+  unsignedSubtrees,
 } from "./rowModel";
 export type { TreeIndex, TreeRow } from "./rowModel";
 
 export {
-  CHANGE_GLYPH,
   CONTEXT_BEARING_KINDS,
-  DECISION_GLYPH,
+  CONVERSATION_GLYPH,
   HIDDEN_WORK_GLYPH,
-  changeType,
+  SELECTED_GLYPH,
+  SIGNED_GLYPH,
+  conversationState,
   formatRow,
   kindLabel,
   kindWords,
@@ -41,7 +40,12 @@ export {
   shapeSlots,
   showsSummaryInRow,
 } from "./rowFormat";
-export type { RowContent, ShapeSegment, ShapeSlot } from "./rowFormat";
+export type {
+  ConversationState,
+  RowContent,
+  ShapeSegment,
+  ShapeSlot,
+} from "./rowFormat";
 
 export { ROW_HEIGHT, useVirtualRows } from "./useVirtualRows";
 export type { VirtualWindow } from "./useVirtualRows";

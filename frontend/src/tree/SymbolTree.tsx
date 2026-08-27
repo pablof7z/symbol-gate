@@ -6,6 +6,12 @@
  * one invariant that matters — the client never invents, reorders, groups,
  * ranks, or hides a symbol — is visible in one file and testable without a
  * store.
+ *
+ * Two things a row can be, and they are independent. The **cursor** is where
+ * the reviewer is: one row, `aria-selected`, driving the inspector. The
+ * **selection** is the set of declarations they intend to sign next: many rows,
+ * each a checkbox, unaffected by moving the cursor. Only the second one ends up
+ * in a signature.
  */
 
 import type {
@@ -23,34 +29,36 @@ import {
   buildIndex,
   descendantsOf,
   flattenVisible,
-  indexItems,
   reconcileCollapsed,
   rowIndexByKey,
-  unresolvedSubtrees,
+  unsignedSubtrees,
 } from "./rowModel";
 import type { TreeIndex, TreeRow } from "./rowModel";
 import { SymbolRow } from "./SymbolRow";
-import type {
-  ReviewItemView,
-  ReviewPolicyState,
-  SymbolKind,
-  TreeNode,
-} from "./types";
+import type { ReviewPolicyState, SymbolKind, TreeNode } from "./types";
 import { ROW_HEIGHT, useVirtualRows } from "./useVirtualRows";
 
 export interface SymbolTreeProps {
   /** The server projection, in deterministic pre-order. Never re-sorted. */
   nodes: readonly TreeNode[];
-  /** Every current review item. The join is `TreeNode.item_id`. */
-  items: readonly ReviewItemView[];
   /**
-   * Selected symbol key. Omit to let the tree own selection; pass `string |
-   * null` to control it. A controlled key outside the visible rows reveals its
-   * ancestors; a key outside the projection entirely is left to the inspector.
+   * The keys of the declarations the reviewer intends to sign next.
+   *
+   * Owned by the caller — the session store holds it, because it outlives this
+   * component and is what `POST /sign` is built from.
    */
-  selectedKey?: string | null;
-  /** Called whenever selection moves, including selection following focus. */
-  onSelectKey?: ((key: string) => void) | undefined;
+  selected?: ReadonlySet<string>;
+  /** Called with the key whose membership of {@link selected} was toggled. */
+  onToggleSelected?: ((key: string) => void) | undefined;
+  /**
+   * The cursor's symbol key. Omit to let the tree own the cursor; pass `string
+   * | null` to control it. A controlled key outside the visible rows reveals
+   * its ancestors; a key outside the projection entirely is left to the
+   * inspector.
+   */
+  cursorKey?: string | null;
+  /** Called whenever the cursor moves, including when it follows focus. */
+  onCursorKey?: ((key: string) => void) | undefined;
   /** Collapsed keys. Omit to let the tree own expansion. */
   collapsed?: ReadonlySet<string>;
   /** Called with the key whose expansion the reviewer toggled. */
@@ -61,19 +69,18 @@ export interface SymbolTreeProps {
    * Kinds to show. `null` or omitted shows every kind — the default. An
    * unchecked kind's rows are elided and their children lifted to the nearest
    * visible ancestor (`rowVisibility.ts`); it never turns a kind into a
-   * grouping node, and never hides the selected row or its ancestors (see the
+   * grouping node, and never hides the cursor's row or its ancestors (see the
    * `exempt` computation below).
    */
   kindFilter?: ReadonlySet<SymbolKind> | null;
   /**
    * The review policy in force, from `session.policy.review`.
    *
-   * A symbol this policy excludes gets no row: nobody can ever approve it, so a
-   * row for it is a line the reviewer can only skip past. Its children lift to
-   * the nearest ancestor that still has a row, exactly as an unchecked kind's
-   * do. It stays in `nodes`, so search and type navigation still reach it and
-   * the inspector still describes it in full — and it stays in the signed
-   * surface regardless, which is what makes a silent change to it impossible.
+   * A symbol this policy excludes has no declaration to sign, so a row for it
+   * is a line the reviewer can only skip past. Its children lift to the nearest
+   * ancestor that still has a row, exactly as an unchecked kind's do. It stays
+   * in `nodes`, so search and type navigation still reach it and the inspector
+   * still describes it in full.
    *
    * `null` or omitted means the session did not state the policy, and then no
    * row is elided for it. Deliberately not defaulted to the core's own
@@ -109,9 +116,10 @@ function parentRowIndex(rows: readonly TreeRow[], at: number): number {
 
 export function SymbolTree({
   nodes,
-  items,
-  selectedKey,
-  onSelectKey,
+  selected: selectedProp,
+  onToggleSelected,
+  cursorKey,
+  onCursorKey,
   collapsed: collapsedProp,
   onToggleCollapsed,
   onNavigateToType,
@@ -127,7 +135,7 @@ export function SymbolTree({
   const shouldFocusRef = useRef(false);
 
   const index = useMemo(() => buildIndex(nodes), [nodes]);
-  const itemsById = useMemo(() => indexItems(items), [items]);
+  const selected = selectedProp ?? NO_KEYS;
 
   // --- expansion ---------------------------------------------------------
 
@@ -139,8 +147,8 @@ export function SymbolTree({
 
   // Reconciling during render rather than in an effect keeps a new projection
   // from flashing fully expanded before defaults apply. React re-runs this
-  // render immediately; the guard is on `index` identity, so a decision change
-  // never re-derives expansion.
+  // render immediately; the guard is on `index` identity, so selecting a
+  // declaration never re-derives expansion.
   let ownCollapsed = expansion.collapsed;
   if (!controlledExpansion && expansion.forIndex !== index) {
     const known = new Set(
@@ -200,29 +208,28 @@ export function SymbolTree({
     [controlledExpansion, collapsed, index, onToggleCollapsed],
   );
 
-  // --- selection key -------------------------------------------------------
+  // --- the cursor ----------------------------------------------------------
 
   // Resolved before `rows` because the kind filter below must never hide the
-  // selected row: selection made via search, J/K, or type-navigation is exempt
-  // from the filter, the same way approval is exempt from collapsing.
-  const controlledSelection = selectedKey !== undefined;
-  const [ownSelected, setOwnSelected] = useState<string | null>(null);
-  const selected = controlledSelection ? selectedKey : ownSelected;
+  // cursor's row: a cursor placed via search, J/K, or type-navigation is exempt
+  // from the filter.
+  const controlledCursor = cursorKey !== undefined;
+  const [ownCursor, setOwnCursor] = useState<string | null>(null);
+  const cursor = controlledCursor ? cursorKey : ownCursor;
 
   // --- rows --------------------------------------------------------------
 
-  // The selected row is exempt from the kind filter, the same way approval is
-  // exempt from collapsing, and its ancestors come with it so it keeps its
-  // real place. Nothing is exempt while the selection already passes the
-  // filter — which is also what keeps the elision below from rebuilding on
-  // every arrow key.
+  // The cursor's row is exempt from the kind filter, and its ancestors come
+  // with it so it keeps its real place. Nothing is exempt while the cursor
+  // already passes the filter — which is also what keeps the elision below
+  // from rebuilding on every arrow key.
   const exempt = useMemo(() => {
     if (kindFilter === undefined || kindFilter === null) return NO_KEYS;
-    if (selected === null || selected === undefined) return NO_KEYS;
-    const node = index.byKey.get(selected);
+    if (cursor === null || cursor === undefined) return NO_KEYS;
+    const node = index.byKey.get(cursor);
     if (node === undefined || kindFilter.has(node.kind)) return NO_KEYS;
-    return new Set([selected, ...ancestorsOf(index, selected)]);
-  }, [index, kindFilter, selected]);
+    return new Set([cursor, ...ancestorsOf(index, cursor)]);
+  }, [index, kindFilter, cursor]);
 
   // The hierarchy the reviewer perceives: the rows an unchecked kind or the
   // review policy took away are gone, and their children hang off the nearest
@@ -246,46 +253,38 @@ export function SymbolTree({
     () => new Set(rows.map((row) => row.node.key)),
     [rows],
   );
-  const carries = useMemo(
-    () => unresolvedSubtrees(index, itemsById),
-    [index, itemsById],
-  );
-  // Unresolved work on rows the rules took away. A row that is not there
+  const carries = useMemo(() => unsignedSubtrees(index), [index]);
+  // Unsigned declarations on rows the rules took away. A row that is not there
   // cannot be acted on, so the nearest ancestor that still renders says so
   // with the same marker a collapsed branch uses. `unhosted` is the residue:
   // work that lifted past every visible ancestor, leaving no row able to carry
   // the marker — the tree reports that itself, below. Only the kind filter can
-  // put anything here: a policy-excluded row keeps its row whenever it carries
-  // an item, so an elided one never has work to report.
+  // put anything here: a reviewable row keeps its row whatever the policy rule
+  // concludes, so a policy-elided one never has work to report.
   const elidedWork = useMemo(() => {
     const hosts = new Set<string>();
     let unhosted = false;
     for (const [key, host] of view.hostOf) {
-      const itemId = index.byKey.get(key)?.item_id ?? null;
-      if (itemId === null) continue;
-      const item = itemsById.get(itemId);
-      if (item === undefined || item.decision === "approved") continue;
+      const node = index.byKey.get(key);
+      if (node === undefined || !node.reviewable || node.signed) continue;
       if (host === null) unhosted = true;
       else hosts.add(host);
     }
     return { hosts, unhosted };
-  }, [view, index, itemsById]);
+  }, [view, index]);
 
   // --- focus ---------------------------------------------------------------
 
-  // Focus follows selection by derivation rather than by an effect that copies
-  // one into the other. A selection made anywhere — a click, an arrow key,
+  // Focus follows the cursor by derivation rather than by an effect that copies
+  // one into the other. A cursor placed anywhere — a click, an arrow key,
   // search, J/K, an activated type link — lands the tree on that row, and
-  // `ownFocusIndex` only matters while the selected symbol is not a visible row.
+  // `ownFocusIndex` only matters while the cursor's symbol is not a visible row.
   const [ownFocusIndex, setFocusIndex] = useState(0);
-  const selectedRowIndex = selected === null ? undefined : rowIndex.get(selected);
+  const cursorRowIndex = cursor === null ? undefined : rowIndex.get(cursor);
   const focusIndex =
     rows.length === 0
       ? 0
-      : Math.max(
-          0,
-          Math.min(selectedRowIndex ?? ownFocusIndex, rows.length - 1),
-        );
+      : Math.max(0, Math.min(cursorRowIndex ?? ownFocusIndex, rows.length - 1));
 
   const virtual = useVirtualRows({
     count: rows.length,
@@ -295,21 +294,20 @@ export function SymbolTree({
     rowHeight,
   });
 
-  // A symbol selected elsewhere may sit inside a branch the reviewer closed.
-  // Revealing it is presentation only: it changes no decision and no item.
+  // A symbol the cursor was moved to elsewhere may sit inside a branch the
+  // reviewer closed. Revealing it is presentation only: it signs nothing and
+  // selects nothing.
   const [revealedFor, setRevealedFor] = useState<string | null>(null);
   if (
-    selected !== null &&
-    selected !== undefined &&
-    selected !== revealedFor &&
-    selectedRowIndex === undefined &&
-    index.byKey.has(selected)
+    cursor !== null &&
+    cursor !== undefined &&
+    cursor !== revealedFor &&
+    cursorRowIndex === undefined &&
+    index.byKey.has(cursor)
   ) {
-    setRevealedFor(selected);
+    setRevealedFor(cursor);
     if (!controlledExpansion) {
-      const hidden = ancestorsOf(index, selected).filter((k) =>
-        collapsed.has(k),
-      );
+      const hidden = ancestorsOf(index, cursor).filter((k) => collapsed.has(k));
       if (hidden.length > 0) {
         setExpansion((prev) => {
           const next = new Set(prev.collapsed);
@@ -322,45 +320,38 @@ export function SymbolTree({
   // With expansion controlled, revealing is the owner's decision to make; the
   // tree asks for it rather than diverging from the set it was handed.
   useEffect(() => {
-    if (!controlledExpansion || selected === null || selected === undefined) return;
-    if (rowIndex.has(selected) || !index.byKey.has(selected)) return;
-    for (const key of ancestorsOf(index, selected)) {
+    if (!controlledExpansion || cursor === null || cursor === undefined) return;
+    if (rowIndex.has(cursor) || !index.byKey.has(cursor)) return;
+    for (const key of ancestorsOf(index, cursor)) {
       if (collapsed.has(key)) onToggleCollapsed?.(key);
     }
-  }, [
-    controlledExpansion,
-    selected,
-    rowIndex,
-    index,
-    collapsed,
-    onToggleCollapsed,
-  ]);
+  }, [controlledExpansion, cursor, rowIndex, index, collapsed, onToggleCollapsed]);
 
-  const select = useCallback(
+  const placeCursor = useCallback(
     (key: string) => {
-      if (!controlledSelection) setOwnSelected(key);
-      onSelectKey?.(key);
+      if (!controlledCursor) setOwnCursor(key);
+      onCursorKey?.(key);
     },
-    [controlledSelection, onSelectKey],
+    [controlledCursor, onCursorKey],
   );
 
   /**
-   * Move tree focus, and with it selection.
+   * Move tree focus, and with it the cursor.
    *
-   * `select: false` is for returning focus to a row the reviewer never left,
+   * `cursor: false` is for returning focus to a row the reviewer never left,
    * such as pressing Escape inside a type link.
    */
   const moveFocusTo = useCallback(
-    (next: number, options?: { select?: boolean }) => {
+    (next: number, options?: { cursor?: boolean }) => {
       if (rows.length === 0) return;
       const clamped = Math.max(0, Math.min(next, rows.length - 1));
       const row = rows[clamped];
       if (!row) return;
       shouldFocusRef.current = true;
       setFocusIndex(clamped);
-      if (options?.select !== false) select(row.node.key);
+      if (options?.cursor !== false) placeCursor(row.node.key);
     },
-    [rows, select],
+    [rows, placeCursor],
   );
 
   // Runs after every commit so a focus move that needed the window to shift
@@ -376,9 +367,16 @@ export function SymbolTree({
     }
   });
 
-  const handleSelectRow = useCallback(
+  const handleCursorRow = useCallback(
     (at: number) => moveFocusTo(at),
     [moveFocusTo],
+  );
+
+  const handleToggleSelected = useCallback(
+    (key: string) => {
+      onToggleSelected?.(key);
+    },
+    [onToggleSelected],
   );
 
   const handleNavigateToType = useCallback(
@@ -387,14 +385,15 @@ export function SymbolTree({
       // it; asking for the row to take focus keeps the reviewer on the tree.
       shouldFocusRef.current = true;
       const at = rowIndex.get(symbolKey);
-      // A projected target moves the tree. One that is projected but hidden is
-      // selected here and revealed by derivation. One outside the projection
-      // entirely is the inspector's read-only view, never an invented row.
+      // A projected target moves the tree. One that is projected but hidden
+      // takes the cursor here and is revealed by derivation. One outside the
+      // projection entirely is the inspector's read-only view, never an
+      // invented row.
       if (at !== undefined) moveFocusTo(at);
-      else if (index.byKey.has(symbolKey)) select(symbolKey);
+      else if (index.byKey.has(symbolKey)) placeCursor(symbolKey);
       onNavigateToType?.(symbolKey);
     },
-    [rowIndex, index, moveFocusTo, select, onNavigateToType],
+    [rowIndex, index, moveFocusTo, placeCursor, onNavigateToType],
   );
 
   const handleEscapeFromLink = useCallback(
@@ -405,7 +404,7 @@ export function SymbolTree({
       containerRef.current
         ?.querySelector<HTMLElement>(`[data-index="${at}"]`)
         ?.focus();
-      moveFocusTo(at, { select: false });
+      moveFocusTo(at, { cursor: false });
     },
     [moveFocusTo],
   );
@@ -453,10 +452,18 @@ export function SymbolTree({
           return;
         }
         case "Enter":
-        case " ":
           event.preventDefault();
           if (row.expandable) toggle(row.node.key);
-          else select(row.node.key);
+          else placeCursor(row.node.key);
+          return;
+        case " ":
+          // The checkbox key, on the row's own checkbox. A reviewable row is
+          // always selectable this way, expandable or not — choosing what to
+          // sign is the action the tree exists for, and it must not be
+          // shadowed by expansion.
+          event.preventDefault();
+          if (row.node.reviewable) onToggleSelected?.(row.node.key);
+          else if (row.expandable) toggle(row.node.key);
           return;
         case "*":
           // The conventional tree-view "expand all beneath this row" key
@@ -470,7 +477,15 @@ export function SymbolTree({
           return;
       }
     },
-    [rows, focusIndex, moveFocusTo, toggle, select, expandAllBeneath],
+    [
+      rows,
+      focusIndex,
+      moveFocusTo,
+      toggle,
+      placeCursor,
+      onToggleSelected,
+      expandAllBeneath,
+    ],
   );
 
   // Tab or a click can land on a row the tree does not think is focused.
@@ -488,12 +503,12 @@ export function SymbolTree({
 
   return (
     <div className={cn("flex h-full flex-col", className)}>
-      {/* Unresolved work the filter lifted past every visible ancestor has no
-          row left to carry the `hiddenWork` marker, and a review surface may
-          not let work disappear because of a presentation choice. It is stated
-          here, above the rows and outside the `tree` role, rather than as an
-          invented row or a persistent count — it exists only while a filter is
-          actually hiding work, and says nothing about how much. */}
+      {/* An unsigned declaration the filter lifted past every visible ancestor
+          has no row left to carry the `hiddenWork` marker, and a review surface
+          may not let work disappear because of a presentation choice. It is
+          stated here, above the rows and outside the `tree` role, rather than
+          as an invented row or a persistent count — it exists only while a
+          filter is actually hiding work, and says nothing about how much. */}
       {elidedWork.unhosted ? (
         <p
           role="status"
@@ -502,7 +517,7 @@ export function SymbolTree({
           <span aria-hidden="true" className="sg-marker text-sg-muted">
             {HIDDEN_WORK_GLYPH}
           </span>
-          The kind filter is hiding unresolved review work.
+          The kind filter is hiding unsigned declarations.
         </p>
       ) : null}
       <div
@@ -525,10 +540,10 @@ export function SymbolTree({
               const position = virtual.startIndex + at;
               const children = view.index.childrenOf.get(row.node.key);
               // Only a *hidden* descendant needs announcing; a node's own
-              // unresolved state is already on its own row. "Hidden" covers both
-              // ways work can fail to reach a row: the branch beneath this one
-              // is collapsed, or the kind filter elided a row that carried an
-              // unresolved item and this is the nearest row left to say so.
+              // state is already on its own row. "Hidden" covers both ways work
+              // can fail to reach a row: the branch beneath this one is
+              // collapsed, or the kind filter elided an unsigned row and this is
+              // the nearest row left to say so.
               const hiddenWork =
                 elidedWork.hosts.has(row.node.key) ||
                 (children?.some(
@@ -539,18 +554,15 @@ export function SymbolTree({
                 <SymbolRow
                   key={row.node.key}
                   row={row}
-                  item={
-                    row.node.item_id !== null
-                      ? itemsById.get(row.node.item_id)
-                      : undefined
-                  }
                   index={position}
                   rowId={`${treeId}-r${position}`}
-                  selected={selected === row.node.key}
+                  cursor={cursor === row.node.key}
+                  selected={selected.has(row.node.key)}
                   tabbable={position === focusIndex}
                   hiddenWork={hiddenWork}
                   rowHeight={rowHeight}
-                  onSelect={handleSelectRow}
+                  onCursor={handleCursorRow}
+                  onToggleSelected={handleToggleSelected}
                   onToggle={toggle}
                   onExpandAll={expandAllBeneath}
                   onNavigateToType={handleNavigateToType}

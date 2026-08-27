@@ -55,8 +55,13 @@
     /* Content roles, most dominant first. */
     --sg-name: 220 26% 10%;
     --sg-type: 214 32% 34%;
-    --sg-secondary: 220 9% 44%;
-    --sg-muted: 220 8% 50%;
+    /* Both clear 4.5:1 against `--background` *and* against `--accent`, which
+       is the selected row's fill: a row a reviewer has the cursor on must not
+       be the one whose kind label they cannot read. `--sg-muted` is 43% rather
+       than 50% for that reason, which costs some separation from
+       `--sg-secondary` and is the right trade. */
+    --sg-secondary: 220 9% 40%;
+    --sg-muted: 220 8% 43%;
 
     /* Rust example syntax highlighting. Comments and attributes read as
        --sg-muted, matching their visual weight everywhere else in the app. */
@@ -66,23 +71,23 @@
     --sg-code-function: 210 46% 32%;
     --sg-code-type: 190 40% 30%;
 
-    /* Change type. Colour is redundant; the glyph is required. */
-    --sg-added: 148 48% 26%;
-    --sg-removed: 0 56% 38%;
-    --sg-changed: 33 72% 30%;
+    /* Row state. Colour is redundant; the glyph is required.
 
-    /* Decision state. Colour is redundant; the glyph is required. */
-    --sg-approved: 148 48% 26%;
-    --sg-feedback: 264 42% 40%;
+       `signed` says a signature over this exact declaration is stored in the
+       repository. It does not say the declaration is approved — only
+       `symbol-gate verify` decides that, against the trusted keys — so nothing
+       that renders this colour may use the word. */
+    --sg-selected: 33 72% 30%;
+    --sg-signed: 148 48% 26%;
+    --sg-asked: 264 42% 40%;
 
     /* Declaration-role buckets (ShapeForm), one hue per bucket, applied to a
-       row's name text. Decorative context, not state — unlike the change-type
-       and decision-state colours above, there is no glyph requirement here.
-       Hues sit clearly outside the four state hues (~148/0/33/264): 65, 90 and
-       115 fill the gap between changed (33) and added/approved (148); 180,
-       205 and 230 fill the gap between added/approved (148) and feedback
-       (264); 300 and 315 fill the gap between feedback (264) and removed (0),
-       each with at least a 10° margin either side. `unclassified` has none of
+       row's name text. Decorative context, not state — unlike the row-state
+       colours above, there is no glyph requirement here. Hues sit clearly
+       outside the three state hues (~33/148/264): 65, 90 and 115 fill the gap
+       between selected (33) and signed (148); 180, 205 and 230 fill the gap
+       between signed (148) and asked (264); 300 and 315 sit above asked, each
+       with at least a 10° margin either side. `unclassified` has none of
        its own; it falls back to `--sg-name`. */
     --sg-form-container: 65 34% 28%;
     --sg-form-type-decl: 90 32% 28%;
@@ -93,11 +98,6 @@
     --sg-form-parameter-decl: 300 30% 30%;
     --sg-form-macro-decl: 315 32% 30%;
 
-    --sg-glyph-added: "+";
-    --sg-glyph-removed: "\2212"; /* minus sign, not a hyphen */
-    --sg-glyph-changed: "\223C"; /* tilde operator */
-    --sg-glyph-approved: "\2713"; /* check mark */
-    --sg-glyph-feedback: "\270E"; /* lower right pencil */
   }
 
   @media (prefers-color-scheme: dark) {
@@ -133,8 +133,8 @@
 
       --sg-name: 220 14% 95%;
       --sg-type: 212 38% 74%;
-      --sg-secondary: 220 9% 62%;
-      --sg-muted: 220 8% 56%;
+      --sg-secondary: 220 9% 68%;
+      --sg-muted: 220 8% 62%;
 
       --sg-code-keyword: 262 46% 74%;
       --sg-code-string: 152 42% 62%;
@@ -142,12 +142,9 @@
       --sg-code-function: 210 50% 72%;
       --sg-code-type: 190 44% 66%;
 
-      --sg-added: 146 44% 62%;
-      --sg-removed: 2 62% 68%;
-      --sg-changed: 36 66% 62%;
-
-      --sg-approved: 146 44% 62%;
-      --sg-feedback: 266 52% 76%;
+      --sg-selected: 36 66% 62%;
+      --sg-signed: 146 44% 62%;
+      --sg-asked: 266 52% 76%;
 
       --sg-form-container: 65 40% 66%;
       --sg-form-type-decl: 90 38% 64%;
@@ -192,8 +189,8 @@
 
     --sg-name: 220 14% 95%;
     --sg-type: 212 38% 74%;
-    --sg-secondary: 220 9% 62%;
-    --sg-muted: 220 8% 56%;
+    --sg-secondary: 220 9% 68%;
+    --sg-muted: 220 8% 62%;
 
     --sg-code-keyword: 262 46% 74%;
     --sg-code-string: 152 42% 62%;
@@ -201,12 +198,9 @@
     --sg-code-function: 210 50% 72%;
     --sg-code-type: 190 44% 66%;
 
-    --sg-added: 146 44% 62%;
-    --sg-removed: 2 62% 68%;
-    --sg-changed: 36 66% 62%;
-
-    --sg-approved: 146 44% 62%;
-    --sg-feedback: 266 52% 76%;
+    --sg-selected: 36 66% 62%;
+    --sg-signed: 146 44% 62%;
+    --sg-asked: 266 52% 76%;
 
     --sg-form-container: 65 40% 66%;
     --sg-form-type-decl: 90 38% 64%;
@@ -275,6 +269,11 @@
    * marker element is never blank and never colour-only. Consumers put the
    * accessible name on the row, not on the marker; the marker is decorative
    * and should carry aria-hidden.
+   *
+   * The glyph itself is a real text node written by the component, not
+   * generated content: generated content exists only where a stylesheet was
+   * applied, whereas a text node is in the accessibility tree, the clipboard,
+   * and a test's rendered output.
    */
   .sg-marker {
     display: inline-block;
@@ -285,41 +284,6 @@
     font-size: 0.6875rem;
     line-height: 1.125rem;
     font-variant-ligatures: none;
-  }
-
-  .sg-marker-added {
-    color: hsl(var(--sg-added));
-  }
-  .sg-marker-added::before {
-    content: var(--sg-glyph-added);
-  }
-
-  .sg-marker-removed {
-    color: hsl(var(--sg-removed));
-  }
-  .sg-marker-removed::before {
-    content: var(--sg-glyph-removed);
-  }
-
-  .sg-marker-changed {
-    color: hsl(var(--sg-changed));
-  }
-  .sg-marker-changed::before {
-    content: var(--sg-glyph-changed);
-  }
-
-  .sg-marker-approved {
-    color: hsl(var(--sg-approved));
-  }
-  .sg-marker-approved::before {
-    content: var(--sg-glyph-approved);
-  }
-
-  .sg-marker-feedback {
-    color: hsl(var(--sg-feedback));
-  }
-  .sg-marker-feedback::before {
-    content: var(--sg-glyph-feedback);
   }
 
   /*

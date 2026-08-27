@@ -5,288 +5,166 @@
  * makes an end-to-end assertion mean something. Three rules from
  * `docs/REVIEW-API.md` are enforced here and nowhere else:
  *
- * - **Every mutation checks `session_revision` and `item_digest`.** Either
- *   mismatch is `session_stale` and nothing is written. A stub that accepted a
- *   stale write would let the app ship a bug this whole protocol exists to stop.
- * - **A mutation touches exactly one item digest.** There is no code path here
- *   that can change a second item, which is what makes the "no inherited
- *   approval" specs a real check rather than a hope.
- * - **Readiness is derived, never asserted.** `ready` comes out of the item set
- *   each time, so a test cannot accidentally enable `Sign` while an item is
- *   pending.
+ * - **Approval is derived per symbol, never recorded.** `signed` is computed
+ *   fresh from the stored events every time the session is serialized, by
+ *   comparing each row's current declaration against the event contents. There
+ *   is no field a stub bug could set directly.
+ * - **The store validates nothing.** Every event handed to {@link store} is
+ *   written. One whose content matches no declaration is simply inert, which is
+ *   the property that makes "the server decides nothing" testable.
+ * - **A changed declaration loses its own approval and only its own.** Because
+ *   `signed` is a comparison and not a flag, editing one row's declaration can
+ *   only ever affect that row.
  */
 
-import type {
-  Decision,
-  Readiness,
-  ReviewItemView,
-  SessionView,
-  TreeNode,
-} from "./wire.ts";
+import type { SessionView, SignedEvent, TreeNode } from "./wire.ts";
 
-/** Why a mutation was refused, in the vocabulary of the wire error codes. */
-export type MutationRefusal = "session_stale" | "item_not_found" | "summary_missing";
-
-/** A mutation either produced a new authoritative item, or was refused. */
-export type MutationOutcome =
-  | { ok: true; item: ReviewItemView }
-  | { ok: false; refusal: MutationRefusal; message: string };
-
-/** The revision-and-digest pair every item mutation carries. */
-export interface MutationTarget {
-  item_id: string;
-  item_digest: string;
-  session_revision: number;
-}
+/** The tag naming the symbol an approval event is about. */
+const SYMBOL_TAG = "symbol";
 
 /**
- * One review session, with the revision counter the core owns.
+ * One review session, plus the events stored against the repository.
  *
- * The counter starts at whatever the fixture says and only ever increases, the
- * same way `ReviewSession::revision` does.
+ * There is no revision counter and nothing to be stale against: a session is
+ * whatever the last scan produced, and an event is evidence about a string.
  */
 export class SessionModel {
   #session: SessionView;
-  #itemsById: Map<string, ReviewItemView>;
+  /** Every event the reviewer has stored, in arrival order. */
+  #events: SignedEvent[] = [];
 
   constructor(session: SessionView) {
     this.#session = session;
-    this.#itemsById = indexItems(session.items);
-    this.refreshReadiness();
   }
 
-  /** The revision a client must quote to write. */
-  get revision(): number {
-    return this.#session.revision;
-  }
-
-  /** Whether signing would adopt a baseline. */
-  get mode(): SessionView["mode"] {
-    return this.#session.mode;
-  }
-
-  /** The live session, for serialisation. Callers must not mutate it. */
+  /** The session as `GET /session` serves it, with `signed` derived. */
   get view(): SessionView {
-    return this.#session;
+    return { ...this.#session, nodes: this.#session.nodes.map((node) => this.decorate(node)) };
   }
 
-  /** Current readiness, recomputed from the item set. */
-  get readiness(): Readiness {
-    return this.#session.readiness;
-  }
-
-  /** Every item, in projection order. */
-  get items(): readonly ReviewItemView[] {
-    return this.#session.items;
-  }
-
-  /** Every projected node, in pre-order. */
+  /** The rows, with `signed` derived. */
   get nodes(): readonly TreeNode[] {
-    return this.#session.nodes;
+    return this.view.nodes;
   }
 
-  /** One item by id, or `undefined`. */
-  item(id: string): ReviewItemView | undefined {
-    return this.#itemsById.get(id);
+  /** Every event stored so far, in arrival order. */
+  get events(): readonly SignedEvent[] {
+    return this.#events;
   }
 
-  /** One item by the symbol it reviews, or `undefined`. */
-  itemForSymbol(symbolKey: string): ReviewItemView | undefined {
-    return this.#session.items.find((item) => item.symbol_key === symbolKey);
-  }
-
-  /** One projected node by canonical key, or `undefined`. */
+  /** One row by canonical key, with `signed` derived. */
   node(key: string): TreeNode | undefined {
-    return this.#session.nodes.find((node) => node.key === key);
+    const found = this.#session.nodes.find((node) => node.key === key);
+    return found === undefined ? undefined : this.decorate(found);
+  }
+
+  /** One row by its readable symbol path. */
+  bySymbol(symbol: string): TreeNode | undefined {
+    const found = this.#session.nodes.find((node) => node.symbol === symbol);
+    return found === undefined ? undefined : this.decorate(found);
+  }
+
+  /** Every row a human approves on its own. */
+  get reviewable(): readonly TreeNode[] {
+    return this.nodes.filter((node) => node.reviewable);
+  }
+
+  /** Reviewable rows no stored event covers. */
+  get unsigned(): readonly TreeNode[] {
+    return this.nodes.filter((node) => node.reviewable && !node.signed);
   }
 
   /**
-   * Replace the whole projection — a rescan or a label edit.
+   * Write events into the repository, exactly as handed over.
    *
-   * The revision keeps climbing across the replacement, exactly as the core's
-   * does; a replacement that reset it would let a stale write succeed.
+   * Nothing is validated and nothing is refused. An event whose content matches
+   * no declaration is stored and stays inert — which is what the server storing
+   * rather than deciding actually means.
    */
-  replace(next: SessionView): void {
-    const revision = Math.max(this.#session.revision + 1, next.revision);
-    this.#session = { ...next, revision };
-    this.#itemsById = indexItems(this.#session.items);
-    this.refreshReadiness();
+  store(events: readonly SignedEvent[]): number {
+    this.#events.push(...events);
+    return events.length;
   }
 
-  /** Bump the revision without changing the projection. */
-  bump(): number {
-    this.#session.revision += 1;
-    return this.#session.revision;
+  /** Record the reviewer's question against one symbol. */
+  ask(symbol: string, question: string): boolean {
+    const at = this.#session.nodes.findIndex((node) => node.symbol === symbol);
+    if (at < 0) return false;
+    const nodes = [...this.#session.nodes];
+    nodes[at] = { ...nodes[at]!, question };
+    this.#session = { ...this.#session, nodes };
+    return true;
   }
 
-  /**
-   * Approve exactly one item.
-   *
-   * Nothing else in the session is read or written. The single `set` below is
-   * the whole implementation on purpose: there is no place for an ancestor,
-   * descendant, sibling, or label peer to acquire a decision.
-   */
-  approve(target: MutationTarget): MutationOutcome {
-    return this.decide(target, "approved", (item) => {
-      if (!item.approvable) {
-        return {
-          ok: false,
-          refusal: "summary_missing",
-          message: "This symbol has no source-owned summary, so it cannot be approved.",
-        };
-      }
-      item.decision = "approved";
-      item.feedback = null;
-      return null;
-    });
-  }
-
-  /** Withdraw an approval from exactly one item, returning it to pending. */
-  unapprove(target: MutationTarget): MutationOutcome {
-    return this.decide(target, "pending", (item) => {
-      item.decision = "pending";
-      return null;
-    });
-  }
-
-  /** Attach or replace feedback on exactly one item. */
-  requestFeedback(target: MutationTarget, message: string): MutationOutcome {
-    return this.decide(target, "feedback_requested", (item) => {
-      item.decision = "feedback_requested";
-      item.feedback = { message };
-      return null;
-    });
-  }
-
-  /**
-   * Clear feedback from exactly one item.
-   *
-   * The item returns to `pending`. It is never approved by this path — that
-   * distinction is the point of the endpoint existing separately.
-   */
-  clearFeedback(target: MutationTarget): MutationOutcome {
-    return this.decide(target, "pending", (item) => {
-      item.decision = "pending";
-      item.feedback = null;
-      return null;
-    });
-  }
-
-  /** Replace one symbol's labels. Returns false when the symbol is unknown. */
-  setLabels(symbolKey: string, values: string[]): boolean {
-    const node = this.node(symbolKey);
-    if (node === undefined) return false;
-    node.labels = [...values];
+  /** Write the agent's answer, the way an external process would. */
+  answer(symbol: string, note: string): boolean {
+    const at = this.#session.nodes.findIndex((node) => node.symbol === symbol);
+    if (at < 0) return false;
+    const nodes = [...this.#session.nodes];
+    nodes[at] = { ...nodes[at]!, note };
+    this.#session = { ...this.#session, nodes };
     return true;
   }
 
   /**
-   * Recompute `readiness` from the item set.
+   * Replace the whole projection, as a rescan does.
    *
-   * Called after every write. `ready` is true only when nothing is pending,
-   * nothing carries feedback, and nothing is incomplete — the same three
-   * conditions the core applies, and the only thing that may enable `Sign`.
+   * The stored events survive, untouched. That is the whole point: a
+   * declaration that did not change keeps its approval across the rescan, and
+   * one that did loses it without anything having been recorded or deleted.
    */
-  refreshReadiness(): void {
-    const pending: string[] = [];
-    const feedbackRequested: string[] = [];
-    const incomplete: string[] = [];
+  replace(session: SessionView): void {
+    this.#session = session;
+  }
 
-    for (const item of this.#session.items) {
-      if (item.completeness.state !== "complete") incomplete.push(item.id);
-      if (item.decision === "pending") pending.push(item.id);
-      else if (item.decision === "feedback_requested") feedbackRequested.push(item.id);
-    }
-
-    const ready =
-      pending.length === 0 && feedbackRequested.length === 0 && incomplete.length === 0;
-
-    this.#session.readiness = {
-      ready,
-      pending,
-      feedback_requested: feedbackRequested,
-      incomplete,
-      blocking_reason: ready ? null : blockingReason(pending, feedbackRequested, incomplete),
-    };
+  /** Rewrite one row's declaration, as an edit to the source would. */
+  redeclare(key: string, declaration: string): boolean {
+    const at = this.#session.nodes.findIndex((node) => node.key === key);
+    if (at < 0) return false;
+    const nodes = [...this.#session.nodes];
+    nodes[at] = { ...nodes[at]!, declaration };
+    this.#session = { ...this.#session, nodes };
+    return true;
   }
 
   /**
-   * The guard every item mutation runs before touching anything.
+   * Whether a stored event covers this exact declaration.
    *
-   * Order matters: an unknown item is `item_not_found`, and only a *known* item
-   * whose digest or revision disagrees is `session_stale`. Collapsing the two
-   * would hide a client that is quoting the wrong id entirely.
+   * Byte equality on the content, and the `symbol` tag has to match too — an
+   * event is a claim about one symbol's text, and the same text under another
+   * symbol's tag approves nothing here.
    */
-  private decide(
-    target: MutationTarget,
-    _intended: Decision,
-    apply: (item: ReviewItemView) => MutationOutcome | null,
-  ): MutationOutcome {
-    const item = this.#itemsById.get(target.item_id);
-    if (item === undefined) {
-      return {
-        ok: false,
-        refusal: "item_not_found",
-        message: `No item ${target.item_id} in the current session.`,
-      };
-    }
-
-    if (target.session_revision !== this.#session.revision) {
-      return {
-        ok: false,
-        refusal: "session_stale",
-        message: `The session moved to revision ${String(this.#session.revision)} while you were deciding.`,
-      };
-    }
-
-    if (target.item_digest !== item.digest) {
-      return {
-        ok: false,
-        refusal: "session_stale",
-        message: "This item was replaced by a different one since you looked at it.",
-      };
-    }
-
-    const refused = apply(item);
-    if (refused !== null) return refused;
-
-    this.bump();
-    this.refreshReadiness();
-    return { ok: true, item };
+  private isSigned(node: TreeNode): boolean {
+    if (!node.reviewable || node.declaration === null || node.symbol === null) return false;
+    return this.#events.some(
+      (event) =>
+        event.content === node.declaration &&
+        event.tags.some((tag) => tag[0] === SYMBOL_TAG && tag[1] === node.symbol),
+    );
   }
-}
 
-function indexItems(items: readonly ReviewItemView[]): Map<string, ReviewItemView> {
-  const index = new Map<string, ReviewItemView>();
-  for (const item of items) index.set(item.id, item);
-  return index;
-}
-
-function blockingReason(
-  pending: readonly string[],
-  feedback: readonly string[],
-  incomplete: readonly string[],
-): string {
-  if (incomplete.length > 0) {
-    return `${String(incomplete.length)} symbols are missing a required summary.`;
+  private decorate(node: TreeNode): TreeNode {
+    return { ...node, signed: this.isSigned(node) };
   }
-  if (feedback.length > 0) {
-    return `${String(feedback.length)} symbols have unresolved feedback.`;
-  }
-  return `${String(pending.length)} symbols are still awaiting a decision.`;
 }
 
 /**
- * A session in which every item is approved.
+ * A session in which every reviewable declaration is already covered.
  *
- * Used by the specs that need `Sign` enabled without clicking through several
- * thousand approvals. It goes through the same readiness derivation as a real
- * approval, so it cannot produce a ready session the core would refuse.
+ * Built by signing rather than by setting a flag, so it exercises the same
+ * derivation the real one does. Returns the events a reviewer would have had to
+ * produce; hand them to {@link SessionModel.store}.
  */
-export function approveEveryItem(session: SessionView): SessionView {
-  for (const item of session.items) {
-    item.decision = "approved";
-    item.feedback = null;
-  }
-  return session;
+export function eventsCovering(session: SessionView): SignedEvent[] {
+  return session.nodes
+    .filter((node) => node.reviewable && node.symbol !== null && node.declaration !== null)
+    .map((node, at) => ({
+      kind: 29999,
+      created_at: 1_735_689_600 + at,
+      tags: [[SYMBOL_TAG, node.symbol!]],
+      content: node.declaration!,
+      id: String(at).padStart(64, "0"),
+      pubkey: "b".repeat(64),
+      sig: "c".repeat(128),
+    }));
 }

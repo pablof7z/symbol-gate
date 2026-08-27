@@ -6,11 +6,7 @@
  */
 
 export type {
-  CanonicalChange,
-  Completeness,
-  Decision,
-  DiffOp,
-  ReviewItemView,
+  MemberView,
   ReviewPolicyState,
   Shape,
   ShapeForm,

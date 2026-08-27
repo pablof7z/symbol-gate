@@ -2,10 +2,8 @@
  * The composition root.
  *
  * Three regions and nothing else: a small header, the actual symbol tree, and
- * the selected-symbol panel. Everything the reviewer needs to know about global
- * state is carried by those three — the tree shows which rows are undecided,
- * and `Sign`'s enabled state is the readiness signal. There is no fourth region
- * to grow a counter in, and that is the point.
+ * the panel for whatever the cursor is on. There is no fourth region to grow a
+ * counter in, and that is the point.
  *
  * This file owns the wiring and none of the behaviour:
  *
@@ -15,36 +13,26 @@
  *   its editing-context guard lives in exactly one place;
  * - `SearchPalette` is controlled from here with `manageShortcuts={false}`, so
  *   `/` has one listener rather than two;
- * - type navigation and tree selection share the one selection store, so
+ * - type navigation and the tree cursor share the one selection store, so
  *   `Escape` cannot pop a history that something else is still holding.
  *
  * Before a complete session exists there is no shell at all — one blocking
- * screen, no tree, no approval control, no `Sign`.
+ * screen, no tree, no selection, no signing.
  */
 
 import { useCallback, useMemo, useRef, useState } from "react";
 
-import type { ReviewItemView, SymbolKind, TreeNode } from "@/api/types";
-import {
-  ApproveButton,
-  FeedbackComposer,
-  indexItems,
-  nextPendingItemAfter,
-  nextReviewItemAfter,
-  previousReviewItemBefore,
-  useShortcuts,
-} from "@/decisions";
-import type { FeedbackComposerHandle } from "@/decisions";
+import type { SymbolKind, TreeNode } from "@/api/types";
 import { Inspector, SplitLayout, useInspectorSheet } from "@/inspector";
-import type { InspectorSubject, InspectorTab } from "@/inspector";
-import { LabelEditor, LabelList } from "@/labels";
-import { NotesTab } from "@/notes";
+import type { InspectorSubject } from "@/inspector";
 import { SearchPalette, useTypeNavigation } from "@/search";
 import { usePreference } from "@/state/preferences";
 import { useSelectedKey, useSelectedProjectedKey, useSelectionActions } from "@/state/selection";
 import type { FatalReason, SessionStore } from "@/state/session";
 import {
   sessionStore,
+  useSelected,
+  useSessionActions,
   useSessionIndex,
   useSessionLifecycle,
   useSessionPhase,
@@ -53,8 +41,11 @@ import { filterFromHiddenKinds, hiddenKindsFor, KindFilter, kindsPresent, Symbol
 
 import { BlockingState } from "./shell/BlockingState";
 import { Header } from "./shell/Header";
+import { QuestionComposer } from "./shell/QuestionComposer";
+import type { QuestionComposerHandle } from "./shell/QuestionComposer";
 import { SignButton } from "./shell/SignButton";
 import { Toaster } from "./shell/Toaster";
+import { useShortcuts } from "./shell/useShortcuts";
 
 /** Props for {@link App}. Only tests pass anything. */
 export interface AppProps {
@@ -80,7 +71,7 @@ export function App({ store = sessionStore }: AppProps = {}) {
     case "unavailable":
       // This client could not load the session at all. Unlike a core `blocked`
       // state, retrying is meaningful — so the screen offers exactly that and
-      // nothing else. Still no tree, no approval control, no `Sign`.
+      // nothing else. Still no tree, no selection, no signing.
       return (
         <BlockingState
           blocking={{ code: phase.error.code, message: phase.error.message, remedy: null }}
@@ -102,13 +93,15 @@ export function App({ store = sessionStore }: AppProps = {}) {
  */
 function ReviewShell({ store }: { store: SessionStore }) {
   const index = useSessionIndex(store);
+  const actions = useSessionActions(store);
+  const selected = useSelected(store);
   const selection = useSelectionActions();
-  const selectedKey = useSelectedProjectedKey();
+  const cursorKey = useSelectedProjectedKey();
 
-  // The whole selection, projected row or symbol reached by a type reference:
+  // The whole cursor, projected row or member reached by a type reference:
   // that is what the inspector describes, and therefore what the narrow-viewport
   // Sheet is a view of. Below the breakpoint the inspector has no pane to live
-  // in, so without this the reviewer selects a symbol and sees nothing at all.
+  // in, so without this the reviewer picks a symbol and sees nothing at all.
   const inspectorKey = useSelectedKey();
   const {
     open: sheetIsOpen,
@@ -117,23 +110,19 @@ function ReviewShell({ store }: { store: SessionStore }) {
   } = useInspectorSheet(inspectorKey);
 
   const [searchOpen, setSearchOpen] = useState(false);
-  const [tab, setTab] = useState<InspectorTab>("review");
-  const feedbackRef = useRef<FeedbackComposerHandle>(null);
+  const questionRef = useRef<QuestionComposerHandle>(null);
 
-  const nodeByKey = index?.nodeByKey ?? EMPTY_NODES_BY_KEY;
-  const navigation = useTypeNavigation({ nodeByKey });
+  const nodeByKey = index?.byKey ?? EMPTY_NODES_BY_KEY;
+  const memberByKey = index?.memberByKey ?? EMPTY_MEMBERS_BY_KEY;
+  const navigation = useTypeNavigation({ nodeByKey, memberByKey });
 
-  const kinds = useMemo(
-    () => kindsPresent(index?.nodes ?? EMPTY_NODES),
-    [index],
-  );
+  const kinds = useMemo(() => kindsPresent(index?.nodes ?? EMPTY_NODES), [index]);
 
   // Presentation only: it narrows which real rows `SymbolTree` renders and
-  // never touches a decision, `session.readiness`, or `Sign`. It is
-  // nonetheless persisted (`src/state/preferences.ts`'s `kindFilters`),
-  // because a reviewer who has narrowed a large tree to the kinds they care
-  // about otherwise re-does that narrowing on every reload, and this app
-  // reloads often mid-review.
+  // touches nothing that is signed. It is nonetheless persisted
+  // (`src/state/preferences.ts`'s `kindFilters`), because a reviewer who has
+  // narrowed a large tree to the kinds they care about otherwise re-does that
+  // narrowing on every reload, and this app reloads often mid-review.
   //
   // Keyed by `session.repository.id`, one entry per repository in the single
   // stored map: a filter tuned for one repository says nothing about another,
@@ -146,8 +135,8 @@ function ReviewShell({ store }: { store: SessionStore }) {
   // default, since it was never named in the stored exclusion list, rather
   // than hidden by a selection made before it existed. A stored kind that no
   // longer exists in the session is simply inert; a kind newly arrived being
-  // invisible would be review work going unseen, which is the worse of the
-  // two failures.
+  // invisible would be work going unseen, which is the worse of the two
+  // failures.
   const repositoryId = index?.session.repository.id ?? null;
   const [kindFilters, setKindFilters] = usePreference("kindFilters");
   const storedHiddenKinds = repositoryId === null ? undefined : kindFilters[repositoryId];
@@ -163,11 +152,11 @@ function ReviewShell({ store }: { store: SessionStore }) {
     [repositoryId, kinds, kindFilters, setKindFilters],
   );
 
-  const selectKey = useCallback(
+  const placeCursor = useCallback(
     (key: string) => {
       selection.select({ kind: "projected", key });
-      // Selecting what is already selected is a no-op in the store, so the key
-      // alone cannot report it — and tapping the row again is exactly how a
+      // Placing the cursor where it already is is a no-op in the store, so the
+      // key alone cannot report it — and tapping the row again is exactly how a
       // reviewer asks for an inspector they dismissed back.
       showInspector();
     },
@@ -177,14 +166,14 @@ function ReviewShell({ store }: { store: SessionStore }) {
   const navigate = useCallback(
     (symbolKey: string) => {
       showInspector();
-      void navigation.navigate(symbolKey);
+      navigation.navigate(symbolKey);
     },
     [navigation, showInspector],
   );
 
   /**
    * The palette drives navigation itself, so choosing a result is the one route
-   * to a selection this file does not otherwise sit on.
+   * to a cursor move this file does not otherwise sit on.
    */
   const searchNavigation = useMemo(
     () => ({
@@ -197,69 +186,48 @@ function ReviewShell({ store }: { store: SessionStore }) {
     [navigation, showInspector],
   );
 
-  /** Move selection to the next or previous review item, skipping context. */
-  const moveToItem = useCallback(
+  /**
+   * Move the cursor to the next or previous declaration that is not yet
+   * covered by a stored event.
+   *
+   * Does not wrap: after the last one the reviewer's next move is to sign, and
+   * wrapping in a large tree reads as losing one's place.
+   */
+  const moveToUnsigned = useCallback(
     (direction: 1 | -1) => {
       if (index === null) return;
       const nodes = index.nodes;
-      const itemsById = index.itemById;
-      const from = selectedKey === null ? null : index.indexOfKey(selectedKey);
-      const origin = from ?? (direction === 1 ? -1 : nodes.length);
-      const cursor =
-        direction === 1
-          ? nextReviewItemAfter(nodes, itemsById, origin)
-          : previousReviewItemBefore(nodes, itemsById, origin);
-      if (cursor === null) return;
-      selectKey(cursor.node.key);
+      const from = cursorKey === null ? -1 : nodes.findIndex((n) => n.key === cursorKey);
+      const origin = from >= 0 ? from : direction === 1 ? -1 : nodes.length;
+      for (let at = origin + direction; at >= 0 && at < nodes.length; at += direction) {
+        const node = nodes[at];
+        if (node !== undefined && node.reviewable && !node.signed) {
+          placeCursor(node.key);
+          return;
+        }
+      }
     },
-    [index, selectedKey, selectKey],
+    [index, cursorKey, placeCursor],
   );
 
-  /**
-   * Selection after a decision lands.
-   *
-   * Read from the store rather than from `index`, which is the render's older
-   * snapshot: the item just decided must not still look pending.
-   */
-  const advancePast = useCallback(
-    (item: ReviewItemView) => {
-      const current = store.getState();
-      if (current.phase.kind !== "ready") return;
-      const session = current.phase.session;
-      const at = session.nodes.findIndex((node: TreeNode) => node.item_id === item.id);
-      const next = nextPending(session.nodes, session.items, at);
-      if (next !== null) selectKey(next);
-    },
-    [store, selectKey],
-  );
-
-  const selectedItem = selectedKey === null ? null : (index?.itemByNodeKey.get(selectedKey) ?? null);
+  const cursorNode = cursorKey === null ? null : (index?.byKey.get(cursorKey) ?? null);
 
   useShortcuts({
-    onApprove: () => {
-      // Exactly one item digest, never a subtree. The store sends the digest
-      // and the revision it holds, and a stale write is rejected, not applied.
-      if (selectedItem === null || !selectedItem.approvable) return;
-      if (selectedItem.decision === "approved") return;
-      void store.approveItem(selectedItem.id).then((outcome) => {
-        if (outcome.kind === "applied") advancePast(selectedItem);
-      });
+    onToggleSelected: () => {
+      if (cursorNode === null || !cursorNode.reviewable) return;
+      actions.toggleSelected(cursorNode.key);
     },
-    onFeedback: () => {
-      setTab("review");
-      feedbackRef.current?.focus();
+    onNext: () => {
+      moveToUnsigned(1);
     },
-    onNextItem: () => {
-      moveToItem(1);
+    onPrevious: () => {
+      moveToUnsigned(-1);
     },
-    onPreviousItem: () => {
-      moveToItem(-1);
+    onAsk: () => {
+      questionRef.current?.focus();
     },
     onSearch: () => {
       setSearchOpen(true);
-    },
-    onNotes: () => {
-      setTab("notes");
     },
     onEscape: () => {
       if (searchOpen) {
@@ -274,38 +242,23 @@ function ReviewShell({ store }: { store: SessionStore }) {
 
   if (index === null) return null;
 
-  const external = navigation.externalSymbol;
-  const selectedNode = selectedKey === null ? null : (index.nodeByKey.get(selectedKey) ?? null);
-  const externalItem =
-    external?.item_id == null ? null : (index.itemById.get(external.item_id) ?? null);
+  const member = navigation.externalMember;
 
   const subject: InspectorSubject =
-    external !== null
-      ? { kind: "symbol", symbol: external, item: externalItem }
-      : selectedNode !== null
-        ? { kind: "node", node: selectedNode, item: selectedItem }
+    member !== null
+      ? { kind: "member", member: member.member, owner: member.owner }
+      : cursorNode !== null
+        ? { kind: "node", node: cursorNode }
         : { kind: "empty" };
 
-  // A callable's parameters and an enum's variants are shown on the symbol
-  // itself. They are parts of its declaration, not declarations of their own,
-  // so the panel reads them from the tree rather than from a decision.
-  const members =
-    selectedNode === null
-      ? undefined
-      : (index.childKeysByParent.get(selectedNode.key) ?? EMPTY_KEYS)
-          .map((key) => index.nodeByKey.get(key))
-          .filter((node): node is TreeNode => node !== undefined);
-
-  const revision = index.session.revision;
-
   // A Sheet over an empty panel would be a door onto nothing. `sheetIsOpen`
-  // already says a symbol is selected; this says the panel can describe it.
+  // already says the cursor is somewhere; this says the panel can describe it.
   const sheetOpen = sheetIsOpen && subject.kind !== "empty";
   const subjectName =
     subject.kind === "node"
       ? subject.node.name
-      : subject.kind === "symbol"
-        ? subject.symbol.name
+      : subject.kind === "member"
+        ? subject.member.name
         : null;
 
   return (
@@ -328,80 +281,68 @@ function ReviewShell({ store }: { store: SessionStore }) {
         }
       />
 
-      <SplitLayout
-        className="min-h-0 flex-1"
-        // Below the breakpoint the same inspector element is shown in a Sheet.
-        // Open state is a view concern and lives here; the selection store is
-        // untouched by it, so dismissing the Sheet keeps the selection and the
-        // next selection moves the Sheet rather than closing it.
-        sheetOpen={sheetOpen}
-        onSheetOpenChange={onSheetOpenChange}
-        // The Sheet is a dialog: name it after what it is showing rather than
-        // after the region, which the panel inside already names.
-        {...(subjectName !== null ? { sheetTitle: subjectName } : {})}
-        tree={
-          <SymbolTree
-            nodes={index.nodes}
-            items={index.session.items}
-            selectedKey={selectedKey}
-            onSelectKey={selectKey}
-            onNavigateToType={navigate}
-            kindFilter={kindFilter}
-            reviewPolicy={index.session.policy.review ?? null}
-          />
-        }
-        inspector={
-          <Inspector
-            subject={subject}
-            tab={tab}
-            onTabChange={setTab}
-            onNavigateToSymbol={navigate}
-            {...(members !== undefined ? { members } : {})}
-            {...(navigation.canGoBack
-              ? {
-                  onNavigateBack: () => {
-                    navigation.back();
-                  },
-                }
-              : {})}
-            slots={{
-              renderDecisions: (context) => (
-                <div className="space-y-3">
-                  <ApproveButton
-                    item={context.item}
-                    node={selectedNode}
-                    revision={revision}
-                    onAdvance={() => {
-                      advancePast(context.item);
-                    }}
+      {/*
+        The tree and the panel are the page's main content, and a landmark is
+        how a screen-reader user skips the header to reach them.
+      */}
+      <main className="flex min-h-0 flex-1 flex-col" aria-label="Symbol review">
+        <SplitLayout
+          className="min-h-0 flex-1"
+          // Below the breakpoint the same inspector element is shown in a Sheet.
+          // Open state is a view concern and lives here; the selection store is
+          // untouched by it, so dismissing the Sheet keeps the cursor and the
+          // next cursor move reopens the Sheet rather than closing it.
+          sheetOpen={sheetOpen}
+          onSheetOpenChange={onSheetOpenChange}
+          // The Sheet is a dialog: name it after what it is showing rather than
+          // after the region, which the panel inside already names.
+          {...(subjectName !== null ? { sheetTitle: subjectName } : {})}
+          tree={
+            <SymbolTree
+              nodes={index.nodes}
+              selected={selected}
+              onToggleSelected={actions.toggleSelected}
+              cursorKey={cursorKey}
+              onCursorKey={placeCursor}
+              onNavigateToType={navigate}
+              kindFilter={kindFilter}
+              reviewPolicy={index.session.policy.review}
+            />
+          }
+          inspector={
+            <Inspector
+              subject={subject}
+              selected={cursorNode !== null && selected.has(cursorNode.key)}
+              onToggleSelected={actions.toggleSelected}
+              onNavigateToSymbol={navigate}
+              {...(navigation.canGoBack
+                ? {
+                    onNavigateBack: () => {
+                      navigation.back();
+                    },
+                  }
+                : {})}
+              slots={{
+                renderAsk: (context) => (
+                  <QuestionComposer
+                    ref={questionRef}
+                    store={store}
+                    symbol={context.symbol}
+                    symbolName={context.symbolName}
+                    question={context.question}
                   />
-                  <FeedbackComposer ref={feedbackRef} item={context.item} revision={revision} />
-                </div>
-              ),
-              renderNotes: (context) => (
-                <NotesTab symbolKey={context.symbolKey} symbolName={context.symbolName} />
-              ),
-              renderLabels: (context) => (
-                <span className="inline-flex items-baseline gap-2">
-                  <LabelList labels={context.labels} />
-                  <LabelEditor
-                    symbolKey={context.symbolKey}
-                    labels={context.labels}
-                    sessionRevision={revision}
-                    supported={context.editable}
-                  />
-                </span>
-              ),
-            }}
-          />
-        }
-      />
+                ),
+              }}
+            />
+          }
+        />
+      </main>
 
       {/*
-        Signing sits after the review surface, not above it. The work is one
-        decision per symbol; signing is the single act that follows every one of
-        them, so it reads last. In the header it competed with the tree for the
-        reviewer's attention while being the one thing they cannot do yet.
+        Signing sits after the review surface, not above it. The work is reading
+        declarations and choosing them; signing is the single act that follows,
+        so it reads last. In the header it competed with the tree for the
+        reviewer's attention.
       */}
       <footer className="flex shrink-0 items-center justify-end border-t border-border px-sg-gutter py-2">
         <SignButton store={store} />
@@ -444,21 +385,9 @@ function FatalScreen({ reason }: { reason: FatalReason }) {
   return <BlockingState blocking={{ code: reason.kind, message: reason.message, remedy: null }} />;
 }
 
-/**
- * The key of the next row awaiting a decision, strictly after `at`.
- *
- * Does not wrap: after the final decision the reviewer's next move is `Sign`,
- * not another lap, and wrapping in a large tree reads as losing one's place.
- */
-function nextPending(
-  nodes: readonly TreeNode[],
-  items: readonly ReviewItemView[],
-  at: number,
-): string | null {
-  return nextPendingItemAfter(nodes, indexItems(items), at)?.node.key ?? null;
-}
-
 const EMPTY_NODES_BY_KEY: ReadonlyMap<string, TreeNode> = new Map<string, TreeNode>();
 const EMPTY_NODES: readonly TreeNode[] = [];
-/** No children, shared so an empty member list keeps a stable identity. */
-const EMPTY_KEYS: readonly string[] = [];
+const EMPTY_MEMBERS_BY_KEY = new Map<
+  string,
+  { member: TreeNode["members"][number]; owner: TreeNode }
+>();

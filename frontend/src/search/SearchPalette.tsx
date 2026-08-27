@@ -2,7 +2,7 @@
  * On-demand symbol search.
  *
  * Search is a lens, never an authority. It reads the loaded projection, ranks
- * it, and moves the reviewer somewhere. It has no path to a decision: this
+ * it, and moves the reviewer somewhere. It has no path to a signature: this
  * component is handed the nodes and a navigation controller and nothing else,
  * so filtering, narrowing, or dismissing it cannot change which items are
  * pending, which are approvable, or whether the session may be signed.
@@ -153,7 +153,7 @@ export function SearchPalette({
   );
 
   // Built once per session. `nodes` identity is the only rebuild trigger, so a
-  // decision that replaces one item does not re-index 40,000 symbols.
+  // signing round that replaces the session does not re-index 40,000 symbols.
   const index = React.useMemo(() => {
     if (providedIndex !== undefined) return providedIndex;
     return nodes.length === 0 ? EMPTY_SEARCH_INDEX : buildSearchIndex(nodes);
@@ -183,9 +183,15 @@ export function SearchPalette({
 
   // Each opening starts clean. A stale query would silently narrow what the
   // reviewer sees next time without them having typed anything.
-  React.useEffect(() => {
-    if (!open) setQuery("");
-  }, [open]);
+  //
+  // Adjusted during render rather than in an effect: React re-runs this render
+  // before painting, so the palette never shows one frame of the closed state
+  // still holding the previous query.
+  const [wasOpen, setWasOpen] = React.useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
+    if (!open && query !== "") setQuery("");
+  }
 
   const handleSelect = React.useCallback(
     (doc: SearchDocument) => {
@@ -208,7 +214,7 @@ export function SearchPalette({
         <DialogDescription className="sr-only">
           Search the loaded review surface by name, hierarchy path, kind,
           summary, label, or declaration shape. Choosing a result moves you to
-          that symbol; it does not change any review decision.
+          that symbol; it changes nothing about what would be signed.
         </DialogDescription>
         <Command shouldFilter={false} label="Search symbols">
           <CommandInput

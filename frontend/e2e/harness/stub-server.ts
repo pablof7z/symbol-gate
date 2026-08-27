@@ -1,5 +1,5 @@
 /**
- * A stand-in for `symbol-gate review`, honest enough to test against.
+ * A stand-in for `symbol-gate serve`, honest enough to test against.
  *
  * ## Why a real server rather than `page.route()`
  *
@@ -14,20 +14,22 @@
  *   disable both.
  *
  * So this serves the built bundle from `frontend/dist` *and* `/api/v1/*` from
- * one `127.0.0.1` origin, with the real CSP header and the real revision/digest
- * guards. If the application forgets `X-Symbol-Gate-Api`, every spec fails —
- * which is the point. There is no request-level auth to enforce: the product's
- * whole access-control story is binding to `127.0.0.1`, same as the real
- * server.
+ * one `127.0.0.1` origin, with the real CSP header. If the application forgets
+ * `X-Symbol-Gate-Api`, every spec fails — which is the point. There is no
+ * request-level auth to enforce: the product's whole access-control story is
+ * binding to `127.0.0.1`, same as the real server.
  *
  * ## What it deliberately does not do
  *
- * It never invents review data. Sessions come from `frontend/fixtures/`, and
- * every mutation goes through {@link SessionModel}, which cannot touch a second
- * item digest.
+ * **It decides nothing about signing.** `POST /sign` writes every event it is
+ * given and answers `{ stored }`. There is no readiness to be blocked on, no
+ * revision to be stale against, no confirmation to withhold, and no signature
+ * check — an event whose content matches no declaration is stored and stays
+ * inert. That is not a simplification of the real server; it is what the real
+ * server does, and a stub that refused anything would let the page ship a
+ * refusal path the product does not have.
  */
 
-import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -36,16 +38,12 @@ import { fileURLToPath } from "node:url";
 import { loadFixture, loadSession } from "./fixtures.ts";
 import type { FixtureName } from "./fixtures.ts";
 import { SessionModel } from "./session-model.ts";
-import type { MutationTarget } from "./session-model.ts";
 import { API_VERSION, API_VERSION_HEADER, SCHEMA_VERSION } from "./wire.ts";
 import type {
   BlockingView,
-  NoteView,
-  Preset,
-  SessionEventCategory,
+  EventCategory,
   SessionView,
-  SignResult,
-  SymbolView,
+  SignedEvent,
   WireErrorCode,
 } from "./wire.ts";
 
@@ -58,6 +56,13 @@ export const CONTENT_SECURITY_POLICY =
 /** The production bundle the stub serves. */
 const DIST_DIR = fileURLToPath(new URL("../../dist/", import.meta.url));
 
+/** The note every `/sign` response carries. Storing is not verifying. */
+export const STORED_NOTE =
+  "Stored, not verified. Run symbol-gate verify against a trusted key to decide.";
+
+/** The note every `/ask` response carries. */
+export const ASKED_NOTE = "Run symbol-gate ask to read the question and answer at the path.";
+
 /** One request the app made, kept so specs can assert the exact API traffic. */
 export interface RecordedRequest {
   method: string;
@@ -68,9 +73,6 @@ export interface RecordedRequest {
   refusedWith?: WireErrorCode;
 }
 
-/** How the stub should answer the next `/sign`, once its guards have passed. */
-export type SignOutcome = SignResult["state"];
-
 /** Options for {@link startStubServer}. */
 export interface StubOptions {
   /** Which `frontend/fixtures/` payload to serve. Default `rust-nip29`. */
@@ -79,10 +81,8 @@ export interface StubOptions {
   session?: SessionView;
   /** Serve the blocking screen instead of a session. */
   blocked?: BlockingView;
-  /** The reviewer's user-local feedback presets. */
-  presets?: Preset[];
-  /** Pre-existing symbol notes, keyed by canonical symbol key. */
-  notes?: Record<string, string>;
+  /** Events already in the repository when the page loads. */
+  events?: readonly SignedEvent[];
 }
 
 /** A running stub, and the controls a spec drives it with. */
@@ -97,28 +97,23 @@ export interface StubServer {
   readonly requests: RecordedRequest[];
 
   /** Push one server-sent event to every open stream. */
-  pushEvent(event: "hello" | "session" | "note" | "signing", data: unknown): void;
-  /** Announce a session change the way a real mutation would. */
-  announceSession(category: SessionEventCategory): void;
+  pushEvent(event: "hello" | "session", data: unknown): void;
+  /** Announce a session change the way a real write would. */
+  announceSession(category: EventCategory): void;
   /** How many event streams are currently open. */
   openStreams(): number;
 
   /**
-   * The projection the next rescan will produce.
+   * Replace the projection, as a scan of changed source would.
    *
-   * `/rescan` and the mandatory pre-sign rescan both consume it. Setting it is
-   * how a spec models "source changed underfoot".
+   * The stored events are untouched by it, which is what makes "an untouched
+   * declaration stays approved across a rescan" a real check — and what makes
+   * "a changed one loses its approval, and only its own" the other half.
    */
-  setNextScan(session: SessionView | null): void;
-  /** Force the outcome of the next `/sign` once its guards pass. */
-  setSignOutcome(outcome: SignOutcome, message?: string): void;
+  rescanTo(session: SessionView): void;
 
-  /** Write a note the way an external agent process would, bumping its digest. */
-  externalNoteWrite(symbolKey: string, body: string): string;
-  /** The note the stub currently holds for a symbol. */
-  noteBody(symbolKey: string): string | null;
-  /** The presets the stub currently holds. */
-  presets(): Preset[];
+  /** Write an answer the way an external agent process would. */
+  externalAnswer(symbol: string, note: string): void;
 
   /** Requests whose path ends with the given suffix. */
   requestsTo(suffix: string): RecordedRequest[];
@@ -136,12 +131,6 @@ export async function startStubServer(options: StubOptions = {}): Promise<StubSe
 // Implementation
 // ---------------------------------------------------------------------------
 
-interface NoteRecord {
-  body: string;
-  revision: string;
-  path: string;
-}
-
 class StubImpl implements StubServer {
   readonly requests: RecordedRequest[] = [];
 
@@ -150,34 +139,17 @@ class StubImpl implements StubServer {
   #server: Server;
   #origin = "";
   #blocked: BlockingView | null;
-  #presets: Preset[];
-  #notes = new Map<string, NoteRecord>();
   #streams = new Set<ServerResponse>();
-  #nextScan: SessionView | null = null;
-  #signOutcome: { state: SignOutcome; message: string } | null = null;
-  #signedSurfaceDigest: string | null = null;
-  #sequence = 1;
 
   constructor(options: StubOptions) {
     this.#blocked = options.blocked ?? blockedFrom(options.fixture);
-    this.#presets = options.presets ?? [];
 
-    if (this.#blocked === null) {
-      const session = options.session ?? loadSession(options.fixture ?? "rust-nip29");
-      this.session = new SessionModel(session);
-    } else {
-      // A blocked server still needs a model so `session.revision` is readable;
-      // it is never served.
-      this.session = new SessionModel(emptySession());
-    }
-
-    for (const [key, body] of Object.entries(options.notes ?? {})) {
-      this.#notes.set(key, {
-        body,
-        revision: digestOf(body),
-        path: this.notePathFor(key),
-      });
-    }
+    const session =
+      this.#blocked === null
+        ? (options.session ?? loadSession(options.fixture ?? "rust-nip29"))
+        : emptySession();
+    this.session = new SessionModel(session);
+    if (options.events !== undefined) this.session.store(options.events);
 
     this.#server = createServer((request, response) => {
       this.handle(request, response).catch((cause: unknown) => {
@@ -213,35 +185,22 @@ class StubImpl implements StubServer {
     for (const stream of this.#streams) stream.write(frame);
   }
 
-  announceSession(category: SessionEventCategory): void {
-    this.pushEvent("session", { revision: this.session.revision, category });
+  announceSession(category: EventCategory): void {
+    this.pushEvent("session", { category });
   }
 
   openStreams(): number {
     return this.#streams.size;
   }
 
-  setNextScan(session: SessionView | null): void {
-    this.#nextScan = session;
+  rescanTo(session: SessionView): void {
+    this.session.replace(session);
+    this.announceSession("rescan");
   }
 
-  setSignOutcome(outcome: SignOutcome, message = "The signer reported a failure."): void {
-    this.#signOutcome = { state: outcome, message };
-  }
-
-  externalNoteWrite(symbolKey: string, body: string): string {
-    const revision = digestOf(body);
-    this.#notes.set(symbolKey, { body, revision, path: this.notePathFor(symbolKey) });
-    this.pushEvent("note", { symbol_key: symbolKey, revision });
-    return revision;
-  }
-
-  noteBody(symbolKey: string): string | null {
-    return this.#notes.get(symbolKey)?.body ?? null;
-  }
-
-  presets(): Preset[] {
-    return [...this.#presets];
+  externalAnswer(symbol: string, note: string): void {
+    this.session.answer(symbol, note);
+    this.announceSession("feedback");
   }
 
   requestsTo(suffix: string): RecordedRequest[] {
@@ -285,7 +244,11 @@ class StubImpl implements StubServer {
     }
 
     if (request.method === "GET") {
-      this.handleRead(route, url, response);
+      if (route === "/session") {
+        this.sendJson(response, 200, this.sessionResponse());
+        return;
+      }
+      this.sendError(response, 404, "not_found", "Unknown route.");
       return;
     }
 
@@ -317,38 +280,6 @@ class StubImpl implements StubServer {
     return null;
   }
 
-  private handleRead(route: string, url: URL, response: ServerResponse): void {
-    switch (route) {
-      case "/session":
-        this.sendJson(response, 200, this.sessionResponse());
-        return;
-
-      case "/symbol": {
-        const key = url.searchParams.get("key");
-        const view = key === null ? undefined : this.symbolView(key);
-        if (view === undefined) {
-          this.sendError(response, 404, "not_found", "No symbol with that canonical key.");
-          return;
-        }
-        this.sendJson(response, 200, view);
-        return;
-      }
-
-      case "/notes": {
-        const key = url.searchParams.get("key") ?? "";
-        this.sendJson(response, 200, this.noteView(key));
-        return;
-      }
-
-      case "/presets":
-        this.sendJson(response, 200, { presets: this.#presets });
-        return;
-
-      default:
-        this.sendError(response, 404, "not_found", "Unknown route.");
-    }
-  }
-
   private handleWrite(
     route: string,
     body: unknown,
@@ -356,54 +287,20 @@ class StubImpl implements StubServer {
     record: RecordedRequest,
   ): void {
     switch (route) {
-      case "/items/approve":
-        this.mutateItem(response, record, (target) => this.session.approve(target), "approval");
-        return;
-      case "/items/unapprove":
-        this.mutateItem(response, record, (target) => this.session.unapprove(target), "approval");
-        return;
-      case "/items/feedback": {
-        const message = String((body as { message?: unknown }).message ?? "");
-        this.mutateItem(
-          response,
-          record,
-          (target) => this.session.requestFeedback(target, message),
-          "feedback",
-        );
-        return;
-      }
-      case "/items/feedback/clear":
-        this.mutateItem(
-          response,
-          record,
-          (target) => this.session.clearFeedback(target),
-          "feedback",
-        );
+      case "/sign":
+        this.sign(body, response);
         return;
 
-      case "/notes/save":
-        this.saveNote(body, response, record);
+      case "/ask":
+        this.ask(body, response, record);
         return;
-
-      case "/labels/set":
-        this.setLabels(body, response, record);
-        return;
-
-      case "/presets/save": {
-        const presets = (body as { presets?: Preset[] }).presets ?? [];
-        this.#presets = presets;
-        this.sendJson(response, 200, { presets: this.#presets });
-        return;
-      }
 
       case "/rescan":
-        this.applyScan("rescan");
-        this.sendJson(response, 200, this.mutationResult(null, true));
+        // Reading the source again produces whatever the source now says. The
+        // stub has no source, so a rescan is a no-op here and a spec that means
+        // "the source changed" calls `rescanTo` instead.
+        this.sendJson(response, 200, this.sessionResponse());
         this.announceSession("rescan");
-        return;
-
-      case "/sign":
-        this.sign(body, response, record);
         return;
 
       default:
@@ -413,217 +310,42 @@ class StubImpl implements StubServer {
 
   // -- endpoint bodies ----------------------------------------------------
 
-  private mutateItem(
-    response: ServerResponse,
-    record: RecordedRequest,
-    run: (target: MutationTarget) => ReturnType<SessionModel["approve"]>,
-    category: SessionEventCategory,
-  ): void {
-    const target = record.body as MutationTarget;
-    const outcome = run(target);
-
-    if (!outcome.ok) {
-      record.refusedWith = outcome.refusal;
-      const status =
-        outcome.refusal === "item_not_found" ? 404 : outcome.refusal === "summary_missing" ? 422 : 409;
-      this.sendError(response, status, outcome.refusal, outcome.message);
-      return;
-    }
-
-    this.sendJson(response, 200, this.mutationResult(outcome.item, false));
-    this.announceSession(category);
-  }
-
-  private saveNote(body: unknown, response: ServerResponse, record: RecordedRequest): void {
-    const input = body as { symbol_key: string; base_revision: string | null; body: string };
-    const existing = this.#notes.get(input.symbol_key);
-    const current = existing?.revision ?? null;
-
-    if (input.base_revision !== current) {
-      record.refusedWith = "note_stale";
-      this.sendError(
-        response,
-        409,
-        "note_stale",
-        "This note changed on disk since you loaded it. Nothing was written.",
-      );
-      return;
-    }
-
-    const revision = digestOf(input.body);
-    this.#notes.set(input.symbol_key, {
-      body: input.body,
-      revision,
-      path: this.notePathFor(input.symbol_key),
-    });
-    this.sendJson(response, 200, this.noteView(input.symbol_key));
-    this.pushEvent("note", { symbol_key: input.symbol_key, revision });
-  }
-
-  private setLabels(body: unknown, response: ServerResponse, record: RecordedRequest): void {
-    const input = body as { session_revision: number; symbol_key: string; values: string[] };
-
-    if (input.session_revision !== this.session.revision) {
-      record.refusedWith = "session_stale";
-      this.sendError(response, 409, "session_stale", "The session moved while you were editing.");
-      return;
-    }
-    if (!this.session.setLabels(input.symbol_key, input.values)) {
-      record.refusedWith = "not_found";
-      this.sendError(response, 404, "not_found", "No symbol with that canonical key.");
-      return;
-    }
-
-    // A label edit regenerates the surface, so the response never claims the
-    // old revision is still current.
-    this.session.bump();
-    this.session.refreshReadiness();
-    this.sendJson(response, 200, this.mutationResult(null, true));
-    this.announceSession("labels");
-  }
-
-  private sign(body: unknown, response: ServerResponse, record: RecordedRequest): void {
-    const input = body as {
-      session_revision: number;
-      event: { content: string };
-      accept_baseline: boolean;
-      accept_policy_change: boolean;
-    };
-
-    // A stale sign is the same 409 a stale approve gets: the client's view is
-    // out of date and the page has to re-read.
-    if (input.session_revision !== this.session.revision) {
-      record.refusedWith = "session_stale";
-      this.sendError(
-        response,
-        409,
-        "session_stale",
-        "The review session moved before signing could start.",
-      );
-      return;
-    }
-
-    if (this.session.mode === "baseline" && input.accept_baseline !== true) {
-      this.sendJson(response, 200, this.signBlocked("Signing a baseline needs the grandfathering confirmation."));
-      return;
-    }
-    if (this.session.view.policy.changed_since_signed && input.accept_policy_change !== true) {
-      this.sendJson(response, 200, this.signBlocked("The extraction policy changed since the last signature."));
-      return;
-    }
-
-    // `/sign` always rescans before invoking the signer.
-    const before = new Set(this.session.items.map((item) => item.digest));
-    const rescanned = this.applyScan("signing");
-    if (rescanned) {
-      const after = new Set(this.session.items.map((item) => item.digest));
-      if (!sameSet(before, after)) {
-        record.refusedWith = "session_stale";
-        this.sendError(
-          response,
-          409,
-          "session_stale",
-          "The source changed during the final rescan, so nothing was signed.",
-        );
-        this.announceSession("rescan");
-        return;
-      }
-    }
-
-    if (!this.session.readiness.ready) {
-      this.sendJson(response, 200, this.signBlocked(this.session.readiness.blocking_reason ?? "Not ready."));
-      return;
-    }
-
-    const forced = this.#signOutcome;
-    this.#signOutcome = null;
-
-    this.pushEvent("signing", { state: "started", message: "Checking the signed material." });
-
-    if (forced !== null && forced.state === "signature_invalid") {
-      this.sendJson(response, 200, {
-        state: "signature_invalid",
-        message: forced.message,
-      } satisfies SignResult);
-      this.pushEvent("signing", { state: "failed", message: forced.message });
-      return;
-    }
-    if (forced !== null && forced.state === "signer_untrusted") {
-      this.sendJson(response, 200, {
-        state: "signer_untrusted",
-        message: forced.message,
-      } satisfies SignResult);
-      this.pushEvent("signing", { state: "failed", message: forced.message });
-      return;
-    }
-    if (forced !== null && forced.state === "mismatch") {
-      this.sendJson(response, 200, {
-        state: "mismatch",
-        message: forced.message,
-        symbols: this.session.items.slice(0, 1).map((item) => item.symbol_key),
-      } satisfies SignResult);
-      this.pushEvent("signing", { state: "failed", message: forced.message });
-      return;
-    }
-    if (forced !== null && forced.state === "blocked") {
-      this.sendJson(response, 200, this.signBlocked(forced.message));
-      return;
-    }
-
-    // What the reviewer signed must be the material this session holds. The
-    // stub checks the one thing it can: that the statement names the approved
-    // symbols by key rather than standing in for them with a digest.
-    for (const item of this.session.items) {
-      if (!input.event.content.includes(item.symbol_key)) {
-        this.sendJson(response, 200, {
-          state: "mismatch",
-          message: "The signed statement does not describe this repository's symbols.",
-          symbols: [item.symbol_key],
-        } satisfies SignResult);
-        this.pushEvent("signing", { state: "failed", message: "The signed material differs." });
-        return;
-      }
-    }
-
-    const surfaceDigest = this.session.view.surface_digest;
-    this.#signedSurfaceDigest = surfaceDigest;
-    const sequence = this.#sequence;
-    this.#sequence += 1;
-
-    // The signed surface has nothing left to review: every difference was just
-    // adopted. Modelling that is what makes 12.10's "verify the resulting
-    // surface" a real check.
-    this.session.replace(signedSurfaceOf(this.session.view));
+  /**
+   * Store the events, and say so.
+   *
+   * Every event is written, whatever it contains. This is the whole endpoint:
+   * there is nothing to refuse, because an event that matches no declaration
+   * approves nothing, and nothing here consults a key.
+   */
+  private sign(body: unknown, response: ServerResponse): void {
+    const input = body as { events?: SignedEvent[] };
+    const stored = this.session.store(input.events ?? []);
 
     this.sendJson(response, 200, {
-      state: "signed",
-      surface_digest: surfaceDigest,
-      sequence,
-      signer_pubkey: "npub1stub",
-      revision: this.session.revision,
-    } satisfies SignResult);
-    this.pushEvent("signing", { state: "succeeded", message: "The surface was signed." });
+      schema_version: SCHEMA_VERSION,
+      api_version: API_VERSION,
+      stored,
+      note: STORED_NOTE,
+    });
     this.announceSession("signing");
   }
 
-  /** The surface digest of the most recent successful signature, if any. */
-  get signedSurfaceDigest(): string | null {
-    return this.#signedSurfaceDigest;
-  }
+  private ask(body: unknown, response: ServerResponse, record: RecordedRequest): void {
+    const input = body as { symbol?: string; question?: string };
+    const symbol = input.symbol ?? "";
 
-  private signBlocked(message: string): SignResult {
-    return { state: "blocked", readiness: this.session.readiness, message };
-  }
-
-  private applyScan(_category: SessionEventCategory): boolean {
-    if (this.#nextScan === null) {
-      this.session.bump();
-      this.session.refreshReadiness();
-      return false;
+    if (!this.session.ask(symbol, input.question ?? "")) {
+      record.refusedWith = "not_found";
+      this.sendError(response, 404, "not_found", "No symbol with that path.");
+      return;
     }
-    this.session.replace(this.#nextScan);
-    this.#nextScan = null;
-    return true;
+
+    this.sendJson(response, 200, {
+      schema_version: SCHEMA_VERSION,
+      api_version: API_VERSION,
+      note: ASKED_NOTE,
+    });
+    this.announceSession("feedback");
   }
 
   // -- serialisation ------------------------------------------------------
@@ -645,80 +367,6 @@ class StubImpl implements StubServer {
     };
   }
 
-  private mutationResult(item: unknown, sessionReplaced: boolean): unknown {
-    return {
-      schema_version: SCHEMA_VERSION,
-      api_version: API_VERSION,
-      revision: this.session.revision,
-      item,
-      session_replaced: sessionReplaced,
-    };
-  }
-
-  private noteView(symbolKey: string): NoteView {
-    const record = this.#notes.get(symbolKey);
-    if (record === undefined) {
-      return {
-        symbol_key: symbolKey,
-        path: this.notePathFor(symbolKey),
-        exists: false,
-        revision: null,
-        body: "",
-      };
-    }
-    return {
-      symbol_key: symbolKey,
-      path: record.path,
-      exists: true,
-      revision: record.revision,
-      body: record.body,
-    };
-  }
-
-  /**
-   * Build a `SymbolView` for type navigation.
-   *
-   * Resolved from the projection when the key is in it, which is every case the
-   * fixtures produce. A key outside the projection is a 404 here rather than an
-   * invented symbol: fabricating one would let a navigation bug pass.
-   */
-  private symbolView(key: string): SymbolView | undefined {
-    const node = this.session.node(key);
-    if (node === undefined) return undefined;
-
-    const ancestors: SymbolView["ancestors"] = [];
-    let parentKey = node.parent_key;
-    while (parentKey !== null) {
-      const parent = this.session.node(parentKey);
-      if (parent === undefined) break;
-      ancestors.push({ key: parent.key, name: parent.name, kind: parent.kind });
-      parentKey = parent.parent_key;
-    }
-
-    return {
-      key: node.key,
-      name: node.name,
-      kind: node.kind,
-      visibility: node.visibility,
-      summary: node.summary,
-      shape: node.shape,
-      type_references: node.type_references,
-      labels: node.labels,
-      ancestors,
-      source: node.presence === "removed" ? "approved" : "current",
-      in_projection: true,
-      item_id: node.item_id,
-      extended_documentation: node.extended_documentation,
-      doc_links: node.doc_links,
-    };
-  }
-
-  private notePathFor(symbolKey: string): string {
-    const item = this.#blocked === null ? this.session.itemForSymbol(symbolKey) : undefined;
-    if (item !== undefined) return item.note_path;
-    return `.symbol-gate/notes/${digestOf(symbolKey).slice(0, 32)}.md`;
-  }
-
   // -- transport ----------------------------------------------------------
 
   private openStream(response: ServerResponse): void {
@@ -728,7 +376,7 @@ class StubImpl implements StubServer {
       Connection: "keep-alive",
       "X-Accel-Buffering": "no",
     });
-    response.write(`event: hello\ndata: ${JSON.stringify({ revision: this.session.revision })}\n\n`);
+    response.write(`event: hello\ndata: {}\n\n`);
     this.#streams.add(response);
     response.on("close", () => this.#streams.delete(response));
   }
@@ -846,10 +494,6 @@ function mimeOf(file: string): string {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function digestOf(text: string): string {
-  return createHash("sha256").update(text, "utf8").digest("hex");
-}
-
 async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk as Buffer);
@@ -862,12 +506,6 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   }
 }
 
-function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  if (a.size !== b.size) return false;
-  for (const value of a) if (!b.has(value)) return false;
-  return true;
-}
-
 /** The blocking view a `blocked-*` fixture carries, or `null`. */
 function blockedFrom(name: FixtureName | undefined): BlockingView | null {
   if (name === undefined || !name.startsWith("blocked-")) return null;
@@ -878,43 +516,11 @@ function blockedFrom(name: FixtureName | undefined): BlockingView | null {
 function emptySession(): SessionView {
   return {
     repository: { id: "sg-blocked", display_name: "blocked" },
-    mode: "change",
-    revision: 1,
-    surface_digest: "",
-    approval: { next_sequence: 1, previous_surface_digest: null },
-    policy: { digest: "", changed_since_signed: false, changed_fields: [] },
-    readiness: {
-      ready: false,
-      pending: [],
-      feedback_requested: [],
-      incomplete: [],
-      blocking_reason: "The session is blocked.",
+    policy: {
+      digest: "",
+      signed: false,
+      review: { excluded_kinds: [], exclude_non_public: false },
     },
     nodes: [],
-    items: [],
   };
-}
-
-/**
- * The session that exists immediately after a successful signature.
- *
- * Every node stays — the surface did not shrink — but nothing is reviewable any
- * more and there are no items, because the signature adopted every difference.
- */
-function signedSurfaceOf(session: SessionView): SessionView {
-  const next = structuredClone(session);
-  next.items = [];
-  for (const node of next.nodes) {
-    node.reviewable = false;
-    node.item_id = null;
-  }
-  next.readiness = {
-    ready: false,
-    pending: [],
-    feedback_requested: [],
-    incomplete: [],
-    blocking_reason: "There are no symbol changes to sign.",
-  };
-  next.policy = { ...next.policy, changed_since_signed: false, changed_fields: [] };
-  return next;
 }

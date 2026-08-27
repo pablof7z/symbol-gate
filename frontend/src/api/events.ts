@@ -21,7 +21,10 @@
  */
 
 import { eventStreamPath } from "./client";
-import type { HelloEvent, NoteEvent, SessionEvent, SigningEvent } from "./types";
+import type { SessionEvent } from "./types";
+
+/** The `hello` event, sent immediately on connect. It carries nothing. */
+export type HelloEvent = Record<string, never>;
 
 /**
  * Stream connection state, for a quiet header indicator.
@@ -38,10 +41,6 @@ export interface EventStreamHandlers {
   onHello?: (data: HelloEvent) => void;
   /** Fired when session state changed. Refetch the session; never patch. */
   onSession?: (data: SessionEvent) => void;
-  /** Fired when a symbol-owned note changed on disk. */
-  onNote?: (data: NoteEvent) => void;
-  /** Fired on signer lifecycle transitions. */
-  onSigning?: (data: SigningEvent) => void;
   /** Fired whenever the connection state changes. */
   onConnectionState?: (state: ConnectionState) => void;
 }
@@ -127,8 +126,6 @@ export function subscribeToEvents(
 
   listen<HelloEvent>("hello", handlers.onHello);
   listen<SessionEvent>("session", handlers.onSession);
-  listen<NoteEvent>("note", handlers.onNote);
-  listen<SigningEvent>("signing", handlers.onSigning);
 
   return {
     get state() {

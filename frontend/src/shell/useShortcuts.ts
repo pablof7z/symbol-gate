@@ -1,36 +1,38 @@
 /**
- * The review keyboard: `A`, `F`, `J`, `K`, `/`, `N`, `Escape`.
+ * The review keyboard: `S`, `J`, `K`, `A`, `/`, `Escape`.
  *
  * The entire hook exists to serve one hard requirement and one hard guard:
  *
- * - the normal review flow must be completable without a mouse;
- * - a reviewer typing the word "approve" into the feedback composer must not
- *   approve anything.
+ * - reading a declaration, choosing it, and moving to the next one must be
+ *   possible without a mouse;
+ * - a reviewer typing the word "signature" into the question box must not
+ *   select anything for signing.
  *
  * The second is not a nicety. These shortcuts are unmodified single letters, so
  * every letter a reviewer types anywhere in the application is a potential
- * decision. {@link shouldIgnoreShortcut} is therefore written to fail closed:
+ * selection. {@link shouldIgnoreShortcut} is therefore written to fail closed:
  * anything it cannot positively identify as "not an editing context" is left
  * alone.
+ *
+ * Nothing bound here signs. Signing is one deliberate click on one control,
+ * because a held-down key must never be able to produce a signature.
  */
 
 import { useEffect, useRef } from "react";
 
 /** The actions the review keyboard can trigger. */
 export interface ShortcutHandlers {
-  /** `A` — approve the selected item and advance. */
-  onApprove?: () => void;
-  /** `F` — focus or open the feedback composer for the selected item. */
-  onFeedback?: () => void;
-  /** `J` — select the next review item, skipping unchanged context rows. */
-  onNextItem?: () => void;
-  /** `K` — select the previous review item, skipping unchanged context rows. */
-  onPreviousItem?: () => void;
+  /** `S` — add or remove the row under the cursor from the set to sign. */
+  onToggleSelected?: () => void;
+  /** `J` — move the cursor to the next unsigned declaration. */
+  onNext?: () => void;
+  /** `K` — move the cursor to the previous unsigned declaration. */
+  onPrevious?: () => void;
+  /** `A` — focus the question box for the symbol under the cursor. */
+  onAsk?: () => void;
   /** `/` — open search. */
   onSearch?: () => void;
-  /** `N` — open Notes for the selected symbol. */
-  onNotes?: () => void;
-  /** `Escape` — close a popover or search, or return from type navigation. */
+  /** `Escape` — close search, or return from type navigation. */
   onEscape?: () => void;
 }
 
@@ -54,35 +56,34 @@ export interface UseShortcutsOptions extends ShortcutHandlers {
  * those need to name the key without hard-coding a second copy of this table.
  */
 export const SHORTCUT_KEYS = {
-  approve: "A",
-  feedback: "F",
-  nextItem: "J",
-  previousItem: "K",
+  toggleSelected: "S",
+  next: "J",
+  previous: "K",
+  ask: "A",
   search: "/",
-  notes: "N",
   escape: "Escape",
 } as const;
 
 /**
  * Elements and subtrees where a bare letter is text, not a command.
  *
- * `[cmdk-root]` covers every `Command` surface — the search palette and the
- * feedback preset popover both render one — and `[data-shortcuts="off"]` is the
- * explicit opt-out any other worker can put on a container of their own.
+ * `[cmdk-root]` covers every `Command` surface — the search palette renders one
+ * — and `[data-shortcuts="off"]` is the explicit opt-out any other container
+ * can use.
  *
  * `[role="dialog"]` is deliberately **not** in this list: the inspector renders
  * inside a `Sheet` on narrow screens, and blocking the whole dialog would
- * silently disable `A` on exactly the layout where a keyboard matters most.
+ * silently disable `S` on exactly the layout where a keyboard matters most.
  */
 const NON_SHORTCUT_CONTAINERS = '[cmdk-root], [data-shortcuts="off"]';
 
 /**
  * Whether a keystroke on this target is the reviewer editing text.
  *
- * Covers the three editable surfaces named in the spec — a text input, a
- * textarea, and a contenteditable region — plus the search palette, plus any
- * subtree that opted out. `<select>` is included because a bare letter there is
- * type-ahead selection.
+ * Covers the three editable surfaces — a text input, a textarea, and a
+ * contenteditable region — plus the search palette, plus any subtree that opted
+ * out. `<select>` is included because a bare letter there is type-ahead
+ * selection.
  */
 export function isEditableTarget(target: EventTarget | null): boolean {
   if (target === null || !(target instanceof Element)) return false;
@@ -105,10 +106,10 @@ export function isEditableTarget(target: EventTarget | null): boolean {
  *
  * - something downstream already handled it (`defaultPrevented`);
  * - a modifier is held, so it belongs to the browser or the OS
- *   (`Cmd`/`Ctrl`/`Alt`) — `Shift` is excluded from that list because `Shift+A`
- *   is just how a keyboard produces `A`;
+ *   (`Cmd`/`Ctrl`/`Alt`) — `Shift` is excluded from that list because `Shift+S`
+ *   is just how a keyboard produces `S`;
  * - the key is being auto-repeated by a held-down finger, which must never
- *   approve a run of items;
+ *   select a run of declarations;
  * - focus is in an editing context.
  */
 export function shouldIgnoreShortcut(event: KeyboardEvent): boolean {
@@ -120,16 +121,14 @@ export function shouldIgnoreShortcut(event: KeyboardEvent): boolean {
 
 function handlerFor(key: string, handlers: ShortcutHandlers): (() => void) | undefined {
   switch (key) {
-    case "a":
-      return handlers.onApprove;
-    case "f":
-      return handlers.onFeedback;
+    case "s":
+      return handlers.onToggleSelected;
     case "j":
-      return handlers.onNextItem;
+      return handlers.onNext;
     case "k":
-      return handlers.onPreviousItem;
-    case "n":
-      return handlers.onNotes;
+      return handlers.onPrevious;
+    case "a":
+      return handlers.onAsk;
     case "/":
       return handlers.onSearch;
     default:
@@ -146,10 +145,10 @@ function handlerFor(key: string, handlers: ShortcutHandlers): (() => void) | und
  *
  * `Escape` is handled apart from the letters. It is not a typed character, so
  * the editing-context guard does not apply to it: pressing `Escape` while
- * typing in the feedback composer or the search palette is precisely how a
- * reviewer expects to get out of them. The modifier and `defaultPrevented`
- * guards still apply, and a primitive that consumes `Escape` itself — a Radix
- * popover closing — marks the event handled before this listener sees it.
+ * typing a question or searching is precisely how a reviewer expects to get out
+ * of them. The modifier and `defaultPrevented` guards still apply, and a
+ * primitive that consumes `Escape` itself — a Radix popover closing — marks the
+ * event handled before this listener sees it.
  */
 export function useShortcuts(options: UseShortcutsOptions): void {
   const { enabled = true, eventTarget } = options;

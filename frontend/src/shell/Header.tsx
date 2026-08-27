@@ -9,7 +9,7 @@
  * the other control that changes what the tree shows.
  *
  * `Sign` deliberately lives at the foot of the application rather than here.
- * Review is one decision per symbol, and signing is the single act that follows
+ * Review is reading one declaration at a time, and signing is the act that follows
  * every one of them — at the top it competed with the tree for attention while
  * being the one control the reviewer cannot use yet.
  *
@@ -17,7 +17,7 @@
  * rejected / changed totals, a progress bar, status prose, an activity feed, a
  * status-card grid, a sidebar, breadcrumbs, unrelated navigation, and a
  * keyboard cheat-sheet bar. The tree already shows which rows remain undecided
- * and the `Sign` button's enabled state is the global readiness signal — that
+ * and the signing control says whether anything is chosen yet — that
  * is the entire status surface this product has.
  *
  * The header renders no session state of its own, which is what keeps a counter

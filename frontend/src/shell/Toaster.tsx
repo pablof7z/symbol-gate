@@ -5,7 +5,7 @@
  * deliberately **not** a log, a feed, or an activity panel: a persistent list of
  * what happened is dashboard chrome, and the design forbids it. The tree shows
  * which items remain undecided and the `Sign` button's enabled state is the
- * global readiness signal; nothing else is a status surface.
+ * one signing control; nothing else is a status surface.
  *
  * The underlying store (`@/hooks/use-toast`, F-SCAFFOLD) keeps one toast at a
  * time, so a burst of results never stacks into a feed.

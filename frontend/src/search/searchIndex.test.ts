@@ -15,9 +15,11 @@ import { gunzipSync } from "node:zlib";
 
 import { describe, expect, it } from "vitest";
 
+import { fixtureNodes, node as makeNode } from "@/testing/session";
+
 import edgeCasesJson from "../../fixtures/edge-cases.json";
 import rustNip29Json from "../../fixtures/rust-nip29.json";
-import type { SessionView, Shape, TreeNode } from "@/api/types";
+import type { TreeNode } from "@/api/types";
 
 import {
   DEFAULT_SEARCH_LIMIT,
@@ -35,8 +37,8 @@ import {
 } from "./searchIndex";
 import type { SearchDocument, SearchResult } from "./searchIndex";
 
-const edgeCases = (edgeCasesJson as unknown as { session: SessionView }).session;
-const nip29 = (rustNip29Json as unknown as { session: SessionView }).session;
+const edgeCases = fixtureNodes(edgeCasesJson);
+const nip29 = fixtureNodes(rustNip29Json);
 
 const ALPHA_RELAY = "rust::pkg:edge-cases/mod:ambiguity/struct:Alpha/field:relay";
 const BETA_RELAY = "rust::pkg:edge-cases/mod:ambiguity/struct:Beta/field:relay";
@@ -44,7 +46,7 @@ const MANY_CHANGES = "rust::pkg:edge-cases/mod:changes/struct:Host/method:many_c
 const RELAY_URL = "rust::pkg:edge-cases/mod:relay/struct:RelayUrl";
 
 function documentFor(key: string): SearchDocument {
-  const found = buildSearchIndex(edgeCases.nodes).byKey.get(key);
+  const found = buildSearchIndex(edgeCases).byKey.get(key);
   if (found === undefined) throw new Error(`fixture is missing ${key}`);
   return found;
 }
@@ -53,27 +55,9 @@ function keysOf(results: readonly SearchResult[]): string[] {
   return results.map((result) => result.document.key);
 }
 
-const EMPTY_SHAPE: Shape = { form: "unclassified", modifiers: [], bounds: [] };
-
 /** A minimal node. Only the fields a given assertion cares about are set. */
 function node(partial: Partial<TreeNode> & Pick<TreeNode, "key" | "name">): TreeNode {
-  return {
-    parent_key: null,
-    kind: "struct",
-    visibility: "public",
-    summary: null,
-    shape: EMPTY_SHAPE,
-    type_references: [],
-    labels: [],
-    generated: false,
-    presence: "current",
-    reviewable: false,
-    item_id: null,
-    has_children: false,
-    extended_documentation: null,
-    doc_links: [],
-    ...partial,
-  };
+  return makeNode(partial.key, { kind: "struct", ...partial });
 }
 
 describe("canonical key decoding", () => {
@@ -117,13 +101,13 @@ describe("canonical key decoding", () => {
 
 describe("index construction", () => {
   it("indexes every projected node once, in tree order", () => {
-    const index = buildSearchIndex(edgeCases.nodes);
-    expect(index.documents).toHaveLength(edgeCases.nodes.length);
+    const index = buildSearchIndex(edgeCases);
+    expect(index.documents).toHaveLength(edgeCases.length);
     expect(index.documents.map((document) => document.key)).toEqual(
-      edgeCases.nodes.map((treeNode) => treeNode.key),
+      edgeCases.map((treeNode) => treeNode.key),
     );
     expect(index.documents.map((document) => document.order)).toEqual(
-      edgeCases.nodes.map((_, position) => position),
+      edgeCases.map((_, position) => position),
     );
   });
 
@@ -199,7 +183,7 @@ describe("index construction", () => {
 });
 
 describe("every promised field matches", () => {
-  const index = buildSearchIndex(edgeCases.nodes);
+  const index = buildSearchIndex(edgeCases);
 
   it("matches a symbol name", () => {
     expect(keysOf(searchSymbols(index, "RelayUrl"))).toContain(RELAY_URL);
@@ -250,7 +234,7 @@ describe("every promised field matches", () => {
 });
 
 describe("ranking", () => {
-  const index = buildSearchIndex(edgeCases.nodes);
+  const index = buildSearchIndex(edgeCases);
 
   it("prefers exact name, then prefix, then substring, then other fields", () => {
     const document = documentFor(RELAY_URL);
@@ -293,7 +277,7 @@ describe("ranking", () => {
     expect(keysOf(second)).toEqual(keysOf(first));
 
     // And of the input nodes, not of this particular index object.
-    const rebuilt = buildSearchIndex(edgeCases.nodes);
+    const rebuilt = buildSearchIndex(edgeCases);
     expect(keysOf(searchSymbols(rebuilt, "relay"))).toEqual(keysOf(first));
   });
 
@@ -339,7 +323,7 @@ describe("ranking", () => {
 });
 
 describe("equal short names stay distinguishable", () => {
-  const index = buildSearchIndex(edgeCases.nodes);
+  const index = buildSearchIndex(edgeCases);
 
   it("gives each same-named result its own real ancestor context", () => {
     const results = searchSymbols(index, "relay").filter(
@@ -384,7 +368,7 @@ describe("equal short names stay distinguishable", () => {
 describe("search is a lens and nothing more", () => {
   it("cannot reach a decision, a digest, or readiness", () => {
     const before = JSON.stringify(nip29);
-    const index = buildSearchIndex(nip29.nodes);
+    const index = buildSearchIndex(nip29);
 
     for (const query of ["relay", "publish", "struct", "", "  ", "no such symbol anywhere"]) {
       searchSymbols(index, query);
@@ -404,18 +388,16 @@ describe("search is a lens and nothing more", () => {
 describe("performance on the large surface", () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const archive = join(here, "..", "..", "fixtures", "large-surface.json.gz");
-  const large = (
-    JSON.parse(gunzipSync(readFileSync(archive)).toString("utf8")) as { session: SessionView }
-  ).session;
+  const large = fixtureNodes(JSON.parse(gunzipSync(readFileSync(archive)).toString("utf8")));
 
   it("stays usable on tens of thousands of symbols", () => {
-    expect(large.nodes.length).toBeGreaterThan(35_000);
+    expect(large.length).toBeGreaterThan(35_000);
 
     const buildStart = performance.now();
-    const index = buildSearchIndex(large.nodes);
+    const index = buildSearchIndex(large);
     const buildMs = performance.now() - buildStart;
 
-    expect(index.documents.length).toBeGreaterThanOrEqual(large.nodes.length);
+    expect(index.documents.length).toBeGreaterThanOrEqual(large.length);
 
     // Prefix-typing a name is the worst realistic case: the first keystrokes
     // match almost everything, so every document is scored and sorted.
@@ -436,9 +418,9 @@ describe("performance on the large surface", () => {
   });
 
   it("keeps the ordering deterministic at that size", () => {
-    const index = buildSearchIndex(large.nodes);
+    const index = buildSearchIndex(large);
     expect(keysOf(searchSymbols(index, "relay"))).toEqual(
-      keysOf(searchSymbols(buildSearchIndex(large.nodes), "relay")),
+      keysOf(searchSymbols(buildSearchIndex(large), "relay")),
     );
   });
 });

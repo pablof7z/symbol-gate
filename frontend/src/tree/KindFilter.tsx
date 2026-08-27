@@ -3,7 +3,7 @@
  * checkboxes, one per declaration kind actually present in the session.
  *
  * This is presentation only. It narrows which rows `SymbolTree` renders; it
- * never touches a review item, a decision, or `session.readiness`, and it
+ * never touches a declaration, a selection, or a stored signature, and it
  * cannot turn a kind into a synthetic grouping node — `SymbolTree` still
  * renders exactly the real rows the server sent, just fewer of them.
  *

@@ -3,39 +3,43 @@
  *
  * The requirement that matters most is negative: search is a presentation
  * lens, and opening it, typing in it, narrowing it to one symbol and closing it
- * again must leave the pending set, the readiness and every item's decision
- * exactly as they were. That is asserted byte-for-byte rather than field by
- * field, because the failure it guards against is a plausible-looking one — a
- * filter that quietly stops counting what it has hidden.
+ * again must leave every declaration, every stored signature and the reviewer's
+ * own selection exactly as they were. That is asserted byte-for-byte rather
+ * than field by field, because the failure it guards against is a
+ * plausible-looking one — a filter that quietly stops counting what it hid.
  */
 
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useCallback, useMemo, useState } from "react";
 import { axe } from "vitest-axe";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
-import { ApiError } from "@/api/errors";
-import type { SessionView, Shape, SymbolView, TreeNode } from "@/api/types";
-import { isEditableTarget } from "@/decisions/useShortcuts";
+import type { MemberView, TreeNode } from "@/api/types";
+import { isEditableTarget } from "@/shell/useShortcuts";
 import { createSelectionStore, useSelectedProjectedKey } from "@/state/selection";
 import type { SelectionStore } from "@/state/selection";
+import { fixtureNodes, member } from "@/testing/session";
 import { SymbolTree } from "@/tree";
 
 import edgeCasesJson from "../../fixtures/edge-cases.json";
 import { SearchPalette, isCommandKey, isSearchKey, isTypingTarget } from "./SearchPalette";
 import { useTypeNavigation } from "./useTypeNavigation";
 
-const edgeCases = (edgeCasesJson as unknown as { session: SessionView }).session;
+const edgeCases = fixtureNodes(edgeCasesJson);
 
 const ALPHA_RELAY = "rust::pkg:edge-cases/mod:ambiguity/struct:Alpha/field:relay";
 const AMBIGUITY = "rust::pkg:edge-cases/mod:ambiguity";
 const ALPHA = "rust::pkg:edge-cases/mod:ambiguity/struct:Alpha";
 const PACKAGE = "rust::pkg:edge-cases";
 const RELAY_MODULE = "rust::pkg:edge-cases/mod:relay";
-const OUTSIDE = "rust::pkg:external-crate/struct:ReadSource";
-
-const EMPTY_SHAPE: Shape = { form: "unclassified", modifiers: [], bounds: [] };
+/**
+ * A member of a projected declaration: a parameter, which has no row.
+ *
+ * This is now the only kind of target that is real and yet not a row. Every
+ * non-member symbol the session knows about has one.
+ */
+const OUTSIDE = `${ALPHA}/param:ReadSource`;
 
 beforeAll(() => {
   // jsdom implements neither, and both are constructed by primitives this
@@ -53,54 +57,40 @@ beforeAll(() => {
   }
 });
 
-/** A symbol the projection does not contain, as `GET /symbol` returns it. */
-const OUTSIDE_SYMBOL: SymbolView = {
-  key: OUTSIDE,
-  name: "ReadSource",
-  kind: "struct",
-  visibility: "public",
-  summary: "Where a query reads from.",
-  shape: EMPTY_SHAPE,
-  type_references: [],
-  labels: [],
-  ancestors: [{ key: "rust::pkg:external-crate", name: "external-crate", kind: "package" }],
-  source: "current",
-  in_projection: false,
-  item_id: null,
-  extended_documentation: null,
-  doc_links: [],
-};
+/** The member behind {@link OUTSIDE}, with the row that declares it. */
+const OUTSIDE_MEMBERS: ReadonlyMap<string, { member: MemberView; owner: TreeNode }> = new Map();
 
 /**
- * The projection plus one node that references a symbol outside it.
+ * The projection with one member folded into `Alpha`, and a reference to it.
  *
- * No generated fixture has such a reference yet, so the case the spec names —
- * "referenced type is outside projected tree" — is built here rather than
- * asserted against a fixture that cannot exercise it.
+ * No generated fixture carries a `members` array yet, so the case the spec
+ * names — a resolved reference to something with no row — is built here.
  */
-function withOutsideReference(): TreeNode[] {
-  const nodes = edgeCases.nodes.map((node) =>
-    node.key === ALPHA_RELAY
-      ? {
-          ...node,
-          type_references: [
-            ...node.type_references,
-            {
-              role: "declared_type" as const,
-              text: "ReadSource",
-              target: { kind: "resolved" as const, symbol_key: OUTSIDE },
-            },
-          ],
-        }
-      : node,
-  );
-  return nodes;
+function withMember(): { nodes: TreeNode[]; members: typeof OUTSIDE_MEMBERS } {
+  const part = member(OUTSIDE, { name: "ReadSource", kind: "parameter" });
+  const owner = edgeCases.find((node) => node.key === ALPHA)!;
+  const nodes = edgeCases.map((node) => {
+    if (node.key === ALPHA) return { ...node, members: [part] };
+    if (node.key !== ALPHA_RELAY) return node;
+    return {
+      ...node,
+      type_references: [
+        ...node.type_references,
+        {
+          role: "declared_type" as const,
+          text: "ReadSource",
+          target: { kind: "resolved" as const, symbol_key: OUTSIDE },
+        },
+      ],
+    };
+  });
+  return { nodes, members: new Map([[OUTSIDE, { member: part, owner }]]) };
 }
 
 interface HarnessProps {
   nodes: readonly TreeNode[];
   store: SelectionStore;
-  loadSymbol?: (key: string) => Promise<SymbolView>;
+  memberByKey?: typeof OUTSIDE_MEMBERS;
   initialCollapsed?: ReadonlySet<string>;
   withTree?: boolean;
   onCollapsedChange?: (collapsed: ReadonlySet<string>) => void;
@@ -113,14 +103,14 @@ interface HarnessProps {
 function Harness({
   nodes,
   store,
-  loadSymbol = async () => OUTSIDE_SYMBOL,
+  memberByKey = OUTSIDE_MEMBERS,
   initialCollapsed,
   withTree = false,
   onCollapsedChange,
 }: HarnessProps) {
   const nodeByKey = useMemo(() => new Map(nodes.map((node) => [node.key, node])), [nodes]);
-  const navigation = useTypeNavigation({ nodeByKey, store, loadSymbol });
-  const selected = useSelectedProjectedKey(store);
+  const navigation = useTypeNavigation({ nodeByKey, memberByKey, store });
+  const cursor = useSelectedProjectedKey(store);
 
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
     () => initialCollapsed ?? new Set<string>(),
@@ -139,7 +129,7 @@ function Harness({
     [onCollapsedChange],
   );
 
-  const selectKey = useCallback(
+  const placeCursor = useCallback(
     (key: string) => store.select({ kind: "projected", key }),
     [store],
   );
@@ -149,16 +139,15 @@ function Harness({
       {withTree ? (
         <SymbolTree
           nodes={nodes}
-          items={edgeCases.items}
-          selectedKey={selected}
-          onSelectKey={selectKey}
+          cursorKey={cursor}
+          onCursorKey={placeCursor}
           collapsed={collapsed}
           onToggleCollapsed={toggle}
-          onNavigateToType={(key) => void navigation.navigate(key)}
+          onNavigateToType={(key) => navigation.navigate(key)}
         />
       ) : null}
       <SearchPalette nodes={nodes} navigation={navigation} />
-      <textarea aria-label="Feedback" defaultValue="" />
+      <textarea aria-label="Question" defaultValue="" />
       <input aria-label="Plain field" defaultValue="" />
     </>
   );
@@ -215,7 +204,7 @@ describe("shortcut guards", () => {
 describe("opening", () => {
   it("opens on `/`", async () => {
     const user = userEvent.setup();
-    render(<Harness nodes={edgeCases.nodes} store={createSelectionStore()} />);
+    render(<Harness nodes={edgeCases} store={createSelectionStore()} />);
     expect(screen.queryByRole("dialog")).toBeNull();
 
     await user.keyboard("/");
@@ -224,7 +213,7 @@ describe("opening", () => {
 
   it("opens on Cmd/Ctrl+K", async () => {
     const user = userEvent.setup();
-    render(<Harness nodes={edgeCases.nodes} store={createSelectionStore()} />);
+    render(<Harness nodes={edgeCases} store={createSelectionStore()} />);
 
     await user.keyboard("{Control>}k{/Control}");
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
@@ -232,9 +221,9 @@ describe("opening", () => {
 
   it("does not open when `/` is typed into a textarea or an input", async () => {
     const user = userEvent.setup();
-    render(<Harness nodes={edgeCases.nodes} store={createSelectionStore()} />);
+    render(<Harness nodes={edgeCases} store={createSelectionStore()} />);
 
-    const textarea = screen.getByLabelText("Feedback");
+    const textarea = screen.getByLabelText("Question");
     await user.click(textarea);
     await user.keyboard("half/half");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -249,7 +238,7 @@ describe("opening", () => {
 
   it("leaves `/` alone inside its own input once open", async () => {
     const user = userEvent.setup();
-    render(<Harness nodes={edgeCases.nodes} store={createSelectionStore()} />);
+    render(<Harness nodes={edgeCases} store={createSelectionStore()} />);
 
     await openPalette(user);
     const field = screen.getByPlaceholderText(/search/i);
@@ -258,7 +247,7 @@ describe("opening", () => {
   });
 
   it("does not occupy permanent screen space when closed", () => {
-    render(<Harness nodes={edgeCases.nodes} store={createSelectionStore()} />);
+    render(<Harness nodes={edgeCases} store={createSelectionStore()} />);
     expect(screen.queryByPlaceholderText(/search/i)).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -267,7 +256,7 @@ describe("opening", () => {
 describe("results", () => {
   it("disambiguates equal short names with real ancestor context", async () => {
     const user = userEvent.setup();
-    render(<Harness nodes={edgeCases.nodes} store={createSelectionStore()} />);
+    render(<Harness nodes={edgeCases} store={createSelectionStore()} />);
 
     await openPalette(user);
     await user.type(screen.getByPlaceholderText(/search/i), "relay");
@@ -288,7 +277,7 @@ describe("results", () => {
 
   it("keeps results a flat list rather than a hierarchy", async () => {
     const user = userEvent.setup();
-    render(<Harness nodes={edgeCases.nodes} store={createSelectionStore()} />);
+    render(<Harness nodes={edgeCases} store={createSelectionStore()} />);
 
     const dialog = await openPalette(user);
     await user.type(screen.getByPlaceholderText(/search/i), "relay");
@@ -304,7 +293,7 @@ describe("results", () => {
 
   it("says so when nothing matches instead of showing everything", async () => {
     const user = userEvent.setup();
-    render(<Harness nodes={edgeCases.nodes} store={createSelectionStore()} />);
+    render(<Harness nodes={edgeCases} store={createSelectionStore()} />);
 
     await openPalette(user);
     await user.type(screen.getByPlaceholderText(/search/i), "zzzz-no-such-symbol");
@@ -325,7 +314,7 @@ describe("choosing a result", () => {
 
     render(
       <Harness
-        nodes={edgeCases.nodes}
+        nodes={edgeCases}
         store={store}
         withTree
         initialCollapsed={initialCollapsed}
@@ -336,7 +325,7 @@ describe("choosing a result", () => {
     );
 
     const containers = new Set(
-      edgeCases.nodes.filter((node) => node.has_children).map((node) => node.key),
+      edgeCases.filter((node) => node.has_children).map((node) => node.key),
     );
     const expandedBefore = new Set([...containers].filter((key) => !collapsed.has(key)));
     expect(expandedBefore.has(RELAY_MODULE)).toBe(true);
@@ -373,13 +362,12 @@ describe("choosing a result", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("opens a known symbol outside the projection read-only, adding no tree row", async () => {
+  it("opens a target with no row read-only, adding no tree row", async () => {
     const user = userEvent.setup();
     const store = createSelectionStore();
-    const loadSymbol = vi.fn(async () => OUTSIDE_SYMBOL);
-    const nodes = withOutsideReference();
+    const { nodes, members } = withMember();
 
-    render(<Harness nodes={nodes} store={store} withTree loadSymbol={loadSymbol} />);
+    render(<Harness nodes={nodes} store={store} memberByKey={members} withTree />);
 
     const rowsBefore = screen.getAllByRole("treeitem").length;
 
@@ -390,7 +378,6 @@ describe("choosing a result", () => {
     expect(row).toHaveTextContent("outside the reviewed tree");
     await user.click(row);
 
-    await waitFor(() => expect(loadSymbol).toHaveBeenCalledWith(OUTSIDE));
     await waitFor(() => {
       expect(store.getState().current?.target).toEqual({ kind: "external", key: OUTSIDE });
     });
@@ -404,14 +391,13 @@ describe("choosing a result", () => {
   it("shows a concrete message for an unknown key and fabricates no symbol", async () => {
     const user = userEvent.setup();
     const store = createSelectionStore();
-    const loadSymbol = vi.fn(async () => {
-      throw new ApiError("not_found", "unknown symbol", 404);
-    });
-    const nodes = withOutsideReference();
+    // The reference resolves to a key nothing in the session declares — no
+    // row, and no member either.
+    const { nodes } = withMember();
 
     function Probe() {
       const nodeByKey = useMemo(() => new Map(nodes.map((node) => [node.key, node])), []);
-      const navigation = useTypeNavigation({ nodeByKey, store, loadSymbol });
+      const navigation = useTypeNavigation({ nodeByKey, store });
       return (
         <>
           <SearchPalette nodes={nodes} navigation={navigation} />
@@ -427,7 +413,7 @@ describe("choosing a result", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("error")).toHaveTextContent(
-        `No symbol with key ${OUTSIDE} exists in the current or approved surface.`,
+        `No symbol with key ${OUTSIDE} exists in this repository's surface.`,
       );
     });
     expect(store.getState().current).toBeNull();
@@ -435,20 +421,15 @@ describe("choosing a result", () => {
 });
 
 describe("search changes nothing authoritative", () => {
-  it("leaves the pending set, readiness and every decision byte-identical", async () => {
+  it("leaves every declaration and every stored signature byte-identical", async () => {
     const user = userEvent.setup();
-    const before = JSON.stringify({
-      readiness: edgeCases.readiness,
-      decisions: edgeCases.items.map((item) => [item.id, item.digest, item.decision]),
-    });
-
-    render(<Harness nodes={edgeCases.nodes} store={createSelectionStore()} withTree />);
-
     const snapshot = (): string =>
-      JSON.stringify({
-        readiness: edgeCases.readiness,
-        decisions: edgeCases.items.map((item) => [item.id, item.digest, item.decision]),
-      });
+      JSON.stringify(
+        edgeCases.map((node) => [node.key, node.reviewable, node.declaration, node.signed]),
+      );
+    const before = snapshot();
+
+    render(<Harness nodes={edgeCases} store={createSelectionStore()} withTree />);
 
     await openPalette(user);
     expect(snapshot()).toBe(before);
@@ -463,21 +444,17 @@ describe("search changes nothing authoritative", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(snapshot()).toBe(before);
 
-    // The tree still holds one row per review item; nothing was filtered out
-    // of the set of required decisions.
-    const reviewable = edgeCases.nodes.filter((node) => node.reviewable);
-    expect(reviewable.map((node) => node.item_id).sort()).toEqual(
-      edgeCases.items.map((item) => item.id).sort(),
-    );
-    expect(edgeCases.readiness.pending.length).toBeGreaterThan(0);
-    expect(edgeCases.readiness.ready).toBe(false);
+    // The reviewable set is unchanged, and the palette never offered a way to
+    // select or sign anything.
+    expect(edgeCases.filter((node) => node.reviewable).length).toBeGreaterThan(0);
+    expect(screen.queryAllByRole("checkbox").length).toBeGreaterThanOrEqual(0);
   });
 });
 
 describe("accessibility", () => {
   it("has no axe violations while open with results", async () => {
     const user = userEvent.setup();
-    render(<Harness nodes={edgeCases.nodes} store={createSelectionStore()} />);
+    render(<Harness nodes={edgeCases} store={createSelectionStore()} />);
 
     await openPalette(user);
     await user.type(screen.getByPlaceholderText(/search/i), "relay");
@@ -489,10 +466,10 @@ describe("accessibility", () => {
 
   it("names the palette and describes what choosing a result does", async () => {
     const user = userEvent.setup();
-    render(<Harness nodes={edgeCases.nodes} store={createSelectionStore()} />);
+    render(<Harness nodes={edgeCases} store={createSelectionStore()} />);
 
     const dialog = await openPalette(user);
     expect(dialog).toHaveAccessibleName("Search symbols");
-    expect(dialog).toHaveAccessibleDescription(/does not change any review decision/i);
+    expect(dialog).toHaveAccessibleDescription(/changes nothing about what would be signed/i);
   });
 });

@@ -28,17 +28,11 @@ import {
 } from "./errors";
 import { API_VERSION, API_VERSION_HEADER } from "./types";
 import type {
-  ItemMutation,
-  LabelMutation,
-  MutationResult,
-  NoteView,
-  NotesSave,
-  Preset,
-  PresetsResponse,
+  AskRequest,
+  AskResult,
   SessionResponse,
   SignRequest,
   SignResult,
-  SymbolView,
 } from "./types";
 
 export { API_VERSION, API_VERSION_HEADER };
@@ -56,131 +50,57 @@ export interface ReadOptions {
 // Reads
 // ---------------------------------------------------------------------------
 
-/** `GET /session` — the whole authoritative view, or the blocked screen. */
+/**
+ * `GET /session` — every symbol, with the exact text to sign for each.
+ *
+ * Or the blocked screen, which arrives with HTTP 200 because it is an
+ * application state rather than a transport error.
+ */
 export function getSession(options: ReadOptions = {}): Promise<SessionResponse> {
   return request<SessionResponse>("GET", path("/session"), options);
 }
 
-/**
- * `GET /symbol?key=…` — one symbol by canonical key, for type navigation.
- *
- * The symbol may sit outside the projected tree; `in_projection` says which.
- * Rejects with an `ApiError` whose code is `not_found` for an unknown key.
- */
-export function getSymbol(key: string, options: ReadOptions = {}): Promise<SymbolView> {
-  return request<SymbolView>("GET", path("/symbol", { key }), options);
-}
-
-/** `GET /notes?key=…` — the symbol-owned note and its content revision. */
-export function getNote(key: string, options: ReadOptions = {}): Promise<NoteView> {
-  return request<NoteView>("GET", path("/notes", { key }), options);
-}
-
-/**
- * `GET /presets` — the reviewer's user-local feedback presets.
- *
- * The `{ presets: … }` envelope is unwrapped; the array is what every caller
- * wants.
- */
-export async function getPresets(options: ReadOptions = {}): Promise<Preset[]> {
-  const body = await request<PresetsResponse>("GET", path("/presets"), options);
-  return body.presets;
-}
-
 // ---------------------------------------------------------------------------
-// Mutations
+// Writes
 // ---------------------------------------------------------------------------
 
 /**
- * `POST /items/approve` — approve exactly one item digest.
+ * `POST /sign` — hand the local process the events the reviewer already signed.
  *
- * Approving touches one item and one item only. No parent, child, sibling,
- * label peer, or referenced type inherits it, and there is no bulk endpoint.
- */
-export function approveItem(target: ItemMutation): Promise<MutationResult> {
-  return request<MutationResult>("POST", path("/items/approve"), { body: target });
-}
-
-/** `POST /items/unapprove` — withdraw an approval from the exact current item. */
-export function unapproveItem(target: ItemMutation): Promise<MutationResult> {
-  return request<MutationResult>("POST", path("/items/unapprove"), { body: target });
-}
-
-/** `POST /items/feedback` — attach or replace feedback on the exact current item. */
-export function requestFeedback(target: ItemMutation, message: string): Promise<MutationResult> {
-  return request<MutationResult>("POST", path("/items/feedback"), {
-    body: { ...target, message },
-  });
-}
-
-/**
- * `POST /items/feedback/clear` — remove feedback.
+ * The entire write path for an approval, and the server decides nothing about
+ * it: an event whose content matches no declaration is inert, so there is
+ * nothing to refuse and nothing a refusal could establish.
  *
- * This returns the item to `pending`. It does not approve it.
- */
-export function clearFeedback(target: ItemMutation): Promise<MutationResult> {
-  return request<MutationResult>("POST", path("/items/feedback/clear"), { body: target });
-}
-
-/**
- * `POST /notes/save` — conditional write of a symbol-owned note.
- *
- * `base_revision` is the `revision` from the `NoteView` that was read, or `null`
- * when the note did not exist. A mismatch is `note_stale` (409) and nothing is
- * written: an external agent edited the note first.
- */
-export function saveNote(input: NotesSave): Promise<NoteView> {
-  return request<NoteView>("POST", path("/notes/save"), { body: input });
-}
-
-/**
- * `POST /labels/set` — replace a symbol's labels.
- *
- * Regenerates the surface, so the result always carries
- * `session_replaced: true` and the caller must refetch the session.
- */
-export function setLabels(input: LabelMutation): Promise<MutationResult> {
-  return request<MutationResult>("POST", path("/labels/set"), { body: input });
-}
-
-/** `POST /presets/save` — replace the user-local preset list. */
-export async function savePresets(presets: Preset[]): Promise<Preset[]> {
-  const body = await request<PresetsResponse>("POST", path("/presets/save"), {
-    body: { presets },
-  });
-  return body.presets;
-}
-
-/** `POST /rescan` — re-derive the session from disk. Always replaces it. */
-export function rescan(): Promise<MutationResult> {
-  return request<MutationResult>("POST", path("/rescan"), { body: {} });
-}
-
-/**
- * `POST /sign` — hand the local process the event the reviewer already signed.
- *
- * One round trip. The signature was made in the browser by the reviewer's
- * NIP-07 extension over material the page composed, so this posts the finished
- * event and the local process decides whether that material is what the
- * repository contains.
- *
- * The server always rescans first. If the reviewed work moved underneath, the
- * answer is a 409 `session_stale` — a thrown `ApiError`, like any other stale
- * write — and nothing is stored. `accept_baseline` must be `true` when the
- * session's `mode` is `"baseline"`; that is the single grandfathering
- * confirmation.
- *
- * Every other outcome — a refusal on readiness, an untrusted key, an invalid
- * signature, and above all a mismatch between the signed material and the
- * repository — arrives as a `SignResult`, not as a thrown error, because each
- * one is a state the reviewer must read rather than a transport fault.
+ * **A 200 means stored, not verified.** The response says so in its own `note`.
+ * Nothing here checked a signature or consulted a key; `symbol-gate verify`
+ * against a key from outside the repository is the only thing that decides.
  */
 export function sign(input: SignRequest): Promise<SignResult> {
   return request<SignResult>("POST", path("/sign"), { body: input });
 }
 
 /**
- * The event stream's path, without its token.
+ * `POST /ask` — record a question about one symbol.
+ *
+ * The server writes the question and nothing else. An agent running
+ * `symbol-gate feedback` is told what was asked and which file to answer in,
+ * and writes that file directly; nothing in this application mediates it.
+ *
+ * Answering can never invalidate a signature, because what is signed is the
+ * declaration and a note is not part of one. That is what lets the loop
+ * terminate.
+ */
+export function ask(input: AskRequest): Promise<AskResult> {
+  return request<AskResult>("POST", path("/ask"), { body: input });
+}
+
+/** `POST /rescan` — tell the server to read the source again. */
+export function rescan(): Promise<SessionResponse> {
+  return request<SessionResponse>("POST", path("/rescan"), { body: {} });
+}
+
+/**
+ * The event stream's path.
  *
  * Exported so `events.ts` builds its URL from the same base as everything else
  * rather than hard-coding a second copy of `/api/v1`.
@@ -324,33 +244,10 @@ function assertCompatibleVersion(body: unknown): void {
  */
 export interface ReviewApiClient {
   getSession(options?: ReadOptions): Promise<SessionResponse>;
-  getSymbol(key: string, options?: ReadOptions): Promise<SymbolView>;
-  getNote(key: string, options?: ReadOptions): Promise<NoteView>;
-  getPresets(options?: ReadOptions): Promise<Preset[]>;
-  approveItem(target: ItemMutation): Promise<MutationResult>;
-  unapproveItem(target: ItemMutation): Promise<MutationResult>;
-  requestFeedback(target: ItemMutation, message: string): Promise<MutationResult>;
-  clearFeedback(target: ItemMutation): Promise<MutationResult>;
-  saveNote(input: NotesSave): Promise<NoteView>;
-  setLabels(input: LabelMutation): Promise<MutationResult>;
-  savePresets(presets: Preset[]): Promise<Preset[]>;
-  rescan(): Promise<MutationResult>;
   sign(input: SignRequest): Promise<SignResult>;
+  ask(input: AskRequest): Promise<AskResult>;
+  rescan(): Promise<SessionResponse>;
 }
 
 /** The real client, bound to `fetch`. */
-export const reviewApi: ReviewApiClient = {
-  getSession,
-  getSymbol,
-  getNote,
-  getPresets,
-  approveItem,
-  unapproveItem,
-  requestFeedback,
-  clearFeedback,
-  saveNote,
-  setLabels,
-  savePresets,
-  rescan,
-  sign,
-};
+export const reviewApi: ReviewApiClient = { getSession, sign, ask, rescan };

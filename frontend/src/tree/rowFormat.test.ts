@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { SHAPE_FORMS } from "@/api/types";
+import { fixtureNodes, node as makeNode, reviewableNode, shape } from "@/testing/session";
 
 import rustNip29 from "../../fixtures/rust-nip29.json";
 import {
   CONTEXT_BEARING_KINDS,
-  changeType,
+  conversationState,
   formatRow,
   kindLabel,
   rowAccessibleName,
@@ -16,17 +17,12 @@ import {
   shapeSlots,
   showsSummaryInRow,
 } from "./rowFormat";
-import { indexItems } from "./rowModel";
-import type { ReviewItemView, TreeNode } from "./types";
+import type { TreeNode } from "./types";
 
-const session = rustNip29.session as unknown as {
-  nodes: TreeNode[];
-  items: ReviewItemView[];
-};
-const byId = indexItems(session.items);
+const nodes = fixtureNodes(rustNip29);
 
 function find(name: string, kind: TreeNode["kind"]): TreeNode {
-  const found = session.nodes.filter((n) => n.name === name && n.kind === kind);
+  const found = nodes.filter((n) => n.name === name && n.kind === kind);
   if (found.length === 0) throw new Error(`fixture has no ${kind} named ${name}`);
   // The fixture deliberately carries duplicate short names; a test that means a
   // specific symbol must say which one.
@@ -35,7 +31,7 @@ function find(name: string, kind: TreeNode["kind"]): TreeNode {
 }
 
 function byKey(key: string): TreeNode {
-  const found = session.nodes.find((n) => n.key === key);
+  const found = nodes.find((n) => n.key === key);
   if (!found) throw new Error(`fixture has no node ${key}`);
   return found;
 }
@@ -43,20 +39,15 @@ function byKey(key: string): TreeNode {
 const PARAM_RELAY =
   "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:relay";
 
-function itemFor(node: TreeNode): ReviewItemView | undefined {
-  return node.item_id !== null ? byId.get(node.item_id) : undefined;
-}
-
 /** The row's rendered text, exactly as the DOM will read it. */
-function rowText(node: TreeNode): string {
-  const content = formatRow(node, itemFor(node));
+function rowText(node: TreeNode, selected = false): string {
+  const content = formatRow(node, selected);
   return content.name + content.slots.map(shapeSlotText).join("");
 }
 
 describe("declaration shape", () => {
   it("renders a parameter as name: Type", () => {
-    const source = byKey(PARAM_RELAY);
-    expect(rowText(source)).toBe("relay: RelayUrl");
+    expect(rowText(byKey(PARAM_RELAY))).toBe("relay: RelayUrl");
   });
 
   it("renders a method as name -> ReturnType", () => {
@@ -64,9 +55,7 @@ describe("declaration shape", () => {
   });
 
   it("renders a variant with its payload shape", () => {
-    expect(rowText(find("Invited", "enum_variant"))).toBe(
-      "Invited(PublicKey, EventId)",
-    );
+    expect(rowText(find("Invited", "enum_variant"))).toBe("Invited(PublicKey, EventId)");
   });
 
   it("renders a field with its declared type", () => {
@@ -82,8 +71,11 @@ describe("declaration shape", () => {
     expect(shapeSlots(find("cursor", "module"))).toEqual([]);
   });
 
-  it("never renders a full declaration for any fixture node", () => {
-    for (const node of session.nodes) {
+  it("never renders a full declaration in a row", () => {
+    // The row is a compact shape. The full declaration text — the thing a
+    // signature covers — belongs to the inspector, where it is rendered
+    // verbatim; a row that carried it would be showing copied source.
+    for (const node of nodes) {
       const text = rowText(node);
       expect(text).not.toMatch(/\bpub\b|\bfn\b|\bimpl\b|\bstruct\b|\benum\b/);
       expect(text).not.toContain("\n");
@@ -121,9 +113,7 @@ describe("segmentizeType", () => {
     ({ role: "declared_type", text, target: { kind: "resolved", symbol_key: key } }) as const;
 
   it("links only resolved targets", () => {
-    const segments = segmentizeType("Option<RelayUrl>", [
-      resolved("RelayUrl", "k:relay"),
-    ]);
+    const segments = segmentizeType("Option<RelayUrl>", [resolved("RelayUrl", "k:relay")]);
     expect(segments).toEqual([
       { text: "Option<", symbolKey: null },
       { text: "RelayUrl", symbolKey: "k:relay" },
@@ -150,9 +140,7 @@ describe("segmentizeType", () => {
   });
 
   it("links every occurrence of a repeated type", () => {
-    const segments = segmentizeType("(RelayUrl, RelayUrl)", [
-      resolved("RelayUrl", "k"),
-    ]);
+    const segments = segmentizeType("(RelayUrl, RelayUrl)", [resolved("RelayUrl", "k")]);
     expect(segments.filter((s) => s.symbolKey === "k")).toHaveLength(2);
   });
 
@@ -177,27 +165,24 @@ describe("segmentizeType", () => {
   });
 
   it("links non-ASCII type names", () => {
-    const segments = segmentizeType("Option<Ünïcode>", [
-      resolved("Ünïcode", "k"),
-    ]);
+    const segments = segmentizeType("Option<Ünïcode>", [resolved("Ünïcode", "k")]);
     expect(segments.some((s) => s.symbolKey === "k")).toBe(true);
   });
 
   it("only considers references belonging to the slot's role", () => {
     // A return-type reference must not link text inside a declared type.
-    const node = find("send", "method");
-    const slots = shapeSlots(node);
+    const slots = shapeSlots(find("send", "method"));
     expect(slots[0]?.segments.some((s) => s.symbolKey !== null)).toBe(true);
   });
 });
 
 describe("summaries", () => {
   it("shows a summary in the row for every context-bearing kind", () => {
-    for (const node of session.nodes) {
+    for (const node of nodes) {
       if (!CONTEXT_BEARING_KINDS.has(node.kind)) continue;
       expect(showsSummaryInRow(node)).toBe(true);
       if (node.summary !== null) {
-        expect(formatRow(node, itemFor(node)).summary).toBe(node.summary);
+        expect(formatRow(node, false).summary).toBe(node.summary);
       }
     }
   });
@@ -205,65 +190,69 @@ describe("summaries", () => {
   it("shows a member summary when the source supplies one", () => {
     const field = find("remaining", "field");
     expect(field.summary).not.toBeNull();
-    expect(formatRow(field, itemFor(field)).summary).toBe(field.summary);
-  });
-
-  it("marks a required-but-missing summary without hiding the symbol", () => {
-    const missing = session.items.find(
-      (i) => i.completeness.state === "missing_summary",
-    );
-    expect(missing).toBeDefined();
-    const node = session.nodes.find((n) => n.item_id === missing?.id);
-    expect(node).toBeDefined();
-
-    const content = formatRow(node!, missing);
-    expect(content.summaryMissing).toBe(true);
-    expect(content.name).toBe(node!.name);
-    // The core, not the client, decides approvability.
-    expect(missing!.approvable).toBe(false);
+    expect(formatRow(field, false).summary).toBe(field.summary);
   });
 
   it("never invents a summary", () => {
-    for (const node of session.nodes) {
-      const summary = formatRow(node, itemFor(node)).summary;
+    for (const node of nodes) {
+      const summary = formatRow(node, false).summary;
       expect(summary === null || summary === node.summary).toBe(true);
     }
   });
 });
 
-describe("change and decision state", () => {
-  it("gives unchanged context no change marker", () => {
-    for (const node of session.nodes) {
-      if (node.reviewable) continue;
-      expect(changeType(node, undefined)).toBeNull();
-      expect(formatRow(node, undefined).decision).toBeNull();
-    }
+describe("row state", () => {
+  it("gives a context row no state at all", () => {
+    // Nothing to sign, so nothing to select and nothing a stored event could
+    // cover. Whatever the selection happens to hold.
+    const context = makeNode("ctx", { kind: "module" });
+    const content = formatRow(context, true);
+    expect(content.reviewable).toBe(false);
+    expect(content.selected).toBe(false);
+    expect(content.signed).toBe(false);
   });
 
-  it("takes the change type from the item, and removal from presence", () => {
-    for (const node of session.nodes) {
-      if (!node.reviewable) continue;
-      const item = itemFor(node);
-      expect(item).toBeDefined();
-      const expected = node.presence === "removed" ? "removed" : item!.operation;
-      expect(changeType(node, item)).toBe(expected);
-    }
+  it("marks a reviewable row the reviewer selected", () => {
+    const row = reviewableNode("fn:publish");
+    expect(formatRow(row, true).selected).toBe(true);
+    expect(formatRow(row, false).selected).toBe(false);
   });
 
-  it("gives a pending item no decision marker", () => {
-    const pending = session.items.find((i) => i.decision === "pending");
-    expect(pending).toBeDefined();
-    const node = session.nodes.find((n) => n.item_id === pending!.id)!;
-    expect(formatRow(node, pending).decision).toBeNull();
+  it("reports a stored event as stored, and never as approved", () => {
+    const content = formatRow(reviewableNode("fn:publish", { signed: true }), false);
+    expect(content.signed).toBe(true);
+    expect(rowAccessibleName(content)).toContain("signature stored");
+    expect(rowAccessibleName(content)).not.toContain("approved");
   });
 
-  it("marks approved and feedback_requested", () => {
-    for (const decision of ["approved", "feedback_requested"] as const) {
-      const found = session.items.find((i) => i.decision === decision);
-      expect(found, `fixture has a ${decision} item`).toBeDefined();
-      const node = session.nodes.find((n) => n.item_id === found!.id)!;
-      expect(formatRow(node, found).decision).toBe(decision);
-    }
+  it("does not report a stored event on a row with nothing to sign", () => {
+    // `signed` cannot be true for a context row on the wire, but a row that is
+    // not separately approvable must not paint one either way.
+    const odd = makeNode("ctx", { signed: true });
+    expect(formatRow(odd, false).signed).toBe(false);
+  });
+});
+
+describe("the question channel", () => {
+  it("is absent until the reviewer asks", () => {
+    expect(conversationState(reviewableNode("fn:x"))).toBeNull();
+  });
+
+  it("waits on the agent once a question is recorded", () => {
+    expect(conversationState(reviewableNode("fn:x", { question: "why?" }))).toBe("asked");
+  });
+
+  it("waits on the reviewer once an answer is written", () => {
+    const answered = reviewableNode("fn:x", { question: "why?", note: "because." });
+    expect(conversationState(answered)).toBe("answered");
+  });
+
+  it("says which way it is waiting, in words", () => {
+    const asked = formatRow(reviewableNode("fn:x", { question: "why?" }), false);
+    expect(rowAccessibleName(asked)).toContain("question asked");
+
+    const answered = formatRow(reviewableNode("fn:x", { question: "why?", note: "y" }), false);
+    expect(rowAccessibleName(answered)).toContain("answered");
   });
 });
 
@@ -287,46 +276,41 @@ describe("shapeFormColorClass", () => {
   it("names every bucket class after its form, so it never collides with a state-role class", () => {
     for (const form of SHAPE_FORMS) {
       const cls = shapeFormColorClass(form);
-      expect(cls).not.toBe("text-sg-added");
-      expect(cls).not.toBe("text-sg-removed");
-      expect(cls).not.toBe("text-sg-changed");
-      expect(cls).not.toBe("text-sg-approved");
-      expect(cls).not.toBe("text-sg-feedback");
+      expect(cls).not.toBe("text-sg-selected");
+      expect(cls).not.toBe("text-sg-signed");
+      expect(cls).not.toBe("text-sg-asked");
     }
   });
 });
 
 describe("rowAccessibleName", () => {
-  it("states change type, decision, and missing summary as words", () => {
-    const content = formatRow(byKey(PARAM_RELAY), undefined);
-    const name = rowAccessibleName({
-      ...content,
-      changeType: "changed",
-      decision: "approved",
-    });
-    expect(name).toContain("changed");
+  it("states selection and stored evidence as words", () => {
+    const content = formatRow(
+      reviewableNode(PARAM_RELAY, {
+        name: "relay",
+        kind: "parameter",
+        shape: shape({ form: "parameter_decl", declared_type: "RelayUrl" }),
+        signed: true,
+      }),
+      true,
+    );
+    const name = rowAccessibleName(content);
+    expect(name).toContain("selected for signing");
     expect(name).toContain("relay: RelayUrl");
-    expect(name).toContain("approved");
+    expect(name).toContain("signature stored");
   });
 
-  it("says nothing about state for unchanged pending context", () => {
-    const name = rowAccessibleName(formatRow(find("offset", "field"), undefined));
-    expect(name).not.toContain("changed");
-    expect(name).not.toContain("approved");
-    expect(name).not.toContain("pending");
+  it("says nothing about state for an untouched context row", () => {
+    const name = rowAccessibleName(formatRow(find("offset", "field"), false));
+    expect(name).not.toContain("selected");
+    expect(name).not.toContain("signature");
+    expect(name).not.toContain("question");
   });
 
   it("announces hidden work under a collapsed ancestor", () => {
-    const content = formatRow(find("cursor", "module"), undefined);
+    const content = formatRow(find("cursor", "module"), false);
     expect(rowAccessibleName(content, { hiddenWork: true })).toContain(
-      "contains unresolved review work",
-    );
-  });
-
-  it("says a summary is missing", () => {
-    const content = formatRow(byKey(PARAM_RELAY), undefined);
-    expect(rowAccessibleName({ ...content, summaryMissing: true })).toContain(
-      "summary missing",
+      "contains unsigned declarations",
     );
   });
 });
@@ -344,16 +328,11 @@ describe("the declaring type on an orphan row", () => {
   ];
 
   function orphan(key: string): TreeNode {
-    return {
-      ...find("send", "method"),
-      key,
-      name: "into_contact_authors",
-      parent_key: null,
-    };
+    return { ...find("send", "method"), key, name: "into_contact_authors", parent_key: null };
   }
 
   it("distinguishes rows that would otherwise be identical", () => {
-    const owners = FOREIGN.map((key) => formatRow(orphan(key), undefined).owner);
+    const owners = FOREIGN.map((key) => formatRow(orphan(key), false).owner);
     expect(owners).toEqual(["&'a Vec", "PublicKey", "[PublicKey; N]"]);
     expect(new Set(owners).size).toBe(FOREIGN.length);
   });
@@ -361,23 +340,20 @@ describe("the declaring type on an orphan row", () => {
   it("says nothing on a row whose parent is in the tree", () => {
     // Every other row's context is the rows above it; repeating it here would
     // be the qualified path the design refuses.
-    for (const node of session.nodes) {
+    for (const node of nodes) {
       if (node.parent_key === null) continue;
-      const item = node.item_id === null ? undefined : byId.get(node.item_id);
-      expect(formatRow(node, item).owner, node.key).toBeNull();
+      expect(formatRow(node, false).owner, node.key).toBeNull();
     }
   });
 
   it("says nothing on a package root, which has no declaring type", () => {
-    const root = session.nodes.find(
-      (n) => n.parent_key === null && n.kind === "package",
-    );
+    const root = nodes.find((n) => n.parent_key === null && n.kind === "package");
     expect(root, "the fixture has a package root").toBeDefined();
-    expect(formatRow(root!, undefined).owner).toBeNull();
+    expect(formatRow(root!, false).owner).toBeNull();
   });
 
   it("announces the declaring type to a screen reader", () => {
-    const content = formatRow(orphan(FOREIGN[0]!), undefined);
+    const content = formatRow(orphan(FOREIGN[0]!), false);
     expect(rowAccessibleName(content)).toContain("on &'a Vec");
   });
 });

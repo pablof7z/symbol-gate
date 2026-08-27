@@ -108,16 +108,17 @@ describe("advisory events", () => {
     expect(onHello.mock.calls).toEqual([[{ revision: 4 }], [{ revision: 6 }]]);
   });
 
-  it("delivers note and signing events", () => {
-    const onNote = vi.fn();
-    const onSigning = vi.fn();
-    const { source } = subscribe({ onNote, onSigning });
+  it("ignores an event the client has no handler for", () => {
+    // The stream carries `hello` and `session`, and both mean the same thing:
+    // refetch. A server that emits anything else must not reach the page as a
+    // partial update, so nothing here subscribes to one.
+    const onSession = vi.fn();
+    const { source } = subscribe({ onSession });
 
-    source.emit("note", { symbol_key: "rust::pkg:a", revision: "sha256:1" });
-    source.emit("signing", { state: "started", message: "invoking the signer" });
+    source.emit("note", { symbol_key: "rust::pkg:a" });
+    source.emit("signing", { state: "started" });
 
-    expect(onNote).toHaveBeenCalledWith({ symbol_key: "rust::pkg:a", revision: "sha256:1" });
-    expect(onSigning).toHaveBeenCalledWith({ state: "started", message: "invoking the signer" });
+    expect(onSession).not.toHaveBeenCalled();
   });
 
   it("drops a malformed frame instead of throwing", () => {

@@ -32,21 +32,19 @@ describe("round trip", () => {
   it("persists and reloads each allowed preference", () => {
     writePreference("splitWidthPercent", 48);
     writePreference("collapsedKeys", ["rust::pkg:a", "rust::pkg:a::Mod"]);
-    writePreference("inspectorTab", "notes");
     writePreference("kindFilters", { "sg-abc123": ["parameter", "enum_variant"] });
 
     resetPreferenceCacheForTests();
 
     expect(readPreference("splitWidthPercent")).toBe(48);
     expect(readPreference("collapsedKeys")).toEqual(["rust::pkg:a", "rust::pkg:a::Mod"]);
-    expect(readPreference("inspectorTab")).toBe("notes");
     expect(readPreference("kindFilters")).toEqual({
       "sg-abc123": ["parameter", "enum_variant"],
     });
   });
 
   it("clears everything", () => {
-    writePreference("inspectorTab", "notes");
+    writePreference("collapsedKeys", ["a"]);
     clearPreferences();
 
     expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull();
@@ -59,8 +57,7 @@ describe("forbidden keys", () => {
     expect([...PREFERENCE_KEYS]).toEqual([
       "splitWidthPercent",
       "collapsedKeys",
-      "inspectorTab",
-      "kindFilters",
+            "kindFilters",
     ]);
   });
 
@@ -81,7 +78,7 @@ describe("forbidden keys", () => {
       // The type system stops this in ordinary code; the runtime guard exists
       // for the dynamic-key case, which is how it actually happens.
       expect(() =>
-        writePreference(key as unknown as "inspectorTab", "x" as never),
+        writePreference(key as unknown as "collapsedKeys", "x" as never),
       ).toThrow(/preferences\.ts/);
       expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull();
     }
@@ -91,7 +88,6 @@ describe("forbidden keys", () => {
     window.localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
-        inspectorTab: "notes",
         decisions: { "item-1": "approved" },
         token: "Tzt7k9QpX2mA",
       }),
@@ -101,8 +97,7 @@ describe("forbidden keys", () => {
     const loaded = readPreferences();
     expect(Object.keys(loaded).sort()).toEqual([
       "collapsedKeys",
-      "inspectorTab",
-      "kindFilters",
+            "kindFilters",
       "splitWidthPercent",
     ]);
     expect(JSON.stringify(loaded)).not.toContain("Tzt7k9QpX2mA");
@@ -114,8 +109,7 @@ describe("forbidden keys", () => {
       Record<string, unknown>;
     expect(Object.keys(persisted).sort()).toEqual([
       "collapsedKeys",
-      "inspectorTab",
-      "kindFilters",
+            "kindFilters",
       "splitWidthPercent",
     ]);
   });
@@ -190,7 +184,6 @@ describe("corrupt storage", () => {
       JSON.stringify({
         splitWidthPercent: "wide",
         collapsedKeys: [1, "rust::pkg:a", null],
-        inspectorTab: 7,
       }),
     );
     resetPreferenceCacheForTests();
@@ -198,7 +191,6 @@ describe("corrupt storage", () => {
     const loaded = readPreferences();
     expect(loaded.splitWidthPercent).toBe(DEFAULT_PREFERENCES.splitWidthPercent);
     expect(loaded.collapsedKeys).toEqual(["rust::pkg:a"]);
-    expect(loaded.inspectorTab).toBe(DEFAULT_PREFERENCES.inspectorTab);
   });
 
   it("ignores an out-of-range split width", () => {

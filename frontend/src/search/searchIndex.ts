@@ -6,7 +6,7 @@
  * because search is a presentation lens over data the reviewer already has. It
  * must never issue a request, and it must never change which review items exist
  * or are required for signing — nothing in this file can, since nothing here
- * touches a decision, a digest, or readiness.
+ * touches a declaration, a selection, or a stored signature.
  *
  * Ranking is deterministic by construction: scores come from a fixed tier
  * table, and equal scores break by the node's index in `nodes`, which is the

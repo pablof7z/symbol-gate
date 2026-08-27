@@ -2,25 +2,20 @@
 
 export { Inspector } from "./Inspector";
 export type {
-  DecisionSlotContext,
+  AskSlotContext,
   InspectorProps,
   InspectorSlots,
   InspectorSubject,
-  LabelsSlotContext,
-  NotesSlotContext,
 } from "./Inspector";
 
-export { CanonicalFacts, FactList, FactRow, FactValue } from "./CanonicalFacts";
-export type { CanonicalFactsProps, FactListProps, TypeNavigation } from "./CanonicalFacts";
+export { FactList, FactRow, FactValue } from "./Facts";
+export type { FactListProps, TypeNavigation } from "./Facts";
 
-export { SymbolMembers, memberKindFor, selectMembers } from "./SymbolMembers";
+export { SymbolMembers, membersHeading } from "./SymbolMembers";
 export type { SymbolMembersProps } from "./SymbolMembers";
 
 export { SymbolHeader } from "./SymbolHeader";
 export type { SymbolHeaderProps } from "./SymbolHeader";
-
-export { InspectorTabs } from "./InspectorTabs";
-export type { InspectorTab, InspectorTabsProps } from "./InspectorTabs";
 
 export {
   MIN_INSPECTOR_SIZE,
@@ -35,11 +30,8 @@ export type { InspectorSheet } from "./useInspectorSheet";
 
 export {
   ABSENT_VALUE_TEXT,
-  CANONICAL_FIELD_LABELS,
   buildTypeResolver,
-  fieldLabel,
   firstResolver,
-  isKnownField,
   kindLabel,
   resolveNothing,
   toFactSpans,

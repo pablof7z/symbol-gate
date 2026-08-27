@@ -20,7 +20,9 @@
 
 use symbol_gate_core::declaration::hosts_member;
 use symbol_gate_core::surface::Surface;
-use symbol_gate_core::symbol::{CanonicalNode, SymbolKey};
+use symbol_gate_core::symbol::CanonicalNode;
+#[cfg(test)]
+use symbol_gate_core::symbol::SymbolKey;
 
 use crate::engine::EngineSnapshot;
 use crate::wire::{MemberView, TreeNode};
@@ -81,49 +83,6 @@ fn push_subtree(
     for child in descendants {
         push_subtree(surface, snapshot, child, rows);
     }
-}
-
-/// Resolve one symbol by canonical key, for type navigation.
-///
-/// Returns `None` for a key the surface does not declare, which is a real
-/// answer rather than an error: a type occurrence can resolve to a symbol that
-/// is genuinely not in this repository's vocabulary, and inventing a row for it
-/// would be worse than saying so.
-pub fn resolve(snapshot: &EngineSnapshot, key: &SymbolKey) -> Option<crate::wire::SymbolView> {
-    let surface = &snapshot.surface;
-    let node = surface.get(key)?;
-    let state = snapshot.symbols.get(key);
-
-    // A member is rendered inside its owner's declaration, so it has no row.
-    let in_tree = node
-        .parent_key
-        .as_ref()
-        .and_then(|parent| surface.get(parent))
-        .is_none_or(|owner| !hosts_member(owner.kind, node.kind));
-
-    Some(crate::wire::SymbolView {
-        key: node.key.to_string(),
-        name: node.name.clone(),
-        kind: node.kind,
-        visibility: node.visibility,
-        summary: node.summary.clone(),
-        shape: crate::wire::Shape::from_core(&node.shape),
-        type_references: node
-            .resolved_type_references
-            .iter()
-            .map(crate::wire::TypeReference::from_core)
-            .collect(),
-        labels: node.labels.clone(),
-        ancestors: surface
-            .ancestors_of(&node.key)
-            .into_iter()
-            .map(crate::wire::AncestorView::from_node)
-            .collect(),
-        in_tree,
-        symbol: state.map(|state| state.symbol.clone()),
-        declaration: state.map(|state| state.declaration.clone()),
-        signed: state.is_some_and(|state| state.signed),
-    })
 }
 
 #[cfg(test)]

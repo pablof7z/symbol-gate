@@ -1,89 +1,73 @@
 /**
- * A symbol's parts, shown on the symbol itself.
+ * A declaration's parts, shown on the declaration itself.
  *
  * A parameter is not a thing you approve — it is part of the signature of the
  * callable that declares it, and a reviewer reads it there. The same is true of
- * an enum's variants. Neither belongs on the tree as a row of its own, so this
- * panel is the only place their names, types and prose appear.
+ * an enum's variants and a struct's fields. None of them is a row of its own,
+ * and none is signed on its own: they sit inside the owner's declaration text,
+ * so approving the owner covers them and nothing is ever signed twice.
  *
- * The members come from the projected tree, where they are still nodes; the
- * panel is given them by key rather than reaching for them, because the
- * Inspector describes one subject and never queries the session.
- *
- * A symbol reached through a type reference rather than the tree has no member
- * list to draw on — `GET /symbol` describes one symbol, not its children — so
- * nothing renders for it. That is the honest result: an empty section here
- * would read as "this function takes no arguments".
+ * The set is the server's. `MemberView` is exactly what `hosts_member` in
+ * `crates/symbol-gate-core/src/declaration.rs` folded into this declaration, so
+ * this component filters nothing and adds nothing — a member the renderer put
+ * in the signed text and a member shown here are the same list by construction.
  */
 
-import type { SymbolKind, TreeNode } from "./deps";
-import { FactValue } from "./CanonicalFacts";
+import type { MemberView, SymbolKind } from "./deps";
+import { FactValue } from "./Facts";
 import type { TypeResolver } from "./factFormat";
 
-/** Kinds whose parameters are part of their own declaration. */
-const CALLABLE_KINDS: ReadonlySet<SymbolKind> = new Set<SymbolKind>([
-  "function",
-  "method",
-  "constructor",
-  "macro",
+/**
+ * The heading for a homogeneous member list, by member kind.
+ *
+ * A `Map` rather than an object literal: `SymbolKind` contains `constructor`,
+ * and a `Record` keyed by it inherits `Object.prototype.constructor`'s type.
+ */
+const KIND_HEADING: ReadonlyMap<SymbolKind, string> = new Map<SymbolKind, string>([
+  ["parameter", "Parameters"],
+  ["type_parameter", "Type parameters"],
+  ["lifetime_parameter", "Lifetimes"],
+  ["enum_variant", "Variants"],
+  ["field", "Fields"],
 ]);
 
-/** Kinds whose variants are part of their own declaration. */
-const VARIANT_OWNER_KINDS: ReadonlySet<SymbolKind> = new Set<SymbolKind>(["enum", "union"]);
-
 /**
- * The member kind a subject owns, or null when it owns none.
+ * The heading for a member list.
  *
- * Deliberately not "every child": a struct's fields and a module's contents are
- * declarations in their own right, each with its own reviewable identity. Only
- * parameters and variants are parts of the declaration that contains them.
+ * "Parts" is the honest answer for a mix — a Rust function with both parameters
+ * and type parameters is one declaration with two sorts of part, and inventing
+ * two sections would imply two things to approve.
  */
-export function memberKindFor(kind: SymbolKind): SymbolKind | null {
-  if (CALLABLE_KINDS.has(kind)) return "parameter";
-  if (VARIANT_OWNER_KINDS.has(kind)) return "enum_variant";
-  return null;
-}
-
-/** The subject's own members, in the server's order, or an empty list. */
-export function selectMembers(
-  subjectKind: SymbolKind,
-  candidates: readonly TreeNode[],
-): readonly TreeNode[] {
-  const wanted = memberKindFor(subjectKind);
-  if (wanted === null) return [];
-  return candidates.filter((child) => child.kind === wanted);
+export function membersHeading(members: readonly MemberView[]): string {
+  const kinds = new Set(members.map((member) => member.kind));
+  if (kinds.size === 1) {
+    const [only] = [...kinds];
+    if (only !== undefined) return KIND_HEADING.get(only) ?? "Parts";
+  }
+  return "Parts";
 }
 
 export interface SymbolMembersProps {
-  subjectKind: SymbolKind;
-  /**
-   * The subject's direct children as the tree holds them, unfiltered.
-   *
-   * Named `candidates` rather than `children` so it cannot be confused with
-   * React's own prop of that name.
-   */
-  candidates: readonly TreeNode[];
+  /** The declaration's own members, in the server's order. */
+  members: readonly MemberView[];
   resolveType?: TypeResolver;
   onNavigateToSymbol?: (symbolKey: string) => void;
 }
 
 /** The type text a member declares, by the shape slot its kind uses. */
-function memberType(member: TreeNode): string | null {
+function memberType(member: MemberView): string | null {
   if (member.kind === "enum_variant") return member.shape.payload ?? null;
   return member.shape.declared_type ?? null;
 }
 
 export function SymbolMembers({
-  subjectKind,
-  candidates,
+  members,
   resolveType,
   onNavigateToSymbol,
 }: SymbolMembersProps) {
-  const members = selectMembers(subjectKind, candidates);
   if (members.length === 0) return null;
 
-  const parameters = memberKindFor(subjectKind) === "parameter";
-  const label = parameters ? "Parameters" : "Variants";
+  const label = membersHeading(members);
   const navigation = {
     ...(resolveType !== undefined ? { resolveType } : {}),
     ...(onNavigateToSymbol !== undefined ? { onNavigateToSymbol } : {}),
@@ -95,24 +79,16 @@ export function SymbolMembers({
       <dl className="space-y-2">
         {members.map((member) => {
           const type = memberType(member);
-          // The prose the source author wrote about this parameter. It exists
-          // only here now; there is no row to carry it.
+          // The prose the source author wrote about this part. It exists only
+          // here; there is no row to carry it.
           const description = member.summary;
           return (
             <div key={member.key} data-testid="symbol-member" data-member-key={member.key}>
               <dt className="flex flex-wrap items-baseline gap-x-1.5">
-                <span
-                  className={
-                    member.presence === "removed"
-                      ? "text-sg-name text-[hsl(var(--sg-name))] line-through decoration-1"
-                      : "text-sg-name text-[hsl(var(--sg-name))]"
-                  }
-                >
-                  {member.name}
-                </span>
+                <span className="text-sg-name text-[hsl(var(--sg-name))]">{member.name}</span>
                 {type !== null ? (
                   <span className="text-sg-type text-[hsl(var(--sg-type))]">
-                    {parameters ? <span aria-hidden="true">: </span> : null}
+                    {member.kind === "enum_variant" ? null : <span aria-hidden="true">: </span>}
                     <FactValue value={type} {...navigation} />
                   </span>
                 ) : null}

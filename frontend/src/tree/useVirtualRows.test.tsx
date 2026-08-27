@@ -1,11 +1,10 @@
 /**
  * Virtualization must be invisible to the model.
  *
- * These tests run against `large-surface.json.gz` — 40,343 nodes and 2,918
- * review items — and assert the two halves of the requirement together: only a
- * bounded number of rows is mounted, and hierarchy, positions, keyboard
- * navigation and the required-decision set are exactly what they would be with
- * no virtualization at all.
+ * These tests run against `large-surface.json.gz` — 40,343 nodes — and assert
+ * the two halves of the requirement together: only a bounded number of rows is
+ * mounted, and hierarchy, positions, keyboard navigation and what each row
+ * would sign are exactly what they would be with no virtualization at all.
  */
 
 import { readFileSync } from "node:fs";
@@ -16,27 +15,24 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, describe, expect, it } from "vitest";
 
+import { fixtureNodes } from "@/testing/session";
+
 import { elideHiddenRows } from "./rowVisibility";
 import {
   buildIndex,
   defaultCollapsed,
   flattenAll,
   flattenVisible,
-  unresolvedItemIds,
+  unsignedSubtrees,
 } from "./rowModel";
 import type { TreeRow } from "./rowModel";
 import { SymbolTree } from "./SymbolTree";
-import type { ReviewItemView, SymbolKind, TreeNode } from "./types";
+import type { SymbolKind, TreeNode } from "./types";
 // Imported rather than repeated: the assertion is that the spacer reserves
 // height for every row, not what one row happens to measure.
 import { ROW_HEIGHT } from "./useVirtualRows";
 
-interface Fixture {
-  nodes: TreeNode[];
-  items: ReviewItemView[];
-}
-
-let large: Fixture;
+let large: TreeNode[];
 /**
  * Every row, tree fully expanded. Level, position and set-size for a given
  * node are structural facts that do not depend on collapse state, so this is
@@ -59,9 +55,9 @@ beforeAll(() => {
   const raw = gunzipSync(
     readFileSync(resolve(process.cwd(), "fixtures/large-surface.json.gz")),
   ).toString("utf8");
-  large = (JSON.parse(raw) as { session: Fixture }).session;
+  large = fixtureNodes(JSON.parse(raw));
 
-  const index = buildIndex(large.nodes);
+  const index = buildIndex(large);
   model = flattenAll(index);
   defaultVisible = new Set(
     flattenVisible(index, defaultCollapsed(index)).map((row) => row.node.key),
@@ -79,34 +75,30 @@ function focusRow(element: HTMLElement) {
 
 describe("large surfaces", () => {
   it("is the performance fixture, at the scale the requirement names", () => {
-    expect(large.nodes.length).toBeGreaterThan(40000);
-    expect(large.items.length).toBeGreaterThan(2000);
+    expect(large.length).toBeGreaterThan(40000);
+    expect(large.filter((n) => n.reviewable).length).toBeGreaterThan(2000);
   });
 
   it("mounts a bounded number of rows, not the whole set", () => {
     render(
-      <SymbolTree nodes={large.nodes} items={large.items} collapsed={new Set()} />,
+      <SymbolTree nodes={large} collapsed={new Set()} />,
     );
     expect(model.length).toBeGreaterThan(1000);
     expect(rows().length).toBeGreaterThan(0);
     expect(rows().length).toBeLessThan(100);
   });
 
-  it("caps no item and omits none", () => {
-    render(
-      <SymbolTree nodes={large.nodes} items={large.items} collapsed={new Set()} />,
-    );
-    // The required-decision set comes from `items`, which the tree never
-    // filters, slices, or derives from what is mounted.
-    expect(unresolvedItemIds(large.items).size).toBe(
-      large.items.filter((i) => i.decision !== "approved").length,
-    );
-    expect(rows().length).toBeLessThan(large.nodes.length);
+  it("caps no declaration and omits none", () => {
+    render(<SymbolTree nodes={large} collapsed={new Set()} />);
+    // What is unsigned is derived from the nodes, which the tree never filters,
+    // slices, or derives from what is mounted.
+    expect(unsignedSubtrees(buildIndex(large)).size).toBeGreaterThan(2000);
+    expect(rows().length).toBeLessThan(large.length);
   });
 
   it("keeps aria positions describing the full set, not the window", () => {
     render(
-      <SymbolTree nodes={large.nodes} items={large.items} collapsed={new Set()} />,
+      <SymbolTree nodes={large} collapsed={new Set()} />,
     );
     const byKey = new Map(model.map((row) => [row.node.key, row]));
 
@@ -129,10 +121,9 @@ describe("large surfaces", () => {
 
     render(
       <SymbolTree
-        nodes={large.nodes}
-        items={large.items}
+        nodes={large}
         collapsed={new Set()}
-        selectedKey={wide!.node.key}
+        cursorKey={wide!.node.key}
       />,
     );
 
@@ -147,7 +138,7 @@ describe("large surfaces", () => {
 
   it("reserves scroll height for every row, not for the window", () => {
     const { container } = render(
-      <SymbolTree nodes={large.nodes} items={large.items} collapsed={new Set()} />,
+      <SymbolTree nodes={large} collapsed={new Set()} />,
     );
     const spacer = screen.getByRole("tree").parentElement;
     expect(spacer).toBeInstanceOf(HTMLElement);
@@ -158,7 +149,7 @@ describe("large surfaces", () => {
   it("navigates to the last row with End and keeps it mounted and focused", async () => {
     const user = userEvent.setup();
     render(
-      <SymbolTree nodes={large.nodes} items={large.items} collapsed={new Set()} />,
+      <SymbolTree nodes={large} collapsed={new Set()} />,
     );
     focusRow(rows()[0]!);
 
@@ -180,7 +171,7 @@ describe("large surfaces", () => {
   it("moves through rows one at a time from anywhere in the set", async () => {
     const user = userEvent.setup();
     render(
-      <SymbolTree nodes={large.nodes} items={large.items} collapsed={new Set()} />,
+      <SymbolTree nodes={large} collapsed={new Set()} />,
     );
     focusRow(rows()[0]!);
 
@@ -193,16 +184,15 @@ describe("large surfaces", () => {
   it("reveals a symbol selected from outside the tree", () => {
     // A symbol deep inside a branch left closed by default: every branch
     // starts collapsed now, so this is any non-root symbol with a parent.
-    const hidden = large.nodes.find(
+    const hidden = large.find(
       (n) => n.parent_key !== null && !defaultVisible.has(n.key),
     );
     expect(hidden).toBeDefined();
 
     render(
       <SymbolTree
-        nodes={large.nodes}
-        items={large.items}
-        selectedKey={hidden!.key}
+        nodes={large}
+        cursorKey={hidden!.key}
       />,
     );
 
@@ -218,7 +208,7 @@ describe("large surfaces, filtered by kind", () => {
   const structsAndMethods = new Set<SymbolKind>(["struct", "method"]);
 
   it("keeps aria positions describing the elided set, not the window", () => {
-    const view = elideHiddenRows(buildIndex(large.nodes), { kinds: structsAndMethods });
+    const view = elideHiddenRows(buildIndex(large), { kinds: structsAndMethods });
     const elided = flattenAll(view.index);
     expect(elided.length).toBeGreaterThan(1000);
     // The rows really did move: a struct sat inside a module before.
@@ -226,8 +216,7 @@ describe("large surfaces, filtered by kind", () => {
 
     render(
       <SymbolTree
-        nodes={large.nodes}
-        items={large.items}
+        nodes={large}
         collapsed={new Set()}
         kindFilter={structsAndMethods}
       />,
@@ -247,14 +236,13 @@ describe("large surfaces, filtered by kind", () => {
   });
 
   it("reserves scroll height for every row the filter left, and no more", () => {
-    const view = elideHiddenRows(buildIndex(large.nodes), { kinds: structsAndMethods });
+    const view = elideHiddenRows(buildIndex(large), { kinds: structsAndMethods });
     const elided = flattenAll(view.index);
     expect(elided.length).toBeLessThan(model.length);
 
     render(
       <SymbolTree
-        nodes={large.nodes}
-        items={large.items}
+        nodes={large}
         collapsed={new Set()}
         kindFilter={structsAndMethods}
       />,
@@ -264,7 +252,7 @@ describe("large surfaces, filtered by kind", () => {
   });
 
   it("elides the whole 40k-node projection in one pass over it", () => {
-    const index = buildIndex(large.nodes);
+    const index = buildIndex(large);
     // A ceiling generous enough not to be flaky, and far below what a
     // per-row ancestor walk over a fixture this deep would cost.
     const started = performance.now();
@@ -275,16 +263,11 @@ describe("large surfaces, filtered by kind", () => {
     expect(each).toBeLessThan(250);
   });
 
-  it("caps no item: the required-decision set is what `items` says, filtered or not", () => {
-    const before = unresolvedItemIds(large.items);
+  it("caps no declaration: what is unsigned is what the nodes say, filtered or not", () => {
+    const before = unsignedSubtrees(buildIndex(large));
     render(
-      <SymbolTree
-        nodes={large.nodes}
-        items={large.items}
-        collapsed={new Set()}
-        kindFilter={structsAndMethods}
-      />,
+      <SymbolTree nodes={large} collapsed={new Set()} kindFilter={structsAndMethods} />,
     );
-    expect(unresolvedItemIds(large.items)).toEqual(before);
+    expect(unsignedSubtrees(buildIndex(large))).toEqual(before);
   });
 });

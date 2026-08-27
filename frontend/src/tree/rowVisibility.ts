@@ -16,13 +16,11 @@
  * - **The kind filter.** Unchecking a kind is a statement about what the
  *   reviewer wants to *look at*, not about what exists. `null` is the default
  *   and means "no filter".
- * - **The review policy.** A symbol the signed policy excludes from review can
- *   never become a review item, so a row for it is a line nobody can ever act
- *   on. It stays in `nodes`, in search, and in the signed surface — the surface
- *   is signed precisely so a private symbol cannot change silently — and it is
- *   still selectable and fully inspectable. It just gets no row. `null` review
- *   means the session did not state the rule, and a client that was not told
- *   the rule applies none of it.
+ * - **The review policy.** A symbol the signed policy excludes from review has
+ *   no declaration to sign, so a row for it is a line nobody can ever act on.
+ *   It stays in `nodes` and in search, and it is still selectable and fully
+ *   inspectable. It just gets no row. `null` review means the session did not
+ *   state the rule, and a client that was not told the rule applies none of it.
  *
  * They compose by intersection over one pre-order walk, so a row whose parent
  * the *other* rule removed is never counted twice and never re-parented twice.
@@ -163,11 +161,11 @@ export interface RowRules {
  * through elision rather than as extra rows — and when the review policy makes
  * it separately approvable.
  *
- * A node that carries a review item always keeps its row, whatever the policy
- * says about its kind or visibility. The two can disagree: the core still emits
- * items for some excluded kinds, and an item with no row is review work nobody
- * can reach. The kind filter is the reviewer's own choice and does still hide
- * such a row, which is why it is applied after.
+ * A node the server marked `reviewable` always keeps its row, whatever this
+ * client concludes from the policy. The two can disagree — the server holds the
+ * policy the core actually applied — and a signable declaration with no row is
+ * work nobody can reach. The kind filter is the reviewer's own choice and does
+ * still hide such a row, which is why it is applied after.
  */
 export function visibleRowKeys(
   index: TreeIndex,
@@ -185,7 +183,7 @@ export function visibleRowKeys(
     }
     if (
       review !== null &&
-      node.item_id === null &&
+      !node.reviewable &&
       !isPolicyReviewable(node, review)
     ) {
       continue;
@@ -210,10 +208,10 @@ export interface ElidedTree {
    * For each key the rules removed: the nearest ancestor that still has a
    * row, or `null` when the row lifted past every ancestor to the top level.
    *
-   * A removed row can carry review work the reviewer must still be told about;
-   * this is who has to tell them. A policy-excluded row never can — it has no
-   * item by construction — so in practice only the kind filter populates this
-   * with anything the caller acts on.
+   * A removed row can hold an unsigned declaration the reviewer must still be
+   * told about; this is who has to tell them. A policy-excluded row never can —
+   * it is not reviewable by construction — so in practice only the kind filter
+   * populates this with anything the caller acts on.
    */
   hostOf: ReadonlyMap<string, string | null>;
 }

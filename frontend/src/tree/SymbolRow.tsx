@@ -1,19 +1,35 @@
 /**
  * One tree row.
  *
- * Renders the row anatomy in its fixed order: disclosure, change marker, name,
- * compact declaration shape, labels, summary, then — right-aligned — the
- * declaration kind, the hidden-work glyph, and the decision marker. Names and
- * types are the dominant content; everything else is quieter, by token rather
- * than by ad-hoc styling.
+ * Renders the row anatomy in its fixed order: disclosure, selection marker,
+ * name, compact declaration shape, labels, summary, then — right-aligned — the
+ * declaration kind, the hidden-work glyph, the question marker, and the
+ * signature marker. Names and types are the dominant content; everything else
+ * is quieter, by token rather than by ad-hoc styling.
+ *
+ * # Two different meanings of "selected"
+ *
+ * `cursor` is where the reviewer is: the row the inspector is showing, one at a
+ * time, announced as `aria-selected`. `selected` is membership of the set of
+ * declarations the reviewer intends to sign next — the session store's
+ * `selected` — which is many rows at once and survives moving the cursor
+ * elsewhere. Only the second one leads to a signature.
+ *
+ * # The signature marker is not an approval marker
+ *
+ * `content.signed` says a stored event covers this exact declaration text. It
+ * does not say a trusted key signed it, because nothing in the browser checked
+ * that: `symbol-gate verify` does, against the repository's trusted keys. The
+ * glyph's accessible word is "signature stored" for that reason, and no string
+ * on this row may say "approved".
  *
  * The name's colour is keyed to `node.shape.form` ({@link shapeFormColorClass}
  * in `rowFormat.ts`), one hue per declaration-role bucket, so a type reads a
  * different colour than a callable or a data member. This is decorative
  * context, not state: it must stay visually distinct from — and is unrelated
- * to — the change-type/decision-state colours the same row carries, which stay
- * the only colours that are ever load-bearing on their own (see "state roles —
- * colour is redundant, the glyph is required" in `frontend/README.md`).
+ * to — the row-state colours the same row carries, which stay the only colours
+ * that are ever load-bearing on their own (see "state roles — colour is
+ * redundant, the glyph is required" in `frontend/README.md`).
  *
  * A note on class names: `text-sg-name`, `text-sg-type`, `text-sg-secondary`
  * and every `text-sg-form-*` bucket class are each both a `fontSize` key and a
@@ -41,9 +57,10 @@ import { memo, useMemo } from "react";
 import { cn } from "@/lib/utils";
 
 import {
-  CHANGE_GLYPH,
-  DECISION_GLYPH,
+  CONVERSATION_GLYPH,
   HIDDEN_WORK_GLYPH,
+  SELECTED_GLYPH,
+  SIGNED_GLYPH,
   formatRow,
   rowAccessibleName,
   shapeFormColorClass,
@@ -51,7 +68,6 @@ import {
 import type { ShapeSlot } from "./rowFormat";
 import type { TreeRow } from "./rowModel";
 import { TypeLink } from "./TypeLink";
-import type { ReviewItemView } from "./types";
 
 /** Left padding of the first level, in pixels. */
 const GUTTER = 6;
@@ -60,19 +76,22 @@ const INDENT = 14;
 
 export interface SymbolRowProps {
   row: TreeRow;
-  /** The review item this row decides, undefined for unchanged context. */
-  item: ReviewItemView | undefined;
   /** Position among the visible rows; the tree's focus target. */
   index: number;
   /** DOM id, stable per visible position. */
   rowId: string;
+  /** Whether the reviewer's cursor is on this row. */
+  cursor: boolean;
+  /** Whether this declaration is in the set the reviewer intends to sign. */
   selected: boolean;
   /** Whether this row holds the tree's single tab stop. */
   tabbable: boolean;
-  /** Collapsed, with unresolved review work still inside the branch. */
+  /** Collapsed, with unsigned declarations still inside the branch. */
   hiddenWork: boolean;
   rowHeight: number;
-  onSelect: (index: number) => void;
+  onCursor: (index: number) => void;
+  /** Add or remove this declaration from the set to sign. */
+  onToggleSelected: (key: string) => void;
   onToggle: (key: string) => void;
   /** Expand this row and every collapsed descendant beneath it, at once. */
   onExpandAll: (key: string) => void;
@@ -110,22 +129,23 @@ function slotSegments(slot: ShapeSlot, slotAt: number, ctx: SlotContext) {
 function SymbolRowImpl(props: SymbolRowProps) {
   const {
     row,
-    item,
     index,
     rowId,
+    cursor,
     selected,
     tabbable,
     hiddenWork,
     rowHeight,
-    onSelect,
+    onCursor,
+    onToggleSelected,
     onToggle,
     onExpandAll,
   } = props;
   const { node } = row;
 
-  // Formatting lives inside the memoized row so approving one item reformats
-  // exactly one row, not the whole projection.
-  const content = useMemo(() => formatRow(node, item), [node, item]);
+  // Formatting lives inside the memoized row so selecting one declaration
+  // reformats exactly one row, not the whole projection.
+  const content = useMemo(() => formatRow(node, selected), [node, selected]);
 
   const style: CSSProperties = {
     height: rowHeight,
@@ -141,17 +161,17 @@ function SymbolRowImpl(props: SymbolRowProps) {
       aria-level={row.level}
       aria-posinset={row.posInSet}
       aria-setsize={row.setSize}
-      aria-selected={selected}
+      aria-selected={cursor}
       aria-expanded={row.expandable ? row.expanded : undefined}
       aria-label={rowAccessibleName(content, { hiddenWork })}
       tabIndex={tabbable ? 0 : -1}
       style={style}
       className={cn(
         "flex w-full items-center gap-1.5 overflow-hidden pr-2 outline-none",
-        selected ? "bg-accent" : "hover:bg-muted",
+        cursor ? "bg-accent" : "hover:bg-muted",
       )}
       onClick={() => {
-        onSelect(index);
+        onCursor(index);
         if (row.expandable) onToggle(node.key);
       }}
     >
@@ -178,30 +198,39 @@ function SymbolRowImpl(props: SymbolRowProps) {
         <span aria-hidden="true" className="w-3 flex-none" />
       )}
 
-      {/* Change marker. Absent for unchanged context, by contract. The glyph is
-          the state; colour only repeats it. */}
-      <span
-        aria-hidden="true"
-        className={cn(
-          "sg-marker",
-          content.changeType === "added" && "text-sg-added",
-          content.changeType === "removed" && "text-sg-removed",
-          content.changeType === "changed" && "text-sg-changed",
-        )}
-      >
-        {content.changeType ? CHANGE_GLYPH[content.changeType] : ""}
-      </span>
+      {/* Selection marker. The one control on the row that leads to a
+          signature, so it is a real checkbox rather than a click on the row:
+          adding a declaration to the set you are about to sign must be
+          deliberate and separately reachable from the keyboard. Rows the policy
+          does not make separately approvable have nothing to sign and get an
+          inert spacer instead. It stops propagation so choosing a declaration
+          never also expands the branch. */}
+      {content.reviewable ? (
+        <span
+          role="checkbox"
+          aria-checked={content.selected}
+          aria-label={`select ${content.name} for signing`}
+          tabIndex={-1}
+          data-select={node.key}
+          className={cn(
+            "sg-marker cursor-pointer",
+            content.selected ? "text-sg-selected" : "text-sg-muted",
+          )}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleSelected(node.key);
+          }}
+        >
+          {content.selected ? SELECTED_GLYPH : "·"}
+        </span>
+      ) : (
+        <span aria-hidden="true" className="sg-marker" />
+      )}
 
       {/* Name. No click handler of its own: the row's own onClick already
           selects and (when expandable) toggles one level, and this is the
           row's dominant content, not a separate target. */}
-      <span
-        className={
-          node.presence === "removed"
-            ? `flex-none whitespace-pre ${shapeFormColorClass(node.shape.form)} line-through decoration-1`
-            : `flex-none whitespace-pre ${shapeFormColorClass(node.shape.form)}`
-        }
-      >
+      <span className={`flex-none whitespace-pre ${shapeFormColorClass(node.shape.form)}`}>
         {content.name}
       </span>
 
@@ -223,9 +252,7 @@ function SymbolRowImpl(props: SymbolRowProps) {
         </span>
       ))}
 
-      {content.summaryMissing ? (
-        <span className="flex-none italic text-sg-secondary">summary missing</span>
-      ) : content.summary !== null ? (
+      {content.summary !== null ? (
         <span className="min-w-0 truncate text-sg-summary text-muted-foreground">
           {content.summary}
         </span>
@@ -240,15 +267,14 @@ function SymbolRowImpl(props: SymbolRowProps) {
             {HIDDEN_WORK_GLYPH}
           </span>
         ) : null}
-        <span
-          aria-hidden="true"
-          className={cn(
-            "sg-marker",
-            content.decision === "approved" && "text-sg-approved",
-            content.decision === "feedback_requested" && "text-sg-feedback",
-          )}
-        >
-          {content.decision ? DECISION_GLYPH[content.decision] : ""}
+        {/* The question channel: `?` while the reviewer is waiting, `!` once
+            an answer is on disk. */}
+        <span aria-hidden="true" className={cn("sg-marker", content.conversation && "text-sg-asked")}>
+          {content.conversation ? CONVERSATION_GLYPH[content.conversation] : ""}
+        </span>
+        {/* Stored evidence, never authorization. See the note atop this file. */}
+        <span aria-hidden="true" className={cn("sg-marker", content.signed && "text-sg-signed")}>
+          {content.signed ? SIGNED_GLYPH : ""}
         </span>
       </span>
     </div>
@@ -256,9 +282,9 @@ function SymbolRowImpl(props: SymbolRowProps) {
 }
 
 /**
- * Memoized so approving one item repaints one row.
+ * Memoized so selecting one declaration repaints one row.
  *
- * The tree passes stable callbacks and a per-row `content` object that changes
- * only when that row's node or review item changes.
+ * The tree passes stable callbacks, and the row recomputes its content only
+ * when its own node or its own selection state changes.
  */
 export const SymbolRow = memo(SymbolRowImpl);

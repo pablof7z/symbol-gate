@@ -31,7 +31,7 @@ import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
  *
  * `projected` is a row in the current tree: tree selection moves to it.
  * `external` is a symbol outside the projection, reached by following a type
- * reference into the current or approved surface; the inspector shows it
+ * reference to a part of a declaration, which has no row; the inspector shows it
  * read-only and the tree selection does not move.
  */
 export type SelectionTarget =

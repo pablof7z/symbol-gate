@@ -1,60 +1,15 @@
 /**
- * Pure formatting for canonical review facts. No React, no state, no I/O.
+ * Pure formatting for the inspector's facts. No React, no state, no I/O.
  *
  * Everything here turns a server-owned string into a *presentation* of that
- * same string. Nothing here invents a value, explains a change, ranks a change,
- * or drops one. In particular an unrecognised field name is rendered as itself:
- * a change the application cannot label is still a change the reviewer must see.
+ * same string. Nothing here invents a value, rewrites one, or drops one.
  */
 
 import type { SymbolKind, TypeReference, Visibility } from "./deps";
 
 /**
- * The fixed lookup from `symbol_gate_core::diff::changed_fields` names to the
- * short human labels the design's fact table uses.
- *
- * It is deliberately a flat table rather than a derivation: the labels are
- * product wording, and a rule that generated them would drift from the design
- * the first time the core adds a field.
- */
-export const CANONICAL_FIELD_LABELS: Readonly<Record<string, string>> = {
-  name: "name",
-  kind: "kind",
-  visibility: "visibility",
-  summary: "summary",
-  parent_key: "parent",
-  labels: "labels",
-  generated: "generated",
-  position_within_parent: "position",
-  resolved_type_references: "resolved types",
-  "shape.form": "shape",
-  "shape.declared_type": "parameter type",
-  "shape.return_type": "return type",
-  "shape.payload": "payload",
-  "shape.default_value": "default value",
-  "shape.arity": "parameter count",
-  "shape.modifiers": "modifiers",
-  "shape.bounds": "bounds",
-};
-
-/**
- * The short label for a canonical field name, or the field name verbatim when
- * the table does not know it. Never returns an empty string, and never drops
- * the row.
- */
-export function fieldLabel(field: string): string {
-  return CANONICAL_FIELD_LABELS[field] ?? field;
-}
-
-/** True when `field` has a product label rather than falling back to itself. */
-export function isKnownField(field: string): boolean {
-  return Object.prototype.hasOwnProperty.call(CANONICAL_FIELD_LABELS, field);
-}
-
-/**
- * How a `null` side of a `CanonicalChange` reads. `null` means the field was
- * absent on that side of the diff, which is a fact about the symbol — rendering
- * the literal string "null" would state a value that was never there.
+ * How an absent value reads. Rendering the literal string "null" would state a
+ * value that was never there.
  */
 export const ABSENT_VALUE_TEXT = "not present";
 

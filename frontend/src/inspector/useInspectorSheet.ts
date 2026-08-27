@@ -1,20 +1,19 @@
 /**
  * When the narrow-viewport inspector Sheet is open.
  *
- * The Sheet is a *view* of the selection and must never become a second place
- * that decides what is selected, so its open state is derived from the selected
+ * The Sheet is a *view* of the cursor and must never become a second place that
+ * decides where the cursor is, so its open state is derived from the cursor's
  * symbol rather than stored alongside it. The only state kept here is the one
  * symbol the reviewer has waved away:
  *
- * - a selected symbol that has not been dismissed shows the Sheet, so **every**
- *   route to a selection opens it — a tapped row, `J`/`K`, the post-decision
- *   advance, a chosen search result, a followed type reference — without any of
- *   them knowing this hook exists;
- * - dismissing records the key and nothing else, so it cannot clear the
- *   selection: there is no selection here to clear;
- * - a selection change while the Sheet is open moves it to the new symbol
- *   rather than closing it, because the dismissed key is not the new one. That
- *   is what makes the advance after a decision behave.
+ * - a cursor that has not been dismissed shows the Sheet, so **every** route to
+ *   it opens the panel — a tapped row, `J`/`K`, a chosen search result, a
+ *   followed type reference — without any of them knowing this hook exists;
+ * - dismissing records the key and nothing else, so it cannot move the cursor:
+ *   there is no cursor here to move;
+ * - a cursor move while the Sheet is open takes it to the new symbol rather
+ *   than closing it, because the dismissed key is not the new one. That is what
+ *   makes `J` walk a phone through the surface.
  *
  * No media query is consulted. `SplitLayout` already resolves one and renders no
  * Sheet at all above the breakpoint, so `open` is simply ignored there; a second

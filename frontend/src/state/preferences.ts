@@ -3,28 +3,26 @@
  *
  * ## What may live here
  *
- * Exactly four things, and the allow-list below is the enforcement:
+ * Exactly three things, and the allow-list below is the enforcement:
  *
  * - `splitWidthPercent` — the desktop panel divider position;
  * - `collapsedKeys` — which tree branches the reviewer collapsed;
- * - `inspectorTab` — the inspector tab that was open last;
  * - `kindFilters` — the tree's kind filter, one entry per repository id.
  *
  * ## What may never live here
  *
- * Decisions, feedback text, item digests, session revisions, readiness, signing
- * state, note bodies, and the session token. This is not a style rule.
+ * The reviewer's selection, their questions, any declaration text, and any
+ * signature. This is not a style rule.
  *
- * - The core is the sole authority on review state. A decision cached in
- *   `localStorage` outlives the session it belonged to, survives a rescan that
- *   changed the item's digest, and will happily be rendered against a symbol
- *   that no longer has that decision — which is the exact failure the digest and
- *   revision protocol exists to prevent.
- * - `localStorage` is readable by anything running on this origin and persists
- *   after the review process exits, while the session token is defined to die
- *   with the process. Persisting it would turn a process-scoped credential into
- *   a durable one.
- * - Note bodies are owned by files on disk that external agents also edit.
+ * - **The selection is a basket, not a decision.** It exists for one signing
+ *   round. Cached in `localStorage` it would outlive the session it belonged
+ *   to, survive a rescan that changed the declarations under it, and hand the
+ *   reviewer a tick they made against text that no longer exists.
+ * - **A signature is evidence, and evidence belongs in the repository.** An
+ *   event in browser storage is an approval nothing can verify and nothing can
+ *   audit; the repository is where `symbol-gate verify` looks.
+ * - Declaration text is the server's, refetched whole. A stale copy here would
+ *   be a string the reviewer could sign that no symbol currently declares.
  *
  * Every read and write is wrapped: a private window, a browser with site data
  * blocked, or a full quota all throw on plain property access, and losing a
@@ -42,8 +40,6 @@ export interface Preferences {
   splitWidthPercent: number;
   /** Canonical keys of branches the reviewer collapsed. */
   collapsedKeys: string[];
-  /** Value of the inspector tab that was open last. */
-  inspectorTab: string;
   /**
    * The tree's kind filter, keyed by `session.repository.id`.
    *
@@ -59,7 +55,6 @@ export interface Preferences {
 export const PREFERENCE_KEYS = [
   "splitWidthPercent",
   "collapsedKeys",
-  "inspectorTab",
   "kindFilters",
 ] as const;
 
@@ -70,7 +65,6 @@ export type PreferenceKey = (typeof PREFERENCE_KEYS)[number];
 export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   splitWidthPercent: 62,
   collapsedKeys: [],
-  inspectorTab: "review",
   kindFilters: {},
 });
 
@@ -176,11 +170,6 @@ function loadFromStorage(): Partial<Preferences> {
   const collapsed = record["collapsedKeys"];
   if (Array.isArray(collapsed)) {
     out.collapsedKeys = collapsed.filter((entry): entry is string => typeof entry === "string");
-  }
-
-  const tab = record["inspectorTab"];
-  if (typeof tab === "string") {
-    out.inspectorTab = tab;
   }
 
   const kindFilters = record["kindFilters"];

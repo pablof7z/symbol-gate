@@ -3,54 +3,34 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 
+import { fixtureNodes } from "@/testing/session";
+
 import edgeCases from "../../fixtures/edge-cases.json";
 import rustNip29 from "../../fixtures/rust-nip29.json";
 import { shapeFormColorClass } from "./rowFormat";
-import {
-  buildIndex,
-  descendantsOf,
-  flattenVisible,
-  indexItems,
-  unresolvedItemIds,
-} from "./rowModel";
+import { buildIndex, descendantsOf, flattenVisible, unsignedSubtrees } from "./rowModel";
 import { SymbolTree } from "./SymbolTree";
-import type {
-  ReviewItemView,
-  ReviewPolicyState,
-  ShapeForm,
-  SymbolKind,
-  TreeNode,
-} from "./types";
+import type { ReviewPolicyState, ShapeForm, SymbolKind, TreeNode } from "./types";
 
-interface Fixture {
-  nodes: TreeNode[];
-  items: ReviewItemView[];
-}
-
-const nip29 = rustNip29.session as unknown as Fixture;
-const edge = edgeCases.session as unknown as Fixture;
-/** The fixture's own readiness, for proving the filter never touches it. */
-const nip29Readiness = (rustNip29.session as unknown as {
-  readiness: { ready: boolean; pending: string[]; feedback_requested: string[] };
-}).readiness;
+const nip29 = fixtureNodes(rustNip29);
+const edge = fixtureNodes(edgeCases);
 
 /** Everything expanded, with a window wide enough to render every row. */
-function renderWhole(fixture: Fixture, selectedKey: string | null = null) {
+function renderWhole(nodes: readonly TreeNode[], cursorKey: string | null = null) {
   return render(
     <SymbolTree
-      nodes={fixture.nodes}
-      items={fixture.items}
+      nodes={nodes}
       collapsed={new Set<string>()}
-      selectedKey={selectedKey}
-      overscan={fixture.nodes.length}
+      cursorKey={cursorKey}
+      overscan={nodes.length}
     />,
   );
 }
 
 /** Every row, tree fully expanded — for tests about navigation mechanics
  * rather than about the default-collapse policy itself. */
-function fullRows(fixture: Fixture) {
-  const index = buildIndex(fixture.nodes);
+function fullRows(nodes: readonly TreeNode[]) {
+  const index = buildIndex(nodes);
   return flattenVisible(index, new Set<string>());
 }
 
@@ -104,16 +84,16 @@ function ancestorKeys(nodes: readonly TreeNode[], key: string): string[] {
 }
 
 /**
- * The unresolved item whose node sits deepest in the tree, and its ancestor
+ * The unsigned declaration that sits deepest in the tree, and its ancestor
  * chain — the "several levels deep" case the hidden-work glyph has to cover.
  */
-function deepestUnresolved(fixture: Fixture): { node: TreeNode; ancestors: string[] } {
-  const candidates = fixture.items
-    .filter((i) => i.decision !== "approved")
-    .map((i) => {
-      const node = fixture.nodes.find((n) => n.item_id === i.id)!;
-      return { node, ancestors: ancestorKeys(fixture.nodes, node.key) };
-    });
+function deepestUnsigned(nodes: readonly TreeNode[]): {
+  node: TreeNode;
+  ancestors: string[];
+} {
+  const candidates = nodes
+    .filter((n) => n.reviewable && !n.signed)
+    .map((node) => ({ node, ancestors: ancestorKeys(nodes, node.key) }));
   candidates.sort((a, b) => b.ancestors.length - a.ancestors.length);
   return candidates[0]!;
 }
@@ -122,9 +102,9 @@ describe("nothing is invented and nothing is hidden", () => {
   it("renders exactly one row per node the server sent", () => {
     renderWhole(nip29);
     const rendered = rows();
-    expect(rendered).toHaveLength(nip29.nodes.length);
+    expect(rendered).toHaveLength(nip29.length);
     expect(rendered.map((r) => r.dataset.key)).toEqual(
-      nip29.nodes.map((n) => n.key),
+      nip29.map((n) => n.key),
     );
   });
 
@@ -139,18 +119,12 @@ describe("nothing is invented and nothing is hidden", () => {
     }
   });
 
-  it("keeps every pending item when a branch is collapsed", async () => {
+  it("keeps every unsigned declaration when a branch is collapsed", async () => {
     const user = userEvent.setup();
-    const before = unresolvedItemIds(nip29.items);
+    const before = unsignedSubtrees(buildIndex(nip29));
     expect(before.size).toBeGreaterThan(0);
 
-    render(
-      <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        overscan={nip29.nodes.length}
-      />,
-    );
+    render(<SymbolTree nodes={nip29} overscan={nip29.length} />);
     // Every branch starts collapsed; expand one before collapsing it again,
     // so the collapse this test is actually about hides something real.
     const collapsedRow = rows().find(
@@ -169,46 +143,34 @@ describe("nothing is invented and nothing is hidden", () => {
 
     expect(rows().length).toBeLessThan(visibleExpanded);
     expect(collapsedRow!.getAttribute("aria-expanded")).toBe("false");
-    // The required-decision set is derived from items, never from rows.
-    expect(unresolvedItemIds(nip29.items)).toEqual(before);
+    // What is unsigned is derived from the nodes, never from the rendered rows.
+    expect(unsignedSubtrees(buildIndex(nip29))).toEqual(before);
   });
 
-  it("flags a freshly-loaded, fully-collapsed ancestor that hides unresolved work several levels deep", () => {
-    const { ancestors } = deepestUnresolved(nip29);
+  it("flags a freshly-loaded, fully-collapsed ancestor that hides an unsigned declaration several levels deep", () => {
+    const { ancestors } = deepestUnsigned(nip29);
     expect(ancestors.length).toBeGreaterThan(1);
 
-    render(
-      <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        overscan={nip29.nodes.length}
-      />,
-    );
+    render(<SymbolTree nodes={nip29} overscan={nip29.length} />);
 
     // The outermost ancestor is a root row, so it is rendered even though
-    // everything is collapsed; every row between it and the item itself is
-    // not rendered at all, only implied by this one flag.
+    // everything is collapsed; every row between it and the declaration itself
+    // is not rendered at all, only implied by this one flag.
     const outermost = ancestors[ancestors.length - 1]!;
     const row = rowByKey(outermost);
     expect(row.getAttribute("aria-expanded")).toBe("false");
-    expect(row.getAttribute("aria-label")).toContain(
-      "contains unresolved review work",
-    );
-    // The ancestor announces the branch; it does not take the child's decision.
+    expect(row.getAttribute("aria-label")).toContain("contains unsigned declarations");
+    // The ancestor announces the branch. It says nothing about its own state,
+    // and above all never claims anything is approved.
     expect(row.getAttribute("aria-label")).not.toContain("approved");
+    expect(row.getAttribute("aria-label")).not.toContain("signature stored");
   });
 
-  it("clears an ancestor's hidden-work flag once its branch is expanded down to the item", async () => {
+  it("clears an ancestor's hidden-work flag once its branch is expanded down to the declaration", async () => {
     const user = userEvent.setup();
-    const { node: pendingNode, ancestors } = deepestUnresolved(nip29); // nearest-first
+    const { node: unsignedNode, ancestors } = deepestUnsigned(nip29); // nearest-first
 
-    render(
-      <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        overscan={nip29.nodes.length}
-      />,
-    );
+    render(<SymbolTree nodes={nip29} overscan={nip29.length} />);
 
     // Walk from the outermost ancestor down to the item's direct parent,
     // expanding one level at a time.
@@ -219,10 +181,10 @@ describe("nothing is invented and nothing is hidden", () => {
       }
     }
 
-    expect(rowByKey(pendingNode.key)).toBeInTheDocument();
+    expect(rowByKey(unsignedNode.key)).toBeInTheDocument();
     for (const key of ancestors) {
       expect(rowByKey(key).getAttribute("aria-label")).not.toContain(
-        "contains unresolved review work",
+        "contains unsigned declarations",
       );
     }
   });
@@ -261,7 +223,7 @@ describe("row anatomy", () => {
 
   it("renders every parameter as its own row, not a folded signature", () => {
     renderWhole(nip29);
-    const parameters = nip29.nodes.filter((n) => n.kind === "parameter");
+    const parameters = nip29.filter((n) => n.kind === "parameter");
     expect(parameters.length).toBeGreaterThan(0);
     for (const parameter of parameters) {
       const row = rowByKey(parameter.key);
@@ -299,27 +261,32 @@ describe("row anatomy", () => {
     );
   });
 
-  it("shows a missing required summary plainly, without hiding the symbol", () => {
+  it("gives a row with nothing to sign no selection control at all", () => {
     renderWhole(nip29);
-    const item = nip29.items.find(
-      (i) => i.completeness.state === "missing_summary",
-    )!;
-    const node = nip29.nodes.find((n) => n.item_id === item.id)!;
-    const row = rowByKey(node.key);
-    expect(row.textContent).toContain("summary missing");
-    expect(row.textContent).toContain(node.name);
-    expect(row.getAttribute("aria-label")).toContain("summary missing");
+    for (const node of nip29) {
+      if (node.reviewable) continue;
+      const row = rowByKey(node.key);
+      expect(within(row).queryByRole("checkbox")).toBeNull();
+      expect(row.getAttribute("aria-label")).not.toContain("selected for signing");
+    }
   });
 
-  it("gives unchanged context no change marker and no approval control", () => {
+  it("offers exactly one selection control on a row that can be signed", () => {
     renderWhole(nip29);
-    for (const node of nip29.nodes) {
-      if (node.reviewable) continue;
-      const label = rowByKey(node.key).getAttribute("aria-label")!;
-      expect(label).not.toMatch(/^(added|removed|changed),/);
+    const reviewable = nip29.filter((n) => n.reviewable);
+    expect(reviewable.length).toBeGreaterThan(0);
+    for (const node of reviewable) {
+      const boxes = within(rowByKey(node.key)).getAllByRole("checkbox");
+      expect(boxes).toHaveLength(1);
+      expect(boxes[0]!.getAttribute("aria-checked")).toBe("false");
     }
-    // The tree exposes no approval control for any row: approval lives in the
-    // inspector, one item at a time. Every button here is a type link.
+  });
+
+  it("exposes no control that signs anything", () => {
+    // Signing is one click on one control, in the footer. The tree offers the
+    // choice of what to sign and nothing else: every button here is a type
+    // link, and the only other control is the row's own checkbox.
+    renderWhole(nip29);
     for (const button of screen.getAllByRole("button")) {
       expect(button.dataset.typeLink).toBeDefined();
     }
@@ -347,7 +314,7 @@ describe("row anatomy", () => {
     ];
     const seen = new Set<string>();
     for (const [key, name, form] of cases) {
-      const node = nip29.nodes.find((n) => n.key === key)!;
+      const node = nip29.find((n) => n.key === key)!;
       expect(node.shape.form).toBe(form);
       const span = nameSpan(rowByKey(key), name);
       expect(span.className).toContain(shapeFormColorClass(form));
@@ -365,8 +332,8 @@ describe("row anatomy", () => {
     );
     const nameEl = nameSpan(row, "relay");
     // The kind label ("parameter") is a sibling later in the row, in the
-    // `ml-auto` group with the hidden-work glyph and the decision marker —
-    // not immediately after the name/shape the way it rendered before.
+    // `ml-auto` group with the hidden-work glyph, the question marker and the
+    // signature marker — not immediately after the name/shape.
     const kindLabelEl = Array.from(row.querySelectorAll("span")).find(
       (el) => el.textContent === "parameter",
     );
@@ -375,7 +342,7 @@ describe("row anatomy", () => {
       nameEl.compareDocumentPosition(kindLabelEl!) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // It sits in the trailing group alongside the decision marker.
+    // It sits in the trailing group alongside the state markers.
     const markerGroup = row.querySelector(".ml-auto");
     expect(markerGroup).toContainElement(kindLabelEl!);
   });
@@ -405,7 +372,7 @@ describe("type references", () => {
 
   it("leaves an external reference as plain, non-focusable text", () => {
     renderWhole(nip29);
-    const external = nip29.nodes.find((n) =>
+    const external = nip29.find((n) =>
       n.type_references.some((r) => r.target.kind === "external"),
     )!;
     const row = rowByKey(external.key);
@@ -417,10 +384,9 @@ describe("type references", () => {
     const navigated: string[] = [];
     render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
+        nodes={nip29}
         collapsed={new Set<string>()}
-        overscan={nip29.nodes.length}
+        overscan={nip29.length}
         onNavigateToType={(key) => navigated.push(key)}
       />,
     );
@@ -492,7 +458,7 @@ describe("type references", () => {
 describe("ARIA", () => {
   it("describes level, position, set size, selection, and expansion", () => {
     renderWhole(nip29, "rust::pkg:nmp-nip29/mod:cursor");
-    const index = buildIndex(nip29.nodes);
+    const index = buildIndex(nip29);
     const model = flattenVisible(index, new Set<string>());
 
     rows().forEach((element, at) => {
@@ -522,48 +488,150 @@ describe("ARIA", () => {
   });
 
   it("has no axe violations on edge-cases", async () => {
-    const { container } = render(
-      <SymbolTree nodes={edge.nodes} items={edge.items} />,
-    );
+    const { container } = render(<SymbolTree nodes={edge} />);
     expect(await axe(container)).toHaveNoViolations();
   });
 });
 
 describe("state is never carried by colour alone", () => {
-  it("puts every change type and decision in the accessible name and a glyph", () => {
-    renderWhole(nip29);
-    const byId = indexItems(nip29.items);
-    let checkedChange = 0;
-    let checkedDecision = 0;
+  /** The fixture's reviewable rows, half of them carrying stored evidence. */
+  function withState(): TreeNode[] {
+    let at = 0;
+    return nip29.map((n) => {
+      if (!n.reviewable) return n;
+      at += 1;
+      if (at % 3 === 0) return { ...n, signed: true };
+      if (at % 3 === 1) return { ...n, question: "why this name?" };
+      return n;
+    });
+  }
 
-    for (const node of nip29.nodes) {
-      if (node.item_id === null) continue;
-      const item = byId.get(node.item_id)!;
+  it("puts selection, stored evidence and the question channel in the accessible name and a glyph", () => {
+    const nodes = withState();
+    const selected = new Set(nodes.filter((n) => n.reviewable).map((n) => n.key));
+    render(
+      <SymbolTree
+        nodes={nodes}
+        selected={selected}
+        collapsed={new Set<string>()}
+        overscan={nodes.length}
+      />,
+    );
+
+    let signed = 0;
+    let asked = 0;
+    for (const node of nodes) {
+      if (!node.reviewable) continue;
       const row = rowByKey(node.key);
       const label = row.getAttribute("aria-label")!;
       const text = row.textContent ?? "";
 
-      const change = node.presence === "removed" ? "removed" : item.operation;
-      expect(label.startsWith(`${change},`)).toBe(true);
-      expect(text).toMatch(/[+−∼]/);
-      checkedChange += 1;
+      expect(label.startsWith("selected for signing,")).toBe(true);
+      expect(text).toContain("◆");
 
-      if (item.decision === "approved") {
-        expect(label).toContain("approved");
+      if (node.signed) {
+        expect(label).toContain("signature stored");
         expect(text).toContain("✓");
-        checkedDecision += 1;
-      } else if (item.decision === "feedback_requested") {
-        expect(label).toContain("feedback requested");
-        expect(text).toContain("✎");
-        checkedDecision += 1;
-      } else {
-        // Pending gets no badge and no status word.
-        expect(label).not.toContain("pending");
+        signed += 1;
       }
+      if (node.question !== null) {
+        expect(label).toContain("question asked");
+        expect(text).toContain("?");
+        asked += 1;
+      }
+      // "Stored" is the whole claim. Nothing on a row may say more than that.
+      expect(label).not.toContain("approved");
     }
 
-    expect(checkedChange).toBeGreaterThan(0);
-    expect(checkedDecision).toBeGreaterThan(0);
+    expect(signed).toBeGreaterThan(0);
+    expect(asked).toBeGreaterThan(0);
+  });
+});
+
+describe("choosing what to sign", () => {
+  const target = "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/method:publish";
+
+  it("reports the key when the row's checkbox is clicked", async () => {
+    const user = userEvent.setup();
+    const toggled: string[] = [];
+    render(
+      <SymbolTree
+        nodes={nip29}
+        collapsed={new Set<string>()}
+        overscan={nip29.length}
+        onToggleSelected={(key) => toggled.push(key)}
+      />,
+    );
+
+    await user.click(within(rowByKey(target)).getByRole("checkbox"));
+    expect(toggled).toEqual([target]);
+  });
+
+  it("does not move the cursor or expand the branch when the checkbox is clicked", async () => {
+    const user = userEvent.setup();
+    const cursor: string[] = [];
+    render(
+      <SymbolTree
+        nodes={nip29}
+        collapsed={new Set<string>()}
+        overscan={nip29.length}
+        onCursorKey={(key) => cursor.push(key)}
+      />,
+    );
+
+    await user.click(within(rowByKey(target)).getByRole("checkbox"));
+    expect(cursor).toEqual([]);
+  });
+
+  it("renders the caller's set, and nothing of its own", () => {
+    render(
+      <SymbolTree
+        nodes={nip29}
+        selected={new Set([target])}
+        collapsed={new Set<string>()}
+        overscan={nip29.length}
+      />,
+    );
+
+    const checked = rows().filter(
+      (row) => within(row).queryByRole("checkbox")?.getAttribute("aria-checked") === "true",
+    );
+    expect(checked.map((row) => row.dataset.key)).toEqual([target]);
+  });
+
+  it("selects the focused row with Space, expandable or not", async () => {
+    const user = userEvent.setup();
+    const toggled: string[] = [];
+    render(
+      <SymbolTree
+        nodes={nip29}
+        collapsed={new Set<string>()}
+        overscan={nip29.length}
+        onToggleSelected={(key) => toggled.push(key)}
+      />,
+    );
+
+    rowByKey(target).focus();
+    await user.keyboard(" ");
+    expect(toggled).toEqual([target]);
+  });
+
+  it("leaves Space alone on a row with nothing to sign", async () => {
+    const user = userEvent.setup();
+    const toggled: string[] = [];
+    const context = nip29.find((n) => !n.reviewable && n.has_children)!;
+    render(
+      <SymbolTree
+        nodes={nip29}
+        collapsed={new Set<string>()}
+        overscan={nip29.length}
+        onToggleSelected={(key) => toggled.push(key)}
+      />,
+    );
+
+    rowByKey(context.key).focus();
+    await user.keyboard(" ");
+    expect(toggled).toEqual([]);
   });
 });
 
@@ -578,9 +646,8 @@ describe("keyboard", () => {
     const user = userEvent.setup();
     render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        overscan={nip29.nodes.length}
+        nodes={nip29}
+        overscan={nip29.length}
       />,
     );
     rows()[0]!.focus();
@@ -615,9 +682,8 @@ describe("keyboard", () => {
     const user = userEvent.setup();
     render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        overscan={nip29.nodes.length}
+        nodes={nip29}
+        overscan={nip29.length}
       />,
     );
     const collapsedRow = rows().find(
@@ -643,7 +709,7 @@ describe("keyboard", () => {
     const { user } = await focusFirstRow();
     await user.keyboard("{ArrowLeft}");
     expect(rows()[0]!.getAttribute("aria-expanded")).toBe("false");
-    expect(activeKey()).toBe(nip29.nodes[0]!.key);
+    expect(activeKey()).toBe(nip29[0]!.key);
   });
 
   it("moves from a leaf to its parent with ArrowLeft", async () => {
@@ -666,23 +732,22 @@ describe("keyboard", () => {
     expect(tabbable()[0]).toBe(document.activeElement);
   });
 
-  it("reports every row selection focus lands on", async () => {
-    const selected: string[] = [];
+  it("reports every row the cursor lands on", async () => {
+    const cursor: string[] = [];
     const user = userEvent.setup();
     render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        overscan={nip29.nodes.length}
-        onSelectKey={(key) => selected.push(key)}
+        nodes={nip29}
+        overscan={nip29.length}
+        onCursorKey={(key) => cursor.push(key)}
       />,
     );
     rows()[0]!.focus();
     await user.keyboard("*");
-    expect(selected).toEqual([]); // expanding does not select
+    expect(cursor).toEqual([]); // expanding does not move the cursor
     await user.keyboard("{ArrowDown}{ArrowDown}");
     const model = fullRows(nip29);
-    expect(selected).toEqual([model[1]!.node.key, model[2]!.node.key]);
+    expect(cursor).toEqual([model[1]!.node.key, model[2]!.node.key]);
   });
 });
 
@@ -694,10 +759,9 @@ describe("expand actions", () => {
     const selected: string[] = [];
     render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        overscan={nip29.nodes.length}
-        onSelectKey={(key) => selected.push(key)}
+        nodes={nip29}
+        overscan={nip29.length}
+        onCursorKey={(key) => selected.push(key)}
       />,
     );
     const row = rowByKey(rootKey);
@@ -713,9 +777,8 @@ describe("expand actions", () => {
     const user = userEvent.setup();
     render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        overscan={nip29.nodes.length}
+        nodes={nip29}
+        overscan={nip29.length}
       />,
     );
     const row = rowByKey(rootKey);
@@ -733,9 +796,8 @@ describe("expand actions", () => {
     const user = userEvent.setup();
     render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        overscan={nip29.nodes.length}
+        nodes={nip29}
+        overscan={nip29.length}
       />,
     );
     const row = rowByKey(rootKey);
@@ -749,13 +811,12 @@ describe("expand actions", () => {
   it("expands the whole collapsed subtree at once on an Alt-click of the disclosure triangle, without selecting", () => {
     render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        overscan={nip29.nodes.length}
+        nodes={nip29}
+        overscan={nip29.length}
       />,
     );
     const row = rowByKey(rootKey);
-    const descendants = expandableDescendants(nip29.nodes, rootKey);
+    const descendants = expandableDescendants(nip29, rootKey);
     expect(descendants.length).toBeGreaterThan(0);
 
     fireEvent.click(row.querySelector<HTMLElement>("[data-disclosure]")!, {
@@ -773,12 +834,11 @@ describe("expand actions", () => {
     const user = userEvent.setup();
     render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        overscan={nip29.nodes.length}
+        nodes={nip29}
+        overscan={nip29.length}
       />,
     );
-    const descendants = expandableDescendants(nip29.nodes, rootKey);
+    const descendants = expandableDescendants(nip29, rootKey);
     expect(descendants.length).toBeGreaterThan(0);
     rowByKey(rootKey).focus();
 
@@ -794,9 +854,8 @@ describe("expand actions", () => {
     const user = userEvent.setup();
     render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        overscan={nip29.nodes.length}
+        nodes={nip29}
+        overscan={nip29.length}
       />,
     );
     // Reveal the root's own two sibling module branches, both still collapsed.
@@ -807,7 +866,7 @@ describe("expand actions", () => {
     const groupKey = "rust::pkg:nmp-nip29/mod:group";
     expect(rowByKey(cursorKey).getAttribute("aria-expanded")).toBe("false");
     expect(rowByKey(groupKey).getAttribute("aria-expanded")).toBe("false");
-    const groupDescendants = expandableDescendants(nip29.nodes, groupKey);
+    const groupDescendants = expandableDescendants(nip29, groupKey);
     expect(groupDescendants.length).toBeGreaterThan(0);
 
     fireEvent.click(
@@ -841,17 +900,16 @@ describe("review policy", () => {
   ];
 
   function renderWithPolicy(
-    fixture: Fixture,
+    fixture: readonly TreeNode[],
     policy: ReviewPolicyState | null,
     selectedKey: string | null = null,
   ) {
     return render(
       <SymbolTree
-        nodes={fixture.nodes}
-        items={fixture.items}
+        nodes={fixture}
         collapsed={new Set<string>()}
-        selectedKey={selectedKey}
-        overscan={fixture.nodes.length}
+        cursorKey={selectedKey}
+        overscan={fixture.length}
         reviewPolicy={policy}
       />,
     );
@@ -863,36 +921,35 @@ describe("review policy", () => {
     for (const key of excluded) {
       expect(document.querySelector(`[data-key="${key}"]`)).toBeNull();
     }
-    expect(rows().length).toBe(nip29.nodes.length - excluded.length);
+    expect(rows().length).toBe(nip29.length - excluded.length);
   });
 
   it("shows every row again when the session states no policy", () => {
     renderWithPolicy(nip29, null);
-    expect(rows().length).toBe(nip29.nodes.length);
+    expect(rows().length).toBe(nip29.length);
   });
 
-  it("leaves every review item with exactly one row", () => {
+  it("leaves every reviewable declaration with exactly one row", () => {
     renderWithPolicy(nip29, DEFAULT_POLICY);
 
     const rendered = rows().map((row) => row.dataset.key);
-    const itemIds = rendered
-      .map((key) => nip29.nodes.find((n) => n.key === key)!.item_id)
-      .filter((id): id is string => id !== null);
-    expect(new Set(itemIds).size).toBe(itemIds.length);
-    expect(new Set(itemIds)).toEqual(new Set(nip29.items.map((item) => item.id)));
+    const signable = rendered.filter((key) => nip29.find((n) => n.key === key)!.reviewable);
+    expect(new Set(signable).size).toBe(signable.length);
+    expect(new Set(signable)).toEqual(
+      new Set(nip29.filter((n) => n.reviewable).map((n) => n.key)),
+    );
   });
 
   it("lifts a private module's public child instead of dropping it", () => {
-    const base = nip29.nodes[0]!;
+    const base = nip29[0]!;
     const nodes: TreeNode[] = [
-      { ...base, key: "pkg", parent_key: null, kind: "package", name: "fava", item_id: null, reviewable: false, has_children: true },
-      { ...base, key: "pkg/builder", parent_key: "pkg", kind: "module", name: "builder", visibility: "private", item_id: null, reviewable: false, has_children: true },
-      { ...base, key: "pkg/builder/B", parent_key: "pkg/builder", kind: "struct", name: "FavaBuilder", visibility: "public", item_id: null, reviewable: false, has_children: false },
+      { ...base, key: "pkg", parent_key: null, kind: "package", name: "fava", reviewable: false, has_children: true },
+      { ...base, key: "pkg/builder", parent_key: "pkg", kind: "module", name: "builder", visibility: "private", reviewable: false, has_children: true },
+      { ...base, key: "pkg/builder/B", parent_key: "pkg/builder", kind: "struct", name: "FavaBuilder", visibility: "public", reviewable: false, has_children: false },
     ];
     render(
       <SymbolTree
         nodes={nodes}
-        items={[]}
         collapsed={new Set<string>()}
         overscan={nodes.length}
         reviewPolicy={DEFAULT_POLICY}
@@ -908,9 +965,10 @@ describe("review policy", () => {
   it("describes the elided hierarchy in ARIA, never the real one", () => {
     renderWithPolicy(nip29, DEFAULT_POLICY);
 
-    // `Membership` declares three variants. Two are item-less and elided; the
-    // one the core still emitted an item for keeps its row, and it is now an
-    // only child — the sibling count ARIA reports is the elided one.
+    // `Membership` declares three variants. Two are not separately approvable
+    // and are elided; the one the server marked reviewable keeps its row, and
+    // it is now an only child — the sibling count ARIA reports is the elided
+    // one.
     const surviving = rowByKey(
       "rust::pkg:nmp-nip29/mod:group/enum:Membership/variant:Invited",
     );
@@ -934,7 +992,7 @@ describe("review policy", () => {
     renderWithPolicy(nip29, DEFAULT_POLICY, target);
 
     expect(document.querySelector(`[data-key="${target}"]`)).toBeNull();
-    expect(rows().length).toBe(nip29.nodes.length - excluded.length);
+    expect(rows().length).toBe(nip29.length - excluded.length);
     expect(screen.queryAllByRole("treeitem", { selected: true })).toHaveLength(0);
   });
 
@@ -942,10 +1000,9 @@ describe("review policy", () => {
     const kinds = new Set<SymbolKind>(["struct", "method", "enum", "enum_variant"]);
     render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
+        nodes={nip29}
         collapsed={new Set<string>()}
-        overscan={nip29.nodes.length}
+        overscan={nip29.length}
         kindFilter={kinds}
         reviewPolicy={DEFAULT_POLICY}
       />,
@@ -954,23 +1011,22 @@ describe("review policy", () => {
     const rendered = rows().map((row) => row.dataset.key!);
     // Each rule's removals, unioned — never a row twice, never one the other
     // rule already took away.
-    const expected = nip29.nodes
+    const expected = nip29
       .filter((n) => kinds.has(n.kind))
-      .filter((n) => n.item_id !== null || !excluded.includes(n.key))
+      .filter((n) => n.reviewable || !excluded.includes(n.key))
       .map((n) => n.key);
     expect(rendered).toEqual(expected);
     expect(new Set(rendered).size).toBe(rendered.length);
   });
 
-  it("never changes what the session requires", () => {
+  it("changes what renders and nothing about what would be signed", () => {
+    const before = unsignedSubtrees(buildIndex(nip29));
     renderWithPolicy(nip29, DEFAULT_POLICY);
 
-    // Elision is presentation. The unresolved set is read from `items`, never
-    // from the rendered rows, and the symbols themselves stay in the signed
-    // surface either way.
-    expect(unresolvedItemIds(nip29.items).size).toBe(
-      nip29Readiness.pending.length + nip29Readiness.feedback_requested.length,
-    );
+    // Elision is presentation. What is unsigned is read from the nodes, never
+    // from the rendered rows.
+    expect(unsignedSubtrees(buildIndex(nip29))).toEqual(before);
+    expect(before.size).toBeGreaterThan(0);
   });
 
   it("has no axe violations with the policy applied", async () => {
@@ -990,10 +1046,9 @@ describe("kind filter", () => {
   function renderFiltered(kindFilter: ReadonlySet<SymbolKind>, collapsed = new Set<string>()) {
     return render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
+        nodes={nip29}
         collapsed={collapsed}
-        overscan={nip29.nodes.length}
+        overscan={nip29.length}
         kindFilter={kindFilter}
       />,
     );
@@ -1004,13 +1059,13 @@ describe("kind filter", () => {
 
     const rendered = rows();
     const kinds = new Set(
-      rendered.map((row) => nip29.nodes.find((n) => n.key === row.dataset.key)!.kind),
+      rendered.map((row) => nip29.find((n) => n.key === row.dataset.key)!.kind),
     );
     // No module and no package survives as a row, even though every struct
     // sits inside one — an ancestor is structure now, not an extra row.
     expect(kinds).toEqual(new Set(["struct", "method"]));
     expect(rendered.length).toBe(
-      nip29.nodes.filter((n) => n.kind === "struct" || n.kind === "method").length,
+      nip29.filter((n) => n.kind === "struct" || n.kind === "method").length,
     );
 
     // The struct kept its methods; the module between it and the package is
@@ -1044,7 +1099,7 @@ describe("kind filter", () => {
     });
 
     // A struct's own methods are its whole sibling set at the new depth.
-    const methodsOfStruct = nip29.nodes.filter(
+    const methodsOfStruct = nip29.filter(
       (n) => n.parent_key === publishRequest && n.kind === "method",
     );
     const send = rowByKey(publishSend);
@@ -1059,10 +1114,9 @@ describe("kind filter", () => {
 
     render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
+        nodes={nip29}
         collapsed={new Set<string>()}
-        overscan={nip29.nodes.length}
+        overscan={nip29.length}
         kindFilter={null}
       />,
     );
@@ -1074,9 +1128,8 @@ describe("kind filter", () => {
     // Uncontrolled expansion, so the reviewer's own collapse is what decides.
     render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        overscan={nip29.nodes.length}
+        nodes={nip29}
+        overscan={nip29.length}
         kindFilter={structsAndMethods}
       />,
     );
@@ -1102,16 +1155,15 @@ describe("kind filter", () => {
   it("never silently hides the selected row or its ancestors, even outside the filter", () => {
     const paramKey =
       "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:relay";
-    const selectedNode = nip29.nodes.find((n) => n.key === paramKey)!;
+    const selectedNode = nip29.find((n) => n.key === paramKey)!;
     expect(selectedNode.kind).toBe("parameter");
 
     render(
       <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
+        nodes={nip29}
         collapsed={new Set<string>()}
-        overscan={nip29.nodes.length}
-        selectedKey={paramKey}
+        overscan={nip29.length}
+        cursorKey={paramKey}
         // Excludes "parameter" and every one of its ancestors' kinds.
         kindFilter={new Set<SymbolKind>(["struct"])}
       />,
@@ -1120,18 +1172,17 @@ describe("kind filter", () => {
     const row = rowByKey(paramKey);
     expect(row).toBeInTheDocument();
     expect(row.getAttribute("aria-selected")).toBe("true");
-    for (const ancestor of ancestorKeys(nip29.nodes, paramKey)) {
+    for (const ancestor of ancestorKeys(nip29, paramKey)) {
       expect(rowByKey(ancestor)).toBeInTheDocument();
     }
   });
 
-  it("flags the nearest visible row when the filter elided unresolved review work", () => {
-    const hiddenNode = nip29.nodes.find((n) => n.key === publishSend)!;
-    const hiddenItem = nip29.items.find((i) => i.id === hiddenNode.item_id);
-    expect(hiddenItem).toBeDefined();
-    expect(hiddenItem!.decision).not.toBe("approved");
+  it("flags the nearest visible row when the filter elided an unsigned declaration", () => {
+    const hidden = nip29.find((n) => n.key === publishSend)!;
+    expect(hidden.reviewable).toBe(true);
+    expect(hidden.signed).toBe(false);
 
-    // Keeps the struct, elides its unresolved method: the work is now on a row
+    // Keeps the struct, elides its unsigned method: the work is now on a row
     // that does not exist, so the row that ate it has to say so.
     renderFiltered(new Set<SymbolKind>(["struct", "field"]));
 
@@ -1139,18 +1190,16 @@ describe("kind filter", () => {
       document.querySelector(`[role="treeitem"][data-key="${publishSend}"]`),
     ).not.toBeInTheDocument();
     expect(rowByKey(publishRequest).getAttribute("aria-label")).toContain(
-      "contains unresolved review work",
+      "contains unsigned declarations",
     );
   });
 
-  it("says so on the tree itself when elided review work has no visible ancestor left", () => {
-    // Nothing is checked, so every row is elided and the unresolved work lifts
+  it("says so on the tree itself when an elided unsigned declaration has no visible ancestor left", () => {
+    // Nothing is checked, so every row is elided and the unsigned work lifts
     // past every ancestor. There is no row left to carry the marker.
     renderFiltered(new Set<SymbolKind>());
 
-    expect(screen.getByRole("status")).toHaveTextContent(
-      /hiding unresolved review work/i,
-    );
+    expect(screen.getByRole("status")).toHaveTextContent(/hiding unsigned declarations/i);
   });
 
   it("renders nothing when no kind is checked — an empty tree, not an unfiltered one", () => {
@@ -1158,20 +1207,12 @@ describe("kind filter", () => {
     expect(screen.queryAllByRole("treeitem")).toHaveLength(0);
   });
 
-  it("keeps the required-decision set exactly what `items` says, filter or not", () => {
-    const before = unresolvedItemIds(nip29.items);
-    expect(before.size).toBeGreaterThan(0);
-
-    renderFiltered(new Set<SymbolKind>(["method"]));
-    expect(unresolvedItemIds(nip29.items)).toEqual(before);
-  });
-
-  it("leaves every decision, the pending set and readiness byte-identical", () => {
+  it("leaves every declaration and every signature untouched, filter or not", () => {
+    // The filter is presentation. What each row would sign, and whether an
+    // event already covers it, are fields on the nodes; narrowing the view to
+    // nothing at all must leave both byte-identical.
     const snapshot = (): string =>
-      JSON.stringify({
-        readiness: nip29Readiness,
-        decisions: nip29.items.map((i) => [i.id, i.digest, i.decision]),
-      });
+      JSON.stringify(nip29.map((n) => [n.key, n.reviewable, n.declaration, n.signed]));
     const before = snapshot();
 
     const shown = renderFiltered(structsAndMethods);
@@ -1184,8 +1225,7 @@ describe("kind filter", () => {
     expect(screen.queryAllByRole("treeitem")).toHaveLength(0);
     expect(snapshot()).toBe(before);
 
-    expect(nip29Readiness.pending.length).toBeGreaterThan(0);
-    expect(nip29Readiness.ready).toBe(false);
+    expect(nip29.filter((n) => n.reviewable && !n.signed).length).toBeGreaterThan(0);
   });
 
   it("has no axe violations with a kind filter narrowing the tree", async () => {
@@ -1203,7 +1243,7 @@ describe("edge cases", () => {
   it("renders a 500-child container with correct positions", () => {
     renderWhole(edge);
     const parent = "rust::pkg:edge-cases/mod:wide/struct:WideRelayTable";
-    const children = edge.nodes.filter((n) => n.parent_key === parent);
+    const children = edge.filter((n) => n.parent_key === parent);
     expect(children).toHaveLength(500);
 
     const rendered = new Map(rows().map((r) => [r.dataset.key, r]));
@@ -1217,7 +1257,7 @@ describe("edge cases", () => {
 
   it("reaches a 20-level chain", () => {
     renderWhole(edge);
-    const deepest = edge.nodes.find((n) => n.key.includes("mod:level_19"))!;
+    const deepest = edge.find((n) => n.key.includes("mod:level_19"))!;
     expect(
       Math.max(...rows().map((r) => Number(r.getAttribute("aria-level")))),
     ).toBe(21);
@@ -1226,13 +1266,13 @@ describe("edge cases", () => {
 
   it("renders very long names and summaries in full, truncating only visually", () => {
     renderWhole(edge);
-    const longest = [...edge.nodes].sort(
+    const longest = [...edge].sort(
       (a, b) => b.name.length - a.name.length,
     )[0]!;
     expect(longest.name.length).toBeGreaterThan(60);
     expect(rowByKey(longest.key).textContent).toContain(longest.name);
 
-    const wordy = [...edge.nodes].sort(
+    const wordy = [...edge].sort(
       (a, b) => (b.summary?.length ?? 0) - (a.summary?.length ?? 0),
     )[0]!;
     expect(rowByKey(wordy.key).textContent).toContain(wordy.summary);
@@ -1241,14 +1281,14 @@ describe("edge cases", () => {
   it("renders non-ASCII and RTL names literally", () => {
     renderWhole(edge);
     for (const name of ["Όμεγα", "שלום_עולם", "مرحبا_بالعالم"]) {
-      const node = edge.nodes.find((n) => n.name === name)!;
+      const node = edge.find((n) => n.name === name)!;
       expect(rowByKey(node.key).textContent).toContain(name);
     }
   });
 
   it("keeps two keys that differ only by Unicode normalization distinct", () => {
     renderWhole(edge);
-    const cafes = edge.nodes.filter((n) => n.name.normalize("NFC") === "CaféRelay");
+    const cafes = edge.filter((n) => n.name.normalize("NFC") === "CaféRelay");
     expect(cafes).toHaveLength(2);
     expect(cafes[0]!.key).not.toBe(cafes[1]!.key);
     for (const cafe of cafes) {
@@ -1258,7 +1298,7 @@ describe("edge cases", () => {
 
   it("does not treat a name that looks like a key as hierarchy", () => {
     renderWhole(edge);
-    const forged = edge.nodes.find(
+    const forged = edge.find(
       (n) => n.name === "rust::pkg:forged/struct:Forged",
     )!;
     const row = rowByKey(forged.key);
@@ -1272,7 +1312,7 @@ describe("edge cases", () => {
 
   it("keeps duplicate short names as separate rows", () => {
     renderWhole(edge);
-    const duplicates = edge.nodes.filter((n) => n.name === "relay");
+    const duplicates = edge.filter((n) => n.name === "relay");
     expect(duplicates.length).toBeGreaterThan(1);
     const keys = duplicates.map((n) => rowByKey(n.key).dataset.key);
     expect(new Set(keys).size).toBe(duplicates.length);

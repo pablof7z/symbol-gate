@@ -19,31 +19,18 @@ import type { StubServer } from "./stub-server.ts";
 
 /** Text the inspector and header render, kept in one place. */
 export const UI = {
-  approve: "Approve",
-  undoApproval: "Undo approval",
-  /** Opens the collapsed composer. Distinct from the submit inside it. */
-  openComposer: "Request changes\u2026",
-  requestChanges: "Send",
-  updateFeedback: "Update feedback",
-  clearFeedback: "Clear feedback",
-  presetTrigger: "Feedback presets",
-  savePreset: "Save current text as a preset",
-  labelsTrigger: "Labels",
+  /** The inspector's checkbox for putting one declaration in the set to sign. */
+  signThis: "Sign this declaration",
+  /** The footer control that actually produces signatures. */
+  sign: "Sign selected",
+  ask: "Ask",
   searchTrigger: "Search symbols",
-  reviewTab: "Review",
-  notesTab: "Notes",
-  sign: "Sign",
-  signBaseline: "Sign baseline",
-  saveNote: "Save now",
-  loadFromDisk: "Load the version on disk",
-  keepMyText: "Keep my text",
 } as const;
 
 /** The whole application, as a spec drives it. */
 export class AppPage {
   readonly tree: TreeView;
   readonly inspector: InspectorPanel;
-  readonly notes: NotesPanel;
   readonly search: SearchPalette;
 
   constructor(
@@ -52,7 +39,6 @@ export class AppPage {
   ) {
     this.tree = new TreeView(page);
     this.inspector = new InspectorPanel(page);
-    this.notes = new NotesPanel(page);
     this.search = new SearchPalette(page);
   }
 
@@ -80,14 +66,63 @@ export class AppPage {
     return this.page.getByRole("banner").getByRole("heading");
   }
 
-  /** The single `Sign` / `Sign baseline` control. */
+  /** The one control that produces signatures. */
   get signButton(): Locator {
-    return this.page.getByRole("button", { name: /^Sign( baseline)?$|^Signing…$/ });
+    return this.page.getByRole("button", { name: /^Sign selected/ });
   }
 
-  /** Whether `Sign` is currently actionable. */
+  /** Whether signing is currently actionable. */
   async signEnabled(): Promise<boolean> {
     return (await this.signButton.getAttribute("aria-disabled")) !== "true";
+  }
+
+  /**
+   * Click the signing control even while the page marks it unavailable.
+   *
+   * The control is `aria-disabled` rather than `disabled`, deliberately, so a
+   * keyboard user can reach the reason it is unavailable. That leaves it
+   * clickable in the DOM, and "clicking it does nothing" is a claim worth
+   * asserting — Playwright's actionability check would otherwise refuse to try.
+   */
+  async clickSignAnyway(): Promise<void> {
+    await this.signButton.click({ force: true });
+  }
+
+  /**
+   * Install a stand-in for the reviewer's NIP-07 extension.
+   *
+   * Playwright's browser has no extension, and there must be no way to reach a
+   * key from the page, so the stand-in is injected before any script runs and
+   * signs whatever it is handed. It records every event, which is the
+   * assertion that matters: what the browser asks a key-holder to sign has to
+   * be the declaration text the reviewer read.
+   */
+  async installSigner(options: { refuseAfter?: number } = {}): Promise<void> {
+    await this.page.addInitScript((refuseAfter: number) => {
+      const signed: unknown[] = [];
+      (window as unknown as { __signed: unknown[] }).__signed = signed;
+      (window as unknown as { nostr: unknown }).nostr = {
+        signEvent: (event: { content: string }) => {
+          if (signed.length >= refuseAfter) {
+            return Promise.reject(new Error("user rejected"));
+          }
+          signed.push(event);
+          return Promise.resolve({
+            ...event,
+            id: "a".repeat(64),
+            pubkey: "b".repeat(64),
+            sig: "c".repeat(128),
+          });
+        },
+      };
+    }, options.refuseAfter ?? Number.MAX_SAFE_INTEGER);
+  }
+
+  /** Every event the stand-in extension was asked to sign, in order. */
+  async signedEvents(): Promise<{ content: string; tags: string[][] }[]> {
+    return this.page.evaluate(
+      () => (window as unknown as { __signed?: { content: string; tags: string[][] }[] }).__signed ?? [],
+    );
   }
 
   /** The header's search trigger. */
@@ -103,7 +138,7 @@ export class AppPage {
   /**
    * Everything the page currently has in web storage.
    *
-   * Used to prove no decision, feedback, or signing state is persisted.
+   * Used to prove the reviewer's selection and every signature stay out of it.
    */
   async storageDump(): Promise<{ local: Record<string, string>; session: Record<string, string> }> {
     return this.page.evaluate(() => {
@@ -190,45 +225,62 @@ export class TreeView {
     await this.row(key).focus();
   }
 
-  /** A row's accessible name — where change type and decision are exposed. */
+  /** A row's accessible name — where every row state is exposed as words. */
   async accessibleName(key: string): Promise<string> {
     return (await this.row(key).getAttribute("aria-label")) ?? "";
   }
 
-  /** Whether a row announces itself as approved. */
-  async isApproved(key: string): Promise<boolean> {
-    return (await this.accessibleName(key)).includes("approved");
+  /**
+   * Whether a row says a signature over its current declaration is stored.
+   *
+   * "Stored", never "approved": nothing in the browser consulted a trusted key,
+   * and `symbol-gate verify` is what decides.
+   */
+  async isSigned(key: string): Promise<boolean> {
+    return (await this.accessibleName(key)).includes("signature stored");
   }
 
-  /** Whether a row announces unresolved feedback. */
-  async hasFeedback(key: string): Promise<boolean> {
-    return (await this.accessibleName(key)).includes("feedback requested");
+  /** Whether a row is in the set the reviewer intends to sign. */
+  async isSelected(key: string): Promise<boolean> {
+    return (await this.accessibleName(key)).includes("selected for signing");
+  }
+
+  /** The row's checkbox, present only when there is something to sign. */
+  selectBox(key: string): Locator {
+    return this.row(key).getByRole("checkbox");
+  }
+
+  /** Put one declaration in the set to sign, from its own row. */
+  async choose(key: string): Promise<void> {
+    await this.row(key).scrollIntoViewIfNeeded();
+    await this.selectBox(key).click();
+    await expect(this.selectBox(key)).toHaveAttribute("aria-checked", "true");
   }
 
   /**
-   * Every currently rendered row's decision state, keyed by symbol.
+   * Every currently rendered row's state, keyed by symbol.
    *
    * Read from accessible names rather than from classes, so this asserts what
    * assistive technology is told and not merely what is painted — the same
-   * reason decision state may never be carried by colour alone.
+   * reason row state may never be carried by colour alone.
    *
    * Only rendered rows: the tree is virtualized, so this is a comparison of
-   * what the reviewer can see before and after one decision. That is the claim
+   * what the reviewer can see before and after one action. That is the claim
    * worth making here, and the exhaustive one is made over the wire in the
    * Rust contract suite.
    */
-  async decisionMarkers(): Promise<Record<string, string>> {
+  async stateMarkers(): Promise<Record<string, string>> {
     return this.rows.evaluateAll((elements) => {
       const marked: Record<string, string> = {};
       for (const element of elements) {
         const key = element.getAttribute("data-key");
         if (key === null) continue;
         const name = element.getAttribute("aria-label") ?? "";
-        marked[key] = name.includes("approved")
-          ? "approved"
-          : name.includes("feedback requested")
-            ? "feedback"
-            : "pending";
+        marked[key] = name.includes("signature stored")
+          ? "signed"
+          : name.includes("selected for signing")
+            ? "selected"
+            : "untouched";
       }
       return marked;
     });
@@ -301,6 +353,25 @@ export class TreeView {
     await this.focus(key);
     await this.page.keyboard.press("ArrowRight");
     await expect(this.row(key)).toHaveAttribute("aria-expanded", "true");
+  }
+
+  /**
+   * Open every branch, the way `*` on a focused root does.
+   *
+   * The tree loads fully collapsed, and a collapsed branch's rows are genuinely
+   * absent from the DOM — not merely scrolled away — so a spec about what a
+   * deep row shows has to open the tree first. This uses the product's own
+   * recursive expand rather than reaching into its state.
+   */
+  async expandAll(): Promise<void> {
+    const roots = this.page.locator('[role="treeitem"][aria-level="1"]');
+    for (let at = 0; at < (await roots.count()); at += 1) {
+      const root = roots.nth(at);
+      if ((await root.getAttribute("aria-expanded")) === null) continue;
+      await root.focus();
+      await this.page.keyboard.press("*");
+    }
+    await this.page.waitForTimeout(50);
   }
 
   /** A type-reference link inside a row, by the type's name. */
@@ -384,84 +455,52 @@ export class InspectorPanel {
     return this.page.getByTestId("symbol-summary");
   }
 
-  /** The primary approval control. */
-  get approve(): Locator {
-    return this.root.getByRole("button", { name: UI.approve, exact: true });
-  }
-
-  /** The undo control, present only after an approval this sitting. */
-  get undo(): Locator {
-    return this.root.getByRole("button", { name: UI.undoApproval });
-  }
-
-  /** Opens the collapsed feedback composer. */
-  get openComposer(): Locator {
-    return this.root.getByRole("button", { name: UI.openComposer });
-  }
-
   /**
-   * The composer's textarea, opening the composer first when it is collapsed.
+   * The exact text a signature would cover.
    *
-   * Approving is the common case by a wide margin, so the composer is a button
-   * until it is asked for. Every flow below is about what happens once a
-   * reviewer has asked, so opening it is setup rather than the behaviour under
-   * test.
+   * Read with `textContent`, never with a whitespace-collapsing helper: a
+   * signature covers bytes, and one changed space is a different declaration.
    */
-  async feedbackBoxOpened(): Promise<Locator> {
-    const box = this.root.getByRole("textbox", { name: /feedback/i });
-    if ((await box.count()) === 0) {
-      await this.openComposer.click();
-    }
-    return box;
+  get declaration(): Locator {
+    return this.page.getByTestId("declaration-text");
   }
 
-  /** The composer's textarea, assuming it is already open. */
-  get feedbackBox(): Locator {
-    return this.root.getByRole("textbox", { name: /feedback/i });
+  /** The declaration text, verbatim. */
+  async declarationText(): Promise<string> {
+    return (await this.declaration.textContent()) ?? "";
   }
 
-  /** The feedback submit control, whichever of its two labels applies. */
-  get submitFeedback(): Locator {
-    return this.root.getByRole("button", {
-      name: new RegExp(`^(${UI.requestChanges}|${UI.updateFeedback})$`),
-    });
+  /** The checkbox that puts this declaration in the set to sign. */
+  get signThis(): Locator {
+    return this.page.getByTestId("declaration-select");
   }
 
-  /** The feedback clear control. */
-  get clearFeedback(): Locator {
-    return this.root.getByRole("button", { name: UI.clearFeedback });
+  /** The "signature stored" line, present only when an event covers this text. */
+  get signedNote(): Locator {
+    return this.page.getByTestId("declaration-signed");
   }
 
-  /** The `+` preset popover trigger. */
-  get presetTrigger(): Locator {
-    return this.root.getByRole("button", { name: UI.presetTrigger });
+  /** The reviewer's question box. */
+  get questionBox(): Locator {
+    return this.root.getByRole("textbox", { name: /^Ask about/ });
   }
 
-  /** The label editor trigger. */
-  get labelsTrigger(): Locator {
-    return this.root.getByRole("button", { name: /^Edit labels/ });
+  /** The control that records the question. */
+  get askButton(): Locator {
+    return this.root.getByRole("button", { name: UI.ask, exact: true });
   }
 
-  /** One canonical before/after fact, by its canonical field name. */
-  change(field: string): Locator {
-    return this.page.locator(`[data-testid="canonical-change"][data-field="${field}"]`);
+  /** The reviewer's already-recorded question. */
+  get openQuestion(): Locator {
+    return this.page.getByTestId("open-question");
   }
 
-  /** Every canonical change currently shown. */
-  get changes(): Locator {
-    return this.page.getByTestId("canonical-change");
+  /** The agent's answer, once it has been written into the repository. */
+  get note(): Locator {
+    return this.page.getByTestId("symbol-note");
   }
 
-  /** Switch to the Review or Notes tab. */
-  async openTab(name: "Review" | "Notes"): Promise<void> {
-    await this.page.getByRole("tab", { name, exact: true }).click();
-    await expect(this.page.getByRole("tab", { name, exact: true })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-  }
-
-  /** The read-only banner shown for a symbol outside the review session. */
+  /** The read-only line shown for a symbol with nothing to sign. */
   get readOnly(): Locator {
     return this.page.getByTestId("inspector-read-only");
   }
@@ -474,36 +513,6 @@ export class InspectorPanel {
   /** A navigable type reference in the inspector. */
   typeLink(typeName: string): Locator {
     return this.page.getByRole("button", { name: `Go to ${typeName}` });
-  }
-}
-
-/** The Notes tab. */
-export class NotesPanel {
-  constructor(private readonly page: Page) {}
-
-  /** The Markdown editor. */
-  get editor(): Locator {
-    return this.page.getByRole("textbox", { name: /^Markdown note/ });
-  }
-
-  /** The explicit save control, shown only while there is unsaved text. */
-  get saveNow(): Locator {
-    return this.page.getByRole("button", { name: UI.saveNote });
-  }
-
-  /** The external-edit conflict banner. */
-  get conflict(): Locator {
-    return this.page.getByRole("alert").filter({ hasText: "changed outside the browser" });
-  }
-
-  /** Take the version an external process wrote. */
-  get loadFromDisk(): Locator {
-    return this.page.getByRole("button", { name: UI.loadFromDisk });
-  }
-
-  /** Keep the reviewer's own text for a manual merge. */
-  get keepMyText(): Locator {
-    return this.page.getByRole("button", { name: UI.keepMyText });
   }
 }
 

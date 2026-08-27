@@ -8,7 +8,7 @@
  * always a prefix of its parent's and must never be parsed.
  */
 
-import type { ReviewItemView, TreeNode } from "./types";
+import type { TreeNode } from "./types";
 
 const NO_CHILDREN: readonly TreeNode[] = [];
 
@@ -117,8 +117,8 @@ function walk(
  * The visible rows, in tree order.
  *
  * `collapsed` holds keys whose children are hidden. Hiding is presentation
- * only: every node stays in `index`, and every review item stays in the
- * session's required-decision set.
+ * only: every node stays in `index`, and a hidden declaration is neither signed
+ * nor excused by being out of view.
  */
 export function flattenVisible(
   index: TreeIndex,
@@ -177,29 +177,23 @@ export function descendantsOf(index: TreeIndex, key: string): string[] {
   return out;
 }
 
-/** Whether an item still demands a decision. Approved work is resolved. */
-function isUnresolved(item: ReviewItemView | undefined): boolean {
-  return item !== undefined && item.decision !== "approved";
-}
-
 /**
- * Keys whose subtree — the node included — still contains unresolved work.
+ * Keys whose subtree — the node included — still contains an unsigned
+ * declaration.
  *
- * Drives two things: which paths start expanded, and which collapsed ancestor
- * must say that work is hidden beneath it. It never replaces a child's own
- * decision and never changes what the session requires.
+ * Drives which collapsed ancestor must say that work is hidden beneath it. It
+ * changes nothing about what is signed: `signed` on a row is stored evidence
+ * the server derived by comparing declarations, and folding it upwards here is
+ * presentation, not a claim about the ancestor.
  */
-export function unresolvedSubtrees(
-  index: TreeIndex,
-  itemsById: ReadonlyMap<string, ReviewItemView>,
-): Set<string> {
+export function unsignedSubtrees(index: TreeIndex): Set<string> {
   const carries = new Set<string>();
   // Bottom-up over `parent_key`: a node's own state, then propagate to
   // ancestors. Server pre-order means a parent precedes its children, so one
   // reverse pass over `nodes` is enough without building a post-order.
   for (let at = index.nodes.length - 1; at >= 0; at -= 1) {
     const node = index.nodes[at]!;
-    const own = node.item_id !== null && isUnresolved(itemsById.get(node.item_id));
+    const own = node.reviewable && !node.signed;
     if (!own && !carries.has(node.key)) continue;
     carries.add(node.key);
     for (const ancestor of ancestorsOf(index, node.key)) carries.add(ancestor);
@@ -210,11 +204,11 @@ export function unresolvedSubtrees(
 /**
  * The default collapse set: every node with at least one child, unconditionally.
  *
- * There is no exception for a branch that carries unresolved review work.
- * {@link unresolvedSubtrees} still computes exactly which branches those are —
+ * There is no exception for a branch that still holds unsigned declarations.
+ * {@link unsignedSubtrees} computes exactly which branches those are —
  * `SymbolTree`/`SymbolRow` use it to show the `hiddenWork` glyph on a collapsed
- * ancestor — so a freshly loaded, fully collapsed tree never hides a pending
- * decision silently: it is flagged, not expanded, by default.
+ * ancestor — so a freshly loaded, fully collapsed tree never hides unsigned
+ * work silently: it is flagged, not expanded, by default.
  */
 export function defaultCollapsed(index: TreeIndex): Set<string> {
   const collapsed = new Set<string>();
@@ -229,7 +223,7 @@ export function defaultCollapsed(index: TreeIndex): Set<string> {
  * Carry user collapse state across a session update.
  *
  * A key the reviewer has already seen keeps whatever they did with it, so a
- * rescan or a single approval never re-expands the branch they closed. Only
+ * rescan or a round of signing never re-expands the branch they closed. Only
  * keys that are new in this projection take the default, which is now always
  * collapsed.
  */
@@ -249,27 +243,4 @@ export function reconcileCollapsed(
     }
   }
   return next;
-}
-
-/** Index review items by id, the join `TreeNode.item_id` uses. */
-export function indexItems(
-  items: readonly ReviewItemView[],
-): Map<string, ReviewItemView> {
-  const map = new Map<string, ReviewItemView>();
-  for (const item of items) map.set(item.id, item);
-  return map;
-}
-
-/**
- * The ids of every item still awaiting a decision.
- *
- * Deliberately derived from `items`, never from the visible rows: collapsing,
- * scrolling, or virtualizing cannot change it.
- */
-export function unresolvedItemIds(
-  items: readonly ReviewItemView[],
-): Set<string> {
-  const ids = new Set<string>();
-  for (const item of items) if (item.decision !== "approved") ids.add(item.id);
-  return ids;
 }

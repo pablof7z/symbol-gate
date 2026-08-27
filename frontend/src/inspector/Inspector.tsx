@@ -1,18 +1,45 @@
+/**
+ * The panel for whatever the reviewer's cursor is on.
+ *
+ * It is secondary to the tree by construction. It holds four things and
+ * nothing else: the exact declaration text a signature would cover, the
+ * documentation the reviewer judges that text against, the parts of the
+ * declaration, and the question channel. No source path, no line number, no
+ * generated rationale, no importance score, no related-symbols section, and no
+ * control that touches any symbol other than this one.
+ *
+ * # The declaration is the product
+ *
+ * `node.declaration` is the string the browser hands to `window.nostr` and the
+ * string `symbol-gate verify` re-renders and compares. It is rendered verbatim:
+ * never re-indented, never re-wrapped, never syntax-coloured into a different
+ * sequence of characters. A signature covers bytes, and a panel that prettified
+ * them would be showing the reviewer something other than what they signed.
+ *
+ * The documentation is deliberately *outside* it. An agent answering a question
+ * rewrites documentation, and if documentation were part of the signed text
+ * every answer would invalidate the signature that prompted it.
+ *
+ * # "Signature stored" is not "approved"
+ *
+ * `node.signed` says an event covering this exact text is in the repository.
+ * Nothing in the browser checked who signed it, and a coding agent with write
+ * access can produce such an event at will. `symbol-gate verify` is what
+ * decides, against the repository's trusted keys, and no string in this panel
+ * may claim otherwise.
+ */
+
 import * as React from "react";
 
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
-import { usePreference } from "@/state/preferences";
 
-import { CanonicalFacts, FactList, FactRow, FactValue } from "./CanonicalFacts";
 import type {
   DocLink,
-  ReviewItemView,
+  MemberView,
   Shape,
-  SymbolAncestor,
   SymbolKind,
-  SymbolView,
   TreeNode,
   TypeRefRole,
   TypeReference,
@@ -20,104 +47,64 @@ import type {
 } from "./deps";
 import { buildTypeResolver, firstResolver, visibilityLabel } from "./factFormat";
 import type { TypeResolver } from "./factFormat";
-import { InspectorTabs } from "./InspectorTabs";
-import type { InspectorTab } from "./InspectorTabs";
+import { FactList, FactRow, FactValue } from "./Facts";
 import { SymbolDocs } from "./SymbolDocs";
-import { SymbolMembers } from "./SymbolMembers";
 import { SymbolHeader } from "./SymbolHeader";
+import { SymbolMembers } from "./SymbolMembers";
 
 /** What the panel is currently describing. */
 export type InspectorSubject =
-  /** Nothing selected. */
+  /** The cursor is nowhere. */
   | { kind: "empty" }
+  /** A row of the projected tree. */
+  | { kind: "node"; node: TreeNode }
   /**
-   * A row of the projected tree. `item` is the review item the node names
-   * through `item_id`, or `null` for unchanged context.
+   * A member reached by following a type reference: a parameter, a variant or a
+   * field. It has no row and nothing of its own to sign, so it is shown
+   * read-only, named against the declaration that owns it.
    */
-  | { kind: "node"; node: TreeNode; item?: ReviewItemView | null }
-  /**
-   * A symbol reached by following a type reference, from `GET /symbol`. `item`
-   * is non-null when that symbol is itself a current review item, in which case
-   * its ordinary decision controls apply.
-   */
-  | { kind: "symbol"; symbol: SymbolView; item?: ReviewItemView | null };
+  | { kind: "member"; member: MemberView; owner: TreeNode };
 
-/** Passed to the approval and feedback controls owned by F-DECISIONS. */
-export interface DecisionSlotContext {
-  /**
-   * The one item this panel decides. There is never a second: no parent, child,
-   * sibling, label peer, or referenced type is represented here.
-   */
-  item: ReviewItemView;
-  symbolKey: string;
+/** Passed to the question form the shell owns. */
+export interface AskSlotContext {
+  /** The readable symbol path — the `symbol` tag on this declaration's event. */
+  symbol: string;
   symbolName: string;
-}
-
-/** Passed to the Markdown note editor owned by F-NOTES. */
-export interface NotesSlotContext {
-  symbolKey: string;
-  symbolName: string;
-  /** `note_path` from the item, when the selected symbol has one. */
-  notePath: string | null;
-}
-
-/** Passed to the inline labels / label popover owned by F-NOTES. */
-export interface LabelsSlotContext {
-  symbolKey: string;
-  labels: string[];
-  /**
-   * False for a symbol that comes from the approved surface — a removed node or
-   * an approved-surface reference. A label edit regenerates a *current* item,
-   * so there is nothing to regenerate for those.
-   */
-  editable: boolean;
+  /** The reviewer's open question, when one has been asked. */
+  question: string | null;
+  /** The agent's answer, read from the note file, when one has been written. */
+  note: string | null;
 }
 
 export interface InspectorSlots {
   /**
-   * Rendered at the end of the Review tab, and **only** when the subject
-   * resolves to a review item. Unchanged context and out-of-projection
-   * references never call it, which is how the panel guarantees it exposes no
-   * approval action for them.
+   * Rendered at the end of the panel, and **only** for a reviewable
+   * declaration. A member and an excluded symbol never call it: there is no
+   * symbol path to address a question to.
    */
-  renderDecisions?: (context: DecisionSlotContext) => React.ReactNode;
-  /**
-   * Rendered as the Notes tab's content. When it is absent the Notes tab is not
-   * rendered at all — an empty second tab would be chrome.
-   */
-  renderNotes?: (context: NotesSlotContext) => React.ReactNode;
-  /** Rendered in the header in place of the plain label list. */
-  renderLabels?: (context: LabelsSlotContext) => React.ReactNode;
+  renderAsk?: (context: AskSlotContext) => React.ReactNode;
 }
 
 export interface InspectorProps {
   subject: InspectorSubject;
   slots?: InspectorSlots;
   /**
-   * Controlled tab. Omit it and the panel keeps the tab in F-CLIENT's
-   * presentation-only `inspectorTab` preference, which is also what makes the
-   * reviewer's tab survive the split ⇄ Sheet swap.
-   */
-  tab?: InspectorTab;
-  onTabChange?: (tab: InspectorTab) => void;
-  /**
-   * Resolves a type name that appears inside a canonical value to a symbol key.
+   * Whether this declaration is in the set the reviewer intends to sign.
    *
-   * The panel already resolves the selected symbol's own `type_references`.
-   * Pass this to resolve names the selected symbol does not reference — most
-   * importantly the *before* side of a change, whose types belong to the
-   * previous surface. It is consulted after the local references.
+   * The panel shows the state and offers the toggle; the set itself belongs to
+   * the session store, because it outlives the cursor.
+   */
+  selected?: boolean;
+  /** Toggles {@link selected}. Without it the panel shows the state read-only. */
+  onToggleSelected?: (key: string) => void;
+  /**
+   * Resolves a type name that appears inside a value to a symbol key.
+   *
+   * The panel already resolves the subject's own `type_references`. Pass this
+   * to resolve names the subject does not reference. It is consulted after the
+   * local references.
    */
   resolveType?: TypeResolver;
-  /**
-   * The selected node's direct children, when the subject is a tree node.
-   *
-   * The panel shows a callable's parameters and an enum's variants here,
-   * because those are parts of the declaration rather than declarations of
-   * their own — there is no row for them and no decision to make about one.
-   * The Inspector does not read the session, so the caller supplies them.
-   */
-  members?: readonly TreeNode[];
   /** Opens a symbol by canonical key. Type names are inert without it. */
   onNavigateToSymbol?: (symbolKey: string) => void;
   /**
@@ -141,20 +128,24 @@ interface Resolved {
   /** Intra-doc links from the symbol's documentation. */
   docLinks: readonly DocLink[];
   shape: Shape;
-  typeReferences: TypeReference[];
-  labels: string[];
-  /** Non-null only when the tree does not already show the ancestry. */
-  ancestors: SymbolAncestor[] | null;
+  typeReferences: readonly TypeReference[];
+  labels: readonly string[];
+  members: readonly MemberView[];
   /**
-   * Name of the declaration this symbol was declared inside, when the payload
-   * carries it. Only a member's absence statement uses it, to name the row the
-   * decision was taken on instead.
+   * The declaration this symbol is part of, for a member. `null` for a row,
+   * whose place is already drawn by the hierarchy above it.
    */
   owner: string | null;
-  inProjection: boolean;
-  /** From the current surface rather than the approved one. */
-  current: boolean;
-  item: ReviewItemView | null;
+  /** Whether a human approves this declaration on its own. */
+  reviewable: boolean;
+  /** The exact text a signature covers, `null` when there is nothing to sign. */
+  declaration: string | null;
+  /** The readable symbol path, `null` when the symbol is not approvable. */
+  symbol: string | null;
+  /** Whether a stored event covers this exact declaration. Never authorization. */
+  signed: boolean;
+  question: string | null;
+  note: string | null;
 }
 
 function resolveSubject(subject: InspectorSubject): Resolved | null {
@@ -173,44 +164,49 @@ function resolveSubject(subject: InspectorSubject): Resolved | null {
       shape: node.shape,
       typeReferences: node.type_references,
       labels: node.labels,
-      // A projected node's ancestors are the rows above it in the tree. The
-      // panel repeating them would be the duplicated qualified path the design
-      // rules out.
-      ancestors: null,
-      // A row carries only its parent's key, and the panel cannot resolve a key
-      // to a name without reading the session it deliberately does not read.
+      members: node.members,
       owner: null,
-      inProjection: true,
-      current: node.presence === "current",
-      item: subject.item ?? null,
+      reviewable: node.reviewable,
+      declaration: node.declaration,
+      symbol: node.symbol,
+      signed: node.signed,
+      question: node.question,
+      note: node.note,
     };
   }
 
-  const { symbol } = subject;
+  const { member, owner } = subject;
   return {
-    key: symbol.key,
-    name: symbol.name,
-    symbolKind: symbol.kind,
-    visibility: symbol.visibility,
-    summary: symbol.summary,
-    extendedDocumentation: symbol.extended_documentation,
-    docLinks: symbol.doc_links,
-    shape: symbol.shape,
-    typeReferences: symbol.type_references,
-    labels: symbol.labels,
-    // Outside the projection there is no hierarchy on screen to read the
-    // ancestry from, so showing it is the only way to disambiguate the name.
-    ancestors: symbol.in_projection ? null : symbol.ancestors,
-    owner: symbol.ancestors[0]?.name ?? null,
-    inProjection: symbol.in_projection,
-    current: symbol.source === "current",
-    item: subject.item ?? null,
+    key: member.key,
+    name: member.name,
+    symbolKind: member.kind,
+    // A member's own visibility is not on the wire: it is part of the owner's
+    // declaration text, which is the only place its accessibility is decided.
+    visibility: "unspecified",
+    summary: member.summary,
+    extendedDocumentation: null,
+    docLinks: [],
+    shape: member.shape,
+    typeReferences: member.type_references,
+    labels: [],
+    members: [],
+    owner: owner.name,
+    reviewable: false,
+    declaration: null,
+    symbol: null,
+    signed: false,
+    question: null,
+    note: null,
   };
 }
 
 // Roles the tree row already renders as part of the symbol's compact shape.
 // Repeating them in the panel would say nothing the reviewer cannot see.
-const ROLES_ALREADY_IN_ROW: readonly TypeRefRole[] = ["declared_type", "return_type", "payload"];
+const ROLES_ALREADY_IN_ROW: readonly TypeRefRole[] = [
+  "declared_type",
+  "return_type",
+  "payload",
+];
 
 const ROLE_LABELS: Readonly<Record<TypeRefRole, string>> = {
   declared_type: "type",
@@ -220,49 +216,6 @@ const ROLE_LABELS: Readonly<Record<TypeRefRole, string>> = {
   implements: "implements",
   extends: "extends",
 };
-
-/** The stored tab is a free-form string; anything unrecognised falls back. */
-function asTab(value: string): InspectorTab {
-  return value === "notes" ? "notes" : "review";
-}
-
-/** Kinds the wire folds into the declaration that owns them (`MemberView`). */
-const MEMBER_KINDS: readonly SymbolKind[] = ["parameter", "enum_variant"];
-
-/**
- * Why the selected symbol has no decision, said in one line.
- *
- * A reviewer must never have to infer this from a missing button. The reasons
- * are not interchangeable: a member is decided elsewhere and always will be, a
- * reference is outside this review entirely, and an unchanged row simply did
- * not move — three different answers to "will I ever be asked about this?".
- *
- * Only what the payload proves. `REVIEW-API.md` guarantees a member carries no
- * `item_id` and that every decision concerning it is taken on its owner's row,
- * and `in_projection` is stated outright. Visibility is **not** such a proof:
- * `exclude_non_public` is a policy field the wire never sends — `PolicyState`
- * carries a digest and nothing else — and `typescript-app.json` ships a
- * `private` node with `reviewable: true`, so private does not imply excluded.
- * The private line therefore states visibility beside the absence rather than
- * as its cause, and earns its place by moving that fact out of the fact list
- * and up to where the decision would have been.
- */
-function absenceReason(resolved: Resolved): { text: string; statesVisibility: boolean } {
-  const plain = (text: string) => ({ text, statesVisibility: false });
-
-  if (MEMBER_KINDS.includes(resolved.symbolKind)) {
-    return plain(
-      resolved.owner === null
-        ? "Decided on the declaration it belongs to."
-        : `Decided on ${resolved.owner}.`,
-    );
-  }
-  if (!resolved.inProjection) return plain("Not part of the current review.");
-  if (resolved.visibility === "private") {
-    return { text: "Not up for review. Declared private.", statesVisibility: true };
-  }
-  return plain("Unchanged context. Nothing to decide here.");
-}
 
 const ROLE_ORDER: readonly TypeRefRole[] = [
   "declared_type",
@@ -274,43 +227,49 @@ const ROLE_ORDER: readonly TypeRefRole[] = [
 ];
 
 /**
- * The selected-symbol panel.
+ * Why this symbol has nothing to sign, said in one line.
  *
- * It is secondary to the tree by construction: it holds the selected symbol's
- * decision, the canonical facts that actually changed, notes, labels and type
- * navigation, and nothing else. No source path, no line number, no copied
- * declaration, no generated rationale, no importance score, no related-symbols
- * section, and no control for any item other than the selected one.
+ * A reviewer must never have to infer this from a missing control, and the two
+ * reasons are not interchangeable: a member is covered by the declaration that
+ * contains it and always will be, whereas a policy-excluded symbol is outside
+ * review altogether.
+ *
+ * Only what the payload proves. A member is `reviewable: false` with an owner;
+ * everything else non-reviewable was excluded by the signed policy. Visibility
+ * is stated beside the reason rather than as the reason: it is one of several
+ * rules the policy may apply, and the wire does not say which one fired.
  */
+function absenceReason(resolved: Resolved): { text: string; statesVisibility: boolean } {
+  if (resolved.owner !== null) {
+    return { text: `Part of ${resolved.owner}. Signed with it.`, statesVisibility: false };
+  }
+  if (resolved.visibility === "private") {
+    return { text: "Not up for review. Declared private.", statesVisibility: true };
+  }
+  return { text: "Not up for review. The policy excludes it.", statesVisibility: false };
+}
+
+/** The panel for whatever the cursor is on. */
 export function Inspector({
   subject,
   slots,
-  tab,
-  onTabChange,
+  selected = false,
+  onToggleSelected,
   resolveType,
-  members,
   onNavigateToSymbol,
   onNavigateBack,
   backLabel = "Back",
   className,
 }: InspectorProps) {
   const resolved = resolveSubject(subject);
-  const [storedTab, setStoredTab] = usePreference("inspectorTab");
-  const activeTab: InspectorTab = tab ?? asTab(storedTab);
-  const handleTabChange = React.useCallback(
-    (next: InspectorTab) => {
-      if (tab === undefined) setStoredTab(next);
-      onTabChange?.(next);
-    },
-    [tab, setStoredTab, onTabChange],
-  );
 
   const localResolver = React.useMemo(
-    () => buildTypeResolver(resolved?.typeReferences ?? []),
+    () => buildTypeResolver([...(resolved?.typeReferences ?? [])]),
     [resolved?.typeReferences],
   );
   const resolver = React.useMemo(
-    () => (resolveType === undefined ? localResolver : firstResolver(localResolver, resolveType)),
+    () =>
+      resolveType === undefined ? localResolver : firstResolver(localResolver, resolveType),
     [localResolver, resolveType],
   );
 
@@ -337,7 +296,7 @@ export function Inspector({
       >
         {back}
         <p
-          className="text-[0.75rem] text-[hsl(var(--sg-muted))]"
+          className="text-[0.75rem] text-[hsl(var(--sg-secondary))]"
           data-testid="inspector-empty"
         >
           Select a symbol.
@@ -346,72 +305,16 @@ export function Inspector({
     );
   }
 
-  const { item } = resolved;
   const navigation = {
     resolveType: resolver,
     ...(onNavigateToSymbol !== undefined ? { onNavigateToSymbol } : {}),
   };
 
-  // A field the change table already carries must not appear again below it.
-  const changedFields = new Set((item?.changes ?? []).map((change) => change.field));
-  const absence = item === null ? absenceReason(resolved) : null;
+  const absence = resolved.reviewable ? null : absenceReason(resolved);
   // When the absence line names visibility, the fact row below it would be the
   // same fact twice — one line apart.
-  const facts = symbolFacts(
-    resolved,
-    navigation,
-    changedFields,
-    absence?.statesVisibility ?? false,
-  );
-
-  const reviewContent = (
-    <div className="space-y-4" data-testid="inspector-review">
-      {absence !== null ? (
-        <p
-          className="text-[0.75rem] text-[hsl(var(--sg-secondary))]"
-          data-testid="inspector-read-only"
-        >
-          {absence.text}
-        </p>
-      ) : null}
-
-      <SymbolDocs
-        extended={resolved.extendedDocumentation}
-        links={resolved.docLinks}
-        {...(navigation.onNavigateToSymbol !== undefined
-          ? { onNavigateToSymbol: navigation.onNavigateToSymbol }
-          : {})}
-      />
-
-      {members !== undefined ? (
-        <SymbolMembers
-          subjectKind={resolved.symbolKind}
-          candidates={members}
-          {...navigation}
-        />
-      ) : null}
-
-      {item !== null && item.changes.length > 0 ? (
-        <CanonicalFacts changes={item.changes} {...navigation} />
-      ) : null}
-
-      {facts.length > 0 ? (
-        <section aria-label="Symbol facts">
-          <FactList testId="symbol-facts">{facts}</FactList>
-        </section>
-      ) : null}
-
-      {item === null
-        ? null
-        : slots?.renderDecisions?.({
-            item,
-            symbolKey: resolved.key,
-            symbolName: resolved.name,
-          })}
-    </div>
-  );
-
-  const notesSlot = slots?.renderNotes;
+  const facts = symbolFacts(resolved, navigation, absence?.statesVisibility ?? false);
+  const ask = slots?.renderAsk;
 
   return (
     <section
@@ -419,8 +322,8 @@ export function Inspector({
       className={cn("flex h-full min-h-0 flex-col gap-3 p-4", className)}
       data-testid="inspector"
       data-symbol-key={resolved.key}
-      data-in-projection={resolved.inProjection}
-      data-reviewable={item !== null}
+      data-reviewable={resolved.reviewable}
+      data-signed={resolved.signed}
     >
       {back}
 
@@ -428,41 +331,131 @@ export function Inspector({
         name={resolved.name}
         kind={resolved.symbolKind}
         summary={resolved.summary}
-        summaryMissing={item?.completeness.state === "missing_summary"}
-        operation={item?.operation ?? null}
-        labels={resolved.labels}
-        {...(resolved.ancestors !== null ? { ancestors: resolved.ancestors } : {})}
-        {...(slots?.renderLabels !== undefined
-          ? {
-              labelsSlot: slots.renderLabels({
-                symbolKey: resolved.key,
-                labels: resolved.labels,
-                editable: resolved.current,
-              }),
-            }
-          : {})}
+        labels={[...resolved.labels]}
+        {...(resolved.owner !== null ? { owner: resolved.owner } : {})}
       />
 
       <ScrollArea className="min-h-0 flex-1">
-        {notesSlot === undefined ? (
-          reviewContent
-        ) : (
-          <InspectorTabs
-            value={activeTab}
-            onValueChange={handleTabChange}
-            review={reviewContent}
-            notes={
-              <div data-testid="inspector-notes">
-                {notesSlot({
-                  symbolKey: resolved.key,
-                  symbolName: resolved.name,
-                  notePath: item?.note_path ?? null,
-                })}
-              </div>
-            }
+        <div className="space-y-4" data-testid="inspector-body">
+          {absence !== null ? (
+            <p
+              className="text-[0.75rem] text-[hsl(var(--sg-secondary))]"
+              data-testid="inspector-read-only"
+            >
+              {absence.text}
+            </p>
+          ) : null}
+
+          {resolved.declaration !== null ? (
+            <DeclarationBlock
+              symbolKey={resolved.key}
+              declaration={resolved.declaration}
+              selected={selected}
+              signed={resolved.signed}
+              {...(onToggleSelected !== undefined ? { onToggleSelected } : {})}
+            />
+          ) : null}
+
+          <SymbolDocs
+            extended={resolved.extendedDocumentation}
+            links={[...resolved.docLinks]}
+            {...(navigation.onNavigateToSymbol !== undefined
+              ? { onNavigateToSymbol: navigation.onNavigateToSymbol }
+              : {})}
           />
-        )}
+
+          <SymbolMembers members={resolved.members} {...navigation} />
+
+          {facts.length > 0 ? (
+            <section aria-label="Symbol facts">
+              <FactList testId="symbol-facts">{facts}</FactList>
+            </section>
+          ) : null}
+
+          {resolved.note !== null ? (
+            <section aria-label="Answer" data-testid="symbol-note">
+              <h3 className="mb-1.5 text-sg-secondary text-[hsl(var(--sg-secondary))]">
+                Answer
+              </h3>
+              {/* The agent wrote this into the repository. It is prose about
+                  the symbol and is not part of anything signed, which is
+                  exactly why answering a question can never invalidate a
+                  signature. */}
+              <p className="whitespace-pre-wrap text-sg-summary text-muted-foreground">
+                {resolved.note}
+              </p>
+            </section>
+          ) : null}
+
+          {ask !== undefined && resolved.symbol !== null
+            ? ask({
+                symbol: resolved.symbol,
+                symbolName: resolved.name,
+                question: resolved.question,
+                note: resolved.note,
+              })
+            : null}
+        </div>
       </ScrollArea>
+    </section>
+  );
+}
+
+interface DeclarationBlockProps {
+  symbolKey: string;
+  /** The exact text a signature covers. Rendered verbatim. */
+  declaration: string;
+  selected: boolean;
+  signed: boolean;
+  onToggleSelected?: (key: string) => void;
+}
+
+/**
+ * The declaration, the choice to sign it, and what is already stored.
+ *
+ * The text is inside a `<pre>` so every space and newline the renderer produced
+ * survives to the screen. This is the one block in the application whose
+ * rendering is load-bearing rather than presentational.
+ */
+function DeclarationBlock({
+  symbolKey,
+  declaration,
+  selected,
+  signed,
+  onToggleSelected,
+}: DeclarationBlockProps) {
+  return (
+    <section aria-label="Declaration" data-testid="declaration">
+      <div className="mb-1.5 flex items-baseline justify-between gap-2">
+        <h3 className="text-sg-secondary text-[hsl(var(--sg-secondary))]">Declaration</h3>
+        {signed ? (
+          <span
+            className="text-[0.6875rem] text-[hsl(var(--sg-signed))]"
+            data-testid="declaration-signed"
+          >
+            signature stored
+          </span>
+        ) : null}
+      </div>
+
+      <pre
+        className="overflow-x-auto whitespace-pre rounded-[var(--radius)] bg-muted p-2 font-mono text-[0.75rem] leading-[1.125rem] text-[hsl(var(--sg-name))]"
+        data-testid="declaration-text"
+      >
+        {declaration}
+      </pre>
+
+      {onToggleSelected !== undefined ? (
+        <label className="mt-2 flex items-center gap-2 text-[0.75rem] text-[hsl(var(--sg-secondary))]">
+          <input
+            type="checkbox"
+            checked={selected}
+            onChange={() => onToggleSelected(symbolKey)}
+            data-testid="declaration-select"
+          />
+          Sign this declaration
+        </label>
+      ) : null}
     </section>
   );
 }
@@ -478,32 +471,29 @@ const ROLE_FIELDS: Readonly<Record<TypeRefRole, string | null>> = {
 };
 
 /**
- * The canonical facts the tree row cannot carry.
+ * The facts the tree row and the declaration block cannot carry.
  *
- * Row anatomy already shows name, compact shape, kind, labels and summary, so
- * none of those appear here. What is left is visibility, modifiers, bounds and
- * default value — and, only when there is no tree row to read them from, the
- * declared/return/payload types and the parameter count.
+ * Row anatomy already shows name, compact shape, kind, labels and summary, and
+ * the declaration block above shows the signed text in full, so none of those
+ * appear here. What is left is visibility, modifiers, bounds, default value,
+ * and the type occurrences a row has no slot for.
  *
- * `changedFields` removes anything the before/after table above already states.
- * The change is the fact worth reading; repeating the current value under it
- * would be the same fact twice. `visibilityStated` does the same for the
- * absence line, which promotes visibility to the top of the panel when it is
- * what distinguishes this symbol from a reviewable one.
+ * `visibilityStated` suppresses the visibility row when the absence line above
+ * already gave it, which is where it earns a more prominent place.
  */
 function symbolFacts(
   resolved: Resolved,
   navigation: { resolveType: TypeResolver; onNavigateToSymbol?: (key: string) => void },
-  changedFields: ReadonlySet<string>,
   visibilityStated: boolean,
 ): React.ReactNode[] {
   const rows: React.ReactNode[] = [];
-  const { shape, inProjection } = resolved;
-  const stated = (field: string | null) =>
-    field !== null && (changedFields.has(field) || changedFields.has("resolved_type_references"));
+  const { shape } = resolved;
+  // A member has no row of its own, so the shape slots a row would have shown
+  // have to be shown here instead.
+  const hasRow = resolved.owner === null;
 
   const visibility = visibilityLabel(resolved.visibility);
-  if (visibility !== null && !visibilityStated && !changedFields.has("visibility")) {
+  if (visibility !== null && !visibilityStated) {
     rows.push(
       <FactRow key="visibility" label="visibility">
         <span className="font-mono">{visibility}</span>
@@ -511,7 +501,7 @@ function symbolFacts(
     );
   }
 
-  if (shape.modifiers.length > 0 && !changedFields.has("shape.modifiers")) {
+  if (shape.modifiers.length > 0) {
     rows.push(
       <FactRow key="modifiers" label="modifiers">
         <span className="font-mono">{shape.modifiers.join(" ")}</span>
@@ -521,8 +511,8 @@ function symbolFacts(
 
   const byRole = new Map<TypeRefRole, TypeReference[]>();
   for (const reference of resolved.typeReferences) {
-    if (inProjection && ROLES_ALREADY_IN_ROW.includes(reference.role)) continue;
-    if (stated(ROLE_FIELDS[reference.role])) continue;
+    if (hasRow && ROLES_ALREADY_IN_ROW.includes(reference.role)) continue;
+    if (ROLE_FIELDS[reference.role] === null && !hasRow) continue;
     const existing = byRole.get(reference.role);
     if (existing === undefined) byRole.set(reference.role, [reference]);
     else existing.push(reference);
@@ -547,7 +537,7 @@ function symbolFacts(
 
   // `shape.bounds` restates the `bound` references as plain strings; when the
   // navigable form is present the plain one would be the same fact twice.
-  if (shape.bounds.length > 0 && !byRole.has("bound") && !changedFields.has("shape.bounds")) {
+  if (shape.bounds.length > 0 && !byRole.has("bound")) {
     rows.push(
       <FactRow key="bounds" label="bounds">
         <span className="font-mono">{shape.bounds.join(" + ")}</span>
@@ -555,23 +545,13 @@ function symbolFacts(
     );
   }
 
-  if (
-    shape.default_value !== undefined &&
-    shape.default_value.length > 0 &&
-    !changedFields.has("shape.default_value")
-  ) {
+  if (shape.default_value !== undefined && shape.default_value.length > 0) {
     rows.push(
       <FactRow key="default" label="default value">
         <span className="font-mono">{shape.default_value}</span>
       </FactRow>,
     );
   }
-
-  // A callable carries no parameter count. Any parent field derived from its
-  // children would make adding one parameter produce two review items — the
-  // parameter and the callable — which is the redundant parent approval the
-  // child-independent design exists to prevent. The parameter rows are the
-  // record, and in the projection every one of them is already on screen.
 
   return rows;
 }

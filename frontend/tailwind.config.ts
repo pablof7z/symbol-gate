@@ -59,19 +59,17 @@ export default {
           type: "hsl(var(--sg-type))",
           secondary: "hsl(var(--sg-secondary))",
           muted: "hsl(var(--sg-muted))",
-          added: "hsl(var(--sg-added))",
-          removed: "hsl(var(--sg-removed))",
-          changed: "hsl(var(--sg-changed))",
-          approved: "hsl(var(--sg-approved))",
-          feedback: "hsl(var(--sg-feedback))",
+          selected: "hsl(var(--sg-selected))",
+          signed: "hsl(var(--sg-signed))",
+          asked: "hsl(var(--sg-asked))",
           // One hue per `ShapeForm` bucket (see `src/api/types.ts`), applied to
           // a row's name text (`shapeFormColorClass` in `src/tree/rowFormat.ts`).
           // Each key here has a matching `fontSize` entry below of the same
           // name, so `text-sg-form-*` bundles size and colour in one class —
           // the same trick `sg-name`/`sg-type`/`sg-secondary` already use.
           // `unclassified` deliberately has no entry: it falls back to
-          // `text-sg-name`. Hues are chosen to stay clearly outside the four
-          // change-type/decision-state hues above (~148/0/33/264).
+          // `text-sg-name`. Hues are chosen to stay clearly outside the three
+          // row-state hues above (~33/148/264).
           "form-container": "hsl(var(--sg-form-container))",
           "form-type-decl": "hsl(var(--sg-form-type-decl))",
           "form-contract-decl": "hsl(var(--sg-form-contract-decl))",

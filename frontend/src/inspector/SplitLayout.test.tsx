@@ -6,16 +6,17 @@ import { axe } from "vitest-axe";
 
 import { resetPreferenceCacheForTests } from "@/state/preferences";
 
+import { fixtureNodes, member } from "@/testing/session";
+
 import edgeCasesJson from "../../fixtures/edge-cases.json";
 import { Inspector } from "./Inspector";
 import { MIN_INSPECTOR_SIZE, MIN_TREE_SIZE, SplitLayout } from "./SplitLayout";
-import type { SessionFixture } from "./testSupport";
-import { installResizeObserver, itemForNode, nodeForKey } from "./testSupport";
+import { installResizeObserver, nodeForKey } from "./testSupport";
 import { useInspectorSheet } from "./useInspectorSheet";
 
 installResizeObserver();
 
-const edgeCases = edgeCasesJson as unknown as SessionFixture;
+const edgeCases = fixtureNodes(edgeCasesJson);
 
 const FIRST = "rust::pkg:edge-cases/mod:changes/struct:Host/method:many_changes";
 const SECOND = "rust::pkg:edge-cases/mod:relay/struct:RelayUrl";
@@ -46,11 +47,7 @@ function Harness({ narrow }: { narrow: boolean }) {
         }
         inspector={
           <Inspector
-            subject={
-              node === null
-                ? { kind: "empty" }
-                : { kind: "node", node, item: itemForNode(edgeCases, node) }
-            }
+            subject={node === null ? { kind: "empty" } : { kind: "node", node }}
           />
         }
       />
@@ -148,12 +145,8 @@ describe("SplitLayout", () => {
         tree={<main aria-label="Symbol tree">tree</main>}
         inspector={
           <Inspector
-            subject={{
-              kind: "node",
-              node: nodeForKey(edgeCases, FIRST),
-              item: itemForNode(edgeCases, nodeForKey(edgeCases, FIRST)),
-            }}
-            slots={{ renderNotes: () => <div>note editor</div> }}
+            subject={{ kind: "node", node: nodeForKey(edgeCases, FIRST) }}
+            slots={{ renderAsk: () => <div>question form</div> }}
           />
         }
       />,
@@ -170,12 +163,8 @@ describe("SplitLayout", () => {
         tree={<main aria-label="Symbol tree">tree</main>}
         inspector={
           <Inspector
-            subject={{
-              kind: "node",
-              node: nodeForKey(edgeCases, FIRST),
-              item: itemForNode(edgeCases, nodeForKey(edgeCases, FIRST)),
-            }}
-            slots={{ renderNotes: () => <div>note editor</div> }}
+            subject={{ kind: "node", node: nodeForKey(edgeCases, FIRST) }}
+            slots={{ renderAsk: () => <div>question form</div> }}
           />
         }
       />,
@@ -188,36 +177,28 @@ describe("SplitLayout", () => {
 });
 
 describe("Inspector inside the layout", () => {
-  it("shows no ancestor path for a looked-up symbol that is already in the tree", () => {
-    const node = nodeForKey(edgeCases, SECOND);
+  it("names the declaration a member belongs to, which no row shows", () => {
+    // A member has no row, so the hierarchy above it draws nothing. Its own
+    // name alone would not say where it lives.
+    const owner = nodeForKey(edgeCases, SECOND);
     render(
       <Inspector
         subject={{
-          kind: "symbol",
-          symbol: {
-            key: node.key,
-            name: node.name,
-            kind: node.kind,
-            visibility: node.visibility,
-            summary: node.summary,
-            shape: node.shape,
-            type_references: node.type_references,
-            labels: node.labels,
-            ancestors: [
-              { key: "rust::pkg:edge-cases/mod:relay", name: "relay", kind: "module" },
-            ],
-            source: "current",
-            in_projection: true,
-            item_id: null,
-            extended_documentation: null,
-            doc_links: [],
-          },
-          item: null,
+          kind: "member",
+          member: member(`${owner.key}/field:host`, { name: "host", kind: "field" }),
+          owner,
         }}
       />,
     );
 
-    expect(screen.queryByTestId("symbol-ancestors")).not.toBeInTheDocument();
+    expect(screen.getByTestId("symbol-owner")).toHaveTextContent(owner.name);
+    expect(screen.getByTestId("symbol-name")).toHaveTextContent("host");
+  });
+
+  it("shows no owner line for a row, whose place the tree already draws", () => {
+    render(<Inspector subject={{ kind: "node", node: nodeForKey(edgeCases, SECOND) }} />);
+
+    expect(screen.queryByTestId("symbol-owner")).not.toBeInTheDocument();
     expect(screen.getByTestId("symbol-name")).toHaveTextContent("RelayUrl");
   });
 });
@@ -244,7 +225,7 @@ describe("useInspectorSheet", () => {
     });
     expect(result.current.open).toBe(false);
 
-    // What the advance after a decision does, and what `J` does.
+    // What `J` does.
     rerender({ key: SECOND });
     expect(result.current.open).toBe(true);
   });

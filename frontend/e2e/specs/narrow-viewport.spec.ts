@@ -7,7 +7,7 @@
  * stub there, and a unit test can only assert the rule, never that the browser
  * agrees a 390px viewport is narrow.
  *
- * The Sheet is a view of the selection and never a second opinion about it, so
+ * The Sheet is a view of the cursor and never a second opinion about it, so
  * every test below also checks the tree still knows where the reviewer is.
  */
 
@@ -45,48 +45,60 @@ async function tapRow(app: AppPage, key: string, name: string): Promise<void> {
   await expect(app.tree.row(key)).toHaveAttribute("aria-selected", "true");
 }
 
-test("selecting a row opens the inspector over the tree", async ({ app }) => {
+test("putting the cursor on a row opens the inspector over the tree", async ({ app }) => {
   const sheet = app.page.getByTestId("inspector-sheet");
   await expect(sheet).toHaveCount(0);
   // There is no split at this width: the tree has the viewport to itself.
   await expect(app.page.locator("[data-panel]")).toHaveCount(0);
 
-  await expandTo(app, RUST.crate, RUST.groupModule, RUST.membership);
-  await tapRow(app, RUST.membershipInvited, "Invited");
+  await expandTo(app, RUST.crate, RUST.groupModule);
+  await tapRow(app, RUST.membership, "Membership");
 
   await expect(sheet).toBeVisible();
-  await expect(app.inspector.root).toHaveAttribute("data-symbol-key", RUST.membershipInvited);
-  await expect(app.inspector.name).toHaveText("Invited");
+  await expect(app.inspector.root).toHaveAttribute("data-symbol-key", RUST.membership);
+  await expect(app.inspector.name).toHaveText("Membership");
 });
 
-test("dismissing the inspector returns to the tree with the selection intact", async ({ app }) => {
-  await expandTo(app, RUST.crate, RUST.groupModule, RUST.membership);
-  await tapRow(app, RUST.membershipInvited, "Invited");
+test("dismissing the inspector returns to the tree with the cursor intact", async ({ app }) => {
+  await expandTo(app, RUST.crate, RUST.groupModule);
+  await tapRow(app, RUST.membership, "Membership");
   const sheet = app.page.getByTestId("inspector-sheet");
   await expect(sheet).toBeVisible();
 
   await app.page.getByRole("button", { name: "Close" }).click();
 
   await expect(sheet).toHaveCount(0);
-  expect(await app.tree.selectedKey()).toBe(RUST.membershipInvited);
+  expect(await app.tree.selectedKey()).toBe(RUST.membership);
   // And asking again brings it back, which is the only way back on a phone.
-  await tapRow(app, RUST.membershipInvited, "Invited");
+  await tapRow(app, RUST.membership, "Membership");
   await expect(sheet).toBeVisible();
 });
 
-test("a decision taken in the Sheet advances it to the next pending item", async ({ app }) => {
-  await expandTo(app, RUST.crate, RUST.groupModule, RUST.membership);
-  await tapRow(app, RUST.membershipInvited, "Invited");
+test("the declaration and the way to sign it are reachable inside the Sheet", async ({ app }) => {
+  // The whole product on a phone: read the exact text, choose it, and the
+  // footer control becomes available. Signing itself is one deliberate click,
+  // and the Sheet is modal, so the footer is out of reach until it is closed.
+  await expandTo(app, RUST.crate, RUST.groupModule);
+  await tapRow(app, RUST.membership, "Membership");
+
   const sheet = app.page.getByTestId("inspector-sheet");
+  await expect(sheet.getByTestId("declaration-text")).toBeVisible();
 
-  await app.inspector.approve.click();
+  await app.inspector.signThis.click();
+  await expect(app.inspector.signThis).toBeChecked();
 
-  await expect.poll(() => app.tree.isApproved(RUST.membershipInvited)).toBe(true);
-  // The advance moves the selection, so the Sheet moves with it rather than
-  // closing and sending the reviewer back to the tree after every decision.
-  await expect(sheet).toBeVisible();
-  await expect(app.inspector.root).not.toHaveAttribute(
-    "data-symbol-key",
-    RUST.membershipInvited,
-  );
+  await app.page.getByRole("button", { name: "Close" }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect.poll(() => app.signEnabled()).toBe(true);
+});
+
+test("the question box is usable inside the Sheet's focus trap", async ({ app, stub }) => {
+  await expandTo(app, RUST.crate, RUST.groupModule);
+  await tapRow(app, RUST.membership, "Membership");
+
+  await app.inspector.questionBox.fill("Why this name?");
+  await app.inspector.askButton.click();
+
+  await expect.poll(() => stub.requestsTo("/ask").length).toBe(1);
+  await expect(app.inspector.openQuestion).toContainText("Why this name?");
 });

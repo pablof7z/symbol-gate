@@ -1,8 +1,15 @@
+/**
+ * The shared fact layout, and the one way a value carrying type names is
+ * rendered.
+ *
+ * A resolved type name becomes a real control; everything else stays plain
+ * text, because a link with no destination is a lie about what is clickable.
+ */
+
 import { cn } from "@/lib/utils";
 
-import type { CanonicalChange } from "./deps";
 import type { TypeResolver } from "./factFormat";
-import { ABSENT_VALUE_TEXT, fieldLabel, resolveNothing, toFactSpans } from "./factFormat";
+import { ABSENT_VALUE_TEXT, resolveNothing, toFactSpans } from "./factFormat";
 
 export interface TypeNavigation {
   /** Resolves a type name inside a value to the symbol key it names. */
@@ -16,9 +23,9 @@ export interface TypeNavigation {
 }
 
 /**
- * One side of a change, with the type names inside it made navigable where they
- * resolve. `null` — the field was absent on that side — reads as words, never
- * as the literal string "null".
+ * A value with the type names inside it made navigable where they resolve.
+ * `null` — the fact is absent — reads as words, never as the literal string
+ * "null".
  */
 export function FactValue({
   value,
@@ -92,60 +99,5 @@ export function FactRow({ label, children }: { label: string; children: React.Re
         {children}
       </dd>
     </>
-  );
-}
-
-export interface CanonicalFactsProps extends TypeNavigation {
-  /**
-   * The item's `changes` array, rendered one row per entry and nothing else.
-   * The server has already decided which canonical fields differ; this
-   * component adds no field, hides no field, and reorders nothing.
-   */
-  changes: CanonicalChange[];
-  className?: string;
-}
-
-/**
- * Before/after for exactly the canonical fields that changed.
- *
- * Returns `null` for an empty `changes` array. That is the whole of the
- * added/removed case: the wire contract makes `changes` empty by construction
- * for those operations, and their tree row already carries the useful shape, so
- * an empty facts table would be the "redundant details block" the design
- * forbids rather than a neutral absence.
- */
-export function CanonicalFacts({
-  changes,
-  resolveType,
-  onNavigateToSymbol,
-  className,
-}: CanonicalFactsProps) {
-  if (changes.length === 0) return null;
-
-  return (
-    <section className={className} aria-label="Canonical changes">
-      <FactList testId="canonical-changes">
-        {changes.map((change) => (
-          <FactRow key={change.field} label={fieldLabel(change.field)}>
-            <span data-testid="canonical-change" data-field={change.field}>
-              <FactValue
-                value={change.before}
-                {...(resolveType !== undefined ? { resolveType } : {})}
-                {...(onNavigateToSymbol !== undefined ? { onNavigateToSymbol } : {})}
-              />
-              <span aria-hidden="true" className="px-1.5 text-[hsl(var(--sg-muted))]">
-                →
-              </span>
-              <span className="sr-only"> becomes </span>
-              <FactValue
-                value={change.after}
-                {...(resolveType !== undefined ? { resolveType } : {})}
-                {...(onNavigateToSymbol !== undefined ? { onNavigateToSymbol } : {})}
-              />
-            </span>
-          </FactRow>
-        ))}
-      </FactList>
-    </section>
   );
 }

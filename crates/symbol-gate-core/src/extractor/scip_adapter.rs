@@ -2827,7 +2827,7 @@ fn reference_target(
     if raw.is_local || raw.descriptors.is_empty() {
         return TypeRefTarget::Unresolved;
     }
-    let Some(parsed) = raw.with_impl_collapsed(&resolver.type_paths) else {
+    let Some(parsed) = raw.with_impl_collapsed(resolver.type_paths) else {
         return TypeRefTarget::Unresolved;
     };
     let kinds = resolver.kind_chain_unlocated(&parsed);

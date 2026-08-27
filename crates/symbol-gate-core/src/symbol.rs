@@ -308,7 +308,7 @@ pub enum Origin {
 }
 
 /// The normalized declaration role of a symbol.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShapeForm {
     /// A container: repository, package, module, or namespace.
@@ -328,6 +328,7 @@ pub enum ShapeForm {
     /// A macro declaration.
     MacroDecl,
     /// A role the adapter could not classify.
+    #[default]
     Unclassified,
 }
 
@@ -367,12 +368,6 @@ pub struct Shape {
 
 fn default_shape_form() -> ShapeForm {
     ShapeForm::Unclassified
-}
-
-impl Default for ShapeForm {
-    fn default() -> Self {
-        ShapeForm::Unclassified
-    }
 }
 
 impl Shape {

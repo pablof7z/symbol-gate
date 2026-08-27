@@ -8,8 +8,9 @@
 //!
 //! # Trust model
 //!
-//! The server binds `127.0.0.1` on an ephemeral port, and that binding is this
-//! product's entire access-control story: there is no request-level token, no
+//! The server binds `127.0.0.1`, on a fixed port by default (`--port` overrides
+//! it, and `--port 0` asks for an ephemeral one instead), and that binding is
+//! this product's entire access-control story: there is no request-level token, no
 //! `Origin` check, and no other gate on the API or the static bundle. Anything
 //! that can reach the bound loopback port is served. A reviewer who needs more
 //! than "only processes on this machine can reach it" is expected to front the
@@ -56,8 +57,11 @@ pub struct ReviewServerOptions {
     pub open_browser: bool,
     /// A fixed port, or `None` for an ephemeral one.
     ///
-    /// Ephemeral by default: a predictable port is a predictable target for
-    /// anything else running on the machine.
+    /// This crate has no opinion of its own about what "unspecified" should
+    /// mean — that policy (a fixed default port, so the review URL survives a
+    /// restart instead of changing every time) belongs to `symbol-gate serve`,
+    /// which resolves an absent `--port` before ever constructing these
+    /// options. Here, `None` binds an ephemeral port exactly like `Some(0)`.
     pub port: Option<u16>,
 }
 

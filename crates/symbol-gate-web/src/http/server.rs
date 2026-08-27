@@ -51,6 +51,11 @@ pub trait Handler: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerConfig {
     /// A fixed port, or `None` for an ephemeral one.
+    ///
+    /// This transport has no opinion on what "unspecified" should mean — that
+    /// policy (a fixed default so the review URL survives a restart) lives in
+    /// `symbol-gate serve`, which resolves it before a `ServerConfig` is ever
+    /// built. Here, `None` and `Some(0)` bind identically: the kernel picks.
     pub port: Option<u16>,
     /// Largest request body accepted, in bytes.
     pub max_body_bytes: usize,
@@ -94,9 +99,9 @@ impl Server {
     /// Loopback only, never `0.0.0.0`: a review session is for the person at this
     /// machine, and binding a routable interface would expose it to the network.
     pub fn bind(config: ServerConfig) -> Result<Server> {
-        let addr = SocketAddr::from(([127, 0, 0, 1], config.port.unwrap_or(0)));
-        let listener = TcpListener::bind(addr)
-            .map_err(|err| Error::new(ErrorCode::Io, format!("cannot bind {addr}: {err}")))?;
+        let port = config.port.unwrap_or(0);
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let listener = TcpListener::bind(addr).map_err(|err| bind_error(addr, port, &err))?;
         // Read back rather than trusting the request: with port 0 the kernel picks,
         // and the review URL is built from whatever it picked.
         let local_addr = listener
@@ -206,6 +211,28 @@ struct Context {
 /// At least one worker, whatever the configuration says.
 fn worker_count(config: &ServerConfig) -> usize {
     config.worker_threads.max(1)
+}
+
+/// Shape a failed bind so a taken fixed port explains itself.
+///
+/// Port `0` never lands here for the reason the caller thinks: the kernel
+/// always has a free ephemeral port, so a failure at `0` is something else
+/// (permissions, an exhausted namespace) and gets the plain OS message. A
+/// taken fixed port is a different case entirely — almost always another
+/// `symbol-gate serve` still holding it — so it is answered with something a
+/// reviewer can act on instead of a bare `os error 48`.
+fn bind_error(addr: SocketAddr, port: u16, err: &std::io::Error) -> Error {
+    if port != 0 && err.kind() == std::io::ErrorKind::AddrInUse {
+        return Error::new(
+            ErrorCode::Io,
+            format!(
+                "port {port} is already in use, most likely by another `symbol-gate serve`; \
+                 pass `--port` to choose a different one, for example to review a second \
+                 repository at the same time"
+            ),
+        );
+    }
+    Error::new(ErrorCode::Io, format!("cannot bind {addr}: {err}"))
 }
 
 /// Accept connections until shutdown or the listener dies.
@@ -603,6 +630,35 @@ mod tests {
         assert!(server.addr.ip().is_loopback());
         assert_ne!(server.addr.port(), 0);
         assert_eq!(server.handle.addr, server.addr);
+    }
+
+    #[test]
+    fn an_explicit_port_zero_still_asks_for_an_ephemeral_port() {
+        // `symbol-gate serve --port 0` relies on this: it is the caller's way
+        // of asking for an ephemeral port on purpose, not a request for
+        // whatever fixed default lives above this layer.
+        let mut cfg = config();
+        cfg.port = Some(0);
+        let server = Server::bind(cfg).expect("bind");
+        assert_ne!(server.local_addr().port(), 0);
+    }
+
+    #[test]
+    fn a_taken_fixed_port_fails_with_a_message_instead_of_binding_elsewhere() {
+        let first = TestServer::start(config());
+        let taken_port = first.addr.port();
+
+        let mut second_config = config();
+        second_config.port = Some(taken_port);
+        let err = match Server::bind(second_config) {
+            Ok(_) => panic!("a taken fixed port must not silently bind a different one"),
+            Err(err) => err,
+        };
+
+        assert_eq!(err.code, ErrorCode::Io);
+        assert!(err.message.contains(&taken_port.to_string()), "{}", err.message);
+        assert!(err.message.contains("already in use"), "{}", err.message);
+        assert!(err.message.contains("--port"), "{}", err.message);
     }
 
     #[test]

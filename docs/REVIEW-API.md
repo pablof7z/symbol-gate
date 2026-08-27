@@ -18,8 +18,14 @@ The two halves must stay byte-compatible. When they disagree, this document wins
 
 ## Transport
 
-- Bind: `127.0.0.1`, ephemeral port unless `--port` is given. This is the
-  product's entire access-control story.
+- Bind: `127.0.0.1`, port `29999` by default (Symbol Gate's own Nostr approval
+  kind, reused so the review URL is memorable and stops changing on every
+  restart). `--port` overrides it; `--port 0` asks for an ephemeral port
+  instead. If the default port is already bound — almost always another
+  `symbol-gate serve` — binding fails with an actionable error rather than
+  silently falling back to a different port; use `--port` to review a second
+  repository at the same time. Loopback binding is the product's entire
+  access-control story.
 - Same origin serves both the static bundle and `/api/v1/*`.
 - **There is no request-level authentication of any kind, and no `Origin`
   check.** Any process that can reach the bound loopback port — a browser tab,

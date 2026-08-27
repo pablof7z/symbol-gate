@@ -182,7 +182,10 @@ impl LabelCommand {
 /// Arguments to `symbol-gate serve`.
 #[derive(Debug, Args)]
 pub struct ServeArgs {
-    /// Port to listen on; an ephemeral port is chosen when omitted.
+    /// Port to listen on; defaults to a fixed port (Symbol Gate's own Nostr
+    /// approval kind, 29999) so the review URL survives a restart. Pass `0`
+    /// to ask for an ephemeral port instead, for example to run a second
+    /// `serve` for another repository alongside this one.
     #[arg(long, value_name = "PORT")]
     pub port: Option<u16>,
 

@@ -298,9 +298,29 @@ impl Workspace {
 
     /// Rescan, re-derive the review session, and persist it.
     pub fn refresh_session(&self) -> Result<ReviewSession> {
+        Ok(self.refresh_scanned()?.1)
+    }
+
+    /// Rescan and re-derive, handing back the session *and* the scan it came
+    /// from.
+    ///
+    /// For a caller that has to present the session together with the surface
+    /// it describes. The two come out of one scan, so they agree by
+    /// construction — which is the whole point, and the reason
+    /// [`Workspace::refresh_session`] is the wrong call for that job. A caller
+    /// that takes the session from there and then scans again to recover the
+    /// surface is comparing two *different* scans, and on a working tree that
+    /// is being edited those two never have to agree: the comparison can fail
+    /// for as long as the editing continues while each half is perfectly
+    /// correct on its own.
+    ///
+    /// The same reasoning `sign` relies on through `refresh` directly. See
+    /// that method for why the previous session is read before any extractor
+    /// runs.
+    pub fn refresh_scanned(&self) -> Result<(ScanResult, ReviewSession)> {
         // Read the session before any extractor runs; see `refresh`.
         let previous = self.session()?;
-        Ok(self.refresh(previous.as_ref())?.1)
+        self.refresh(previous.as_ref())
     }
 
     /// Rescan and re-derive, keeping the scan the session was derived from.

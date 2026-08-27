@@ -248,15 +248,31 @@ impl WorkspaceEngine {
 /// the persisted session names its surface digest, so a reused capture proves
 /// the same agreement a scanned one does. Passing `None` is what `rescan`
 /// means: extract, whatever the engine has cached.
+///
+/// # Why the re-derivation keeps its own scan
+///
+/// `Workspace::refresh_scanned` re-extracts, derives the session from that
+/// extraction, and hands both back. Taking only the session and scanning again
+/// to recover the surface — which is what this did — compares two *different*
+/// scans, and on a working tree somebody is editing those two never have to
+/// agree. Every attempt would then disagree for a reason no retry can fix, and
+/// a review server would answer `extraction_failed` for as long as the editing
+/// lasted, having burned a full extraction per attempt to get there. Keeping
+/// the pair makes the retry converge on its second attempt instead: the session
+/// and the surface come from one scan, so they agree by construction.
 fn capture(
     workspace: &Workspace,
     force: bool,
     mut reuse: Option<Arc<ScanResult>>,
 ) -> Result<Captured> {
-    let mut refresh = force;
+    // With no persisted session there is nothing for a scan to agree with, so
+    // the first look would be a guaranteed-wasted extraction. Re-derive
+    // straight away instead; on a repository of any size that is the whole
+    // cost of opening the review.
+    let mut refresh = force || workspace.session()?.is_none();
     for _ in 0..MAX_CAPTURE_ATTEMPTS {
         if refresh {
-            workspace.refresh_session()?;
+            reuse = Some(Arc::new(workspace.refresh_scanned()?.0));
         }
         let scan = match reusable(workspace, reuse.as_ref())? {
             Some(scan) => scan,
@@ -323,12 +339,9 @@ fn capture(
                 EngineSnapshot { session, current: scan.surface.clone(), approved, policy };
             return Ok(Captured { snapshot, scan });
         }
-        // Carried into the re-derivation rather than dropped. `refresh_session`
-        // extracts too, and when it finds the same surface this scan is that
-        // scan — `reusable` re-checks against the session it just wrote, so the
-        // only case this shortens is the one where the two agree. Dropping it
-        // would make the ordinary cold start extract three times over.
-        reuse = Some(scan);
+        // Not carried: every further attempt re-derives, and a re-derivation
+        // supplies its own scan. The one this attempt used described a session
+        // that has just been replaced.
         refresh = true;
     }
 

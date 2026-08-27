@@ -38,6 +38,18 @@ use symbol_gate_web::{ReviewServerOptions, API_VERSION};
 /// The one source file the scripted extractor claims.
 const SOURCE_FILE: &str = "src/lib.rs";
 
+/// Placeholder the churning extractor replaces with its run count.
+const CHURN_MARKER: &str = "CHURNMARK";
+
+/// Whether the repository's surface holds still between scans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Churn {
+    /// Every scan reports the same surface.
+    Still,
+    /// Every scan reports a different one, as an edited tree does.
+    EveryScan,
+}
+
 // ---------------------------------------------------------------------------
 // Harness
 // ---------------------------------------------------------------------------
@@ -56,28 +68,57 @@ struct Fixture {
 impl Fixture {
     /// Build the repository, open it, and serve it on an ephemeral port.
     fn start() -> Fixture {
+        Fixture::start_with(Churn::Still)
+    }
+
+    /// The same, over a repository whose surface moves on every extraction.
+    ///
+    /// What a working tree under active editing looks like from inside a scan,
+    /// made deterministic: the extractor reports a differently named symbol
+    /// every time it runs, so no two independent scans can ever agree.
+    fn churning() -> Fixture {
+        Fixture::start_with(Churn::EveryScan)
+    }
+
+    fn start_with(churn: Churn) -> Fixture {
         let repo = tempfile::tempdir().expect("repository temp dir");
         let user = tempfile::tempdir().expect("user temp dir");
         let tools = tempfile::tempdir().expect("tools temp dir");
 
         write_file(&repo.path().join(SOURCE_FILE), "// placeholder\n");
 
-        let document = tools.path().join("candidates.json");
-        write_file(&document, &serde_json::to_string(&extractor_document()).expect("document"));
-
         // The tally is what makes this suite different from the contract one:
         // the script records that it ran before it answers, so a test can say
         // exactly how many extractions a request cost.
         let tally = tools.path().join("extractions");
+        let document = tools.path().join("candidates.json");
         let script = tools.path().join("extract.sh");
-        write_file(
-            &script,
-            &format!(
-                "#!/bin/sh\necho ran >> {}\nexec cat {}\n",
-                shell_quote(&tally),
-                shell_quote(&document)
-            ),
-        );
+
+        let body = match churn {
+            Churn::Still => {
+                write_file(
+                    &document,
+                    &serde_json::to_string(&extractor_document("")).expect("document"),
+                );
+                format!("exec cat {}\n", shell_quote(&document))
+            }
+            Churn::EveryScan => {
+                write_file(
+                    &document,
+                    &serde_json::to_string(&extractor_document(CHURN_MARKER)).expect("document"),
+                );
+                // The run count stands in for the edit somebody else is making:
+                // substituting it renames a symbol, which moves the surface
+                // digest, which is exactly what a scan of an edited tree sees.
+                format!(
+                    "n=$(wc -l < {} | tr -d ' ')\nexec sed \"s/{}/$n/g\" {}\n",
+                    shell_quote(&tally),
+                    CHURN_MARKER,
+                    shell_quote(&document)
+                )
+            }
+        };
+        write_file(&script, &format!("#!/bin/sh\necho ran >> {}\n{body}", shell_quote(&tally)));
         make_executable(&script);
 
         policy_for(&script).save(&RepoPaths::new(repo.path()).policy()).expect("save policy");
@@ -151,11 +192,22 @@ impl Fixture {
         (status, text)
     }
 
-    /// The session document, parsed.
-    fn session(&self) -> serde_json::Value {
+    /// The whole `GET /session` document, including the `state` discriminant.
+    fn session_document(&self) -> serde_json::Value {
         let (status, body) = self.send("GET", "/api/v1/session", None);
         assert_eq!(status, 200, "{body}");
-        serde_json::from_str::<serde_json::Value>(&body).expect("session json")["session"].clone()
+        serde_json::from_str::<serde_json::Value>(&body).expect("session json")
+    }
+
+    /// The session itself, insisting the server is not blocked.
+    fn session(&self) -> serde_json::Value {
+        let document = self.session_document();
+        assert_eq!(
+            document["state"].as_str(),
+            Some("ready"),
+            "the server is not serving a session: {document}"
+        );
+        document["session"].clone()
     }
 
     /// The first review item's id and digest, with the revision it sits at.
@@ -224,15 +276,16 @@ fn policy_for(script: &Path) -> Policy {
     .normalized()
 }
 
-/// The fixed document the scripted extractor prints on every run.
-fn extractor_document() -> NativeExtractorDocument {
+/// The document the scripted extractor prints, with `suffix` on the one
+/// function's name so a churning extractor can vary it per run.
+fn extractor_document(suffix: &str) -> NativeExtractorDocument {
     NativeExtractorDocument {
         contract_version: EXTRACTOR_CONTRACT_VERSION,
         tool_version: "scripted-native 1.0.0".into(),
         processed_files: vec![SOURCE_FILE.to_string()],
         candidates: vec![
             candidate(node("rust::pkg:demo", SymbolKind::Package)),
-            candidate(node("rust::pkg:demo/fn:run", SymbolKind::Function)),
+            candidate(node(&format!("rust::pkg:demo/fn:run{suffix}"), SymbolKind::Function)),
         ],
         diagnostics: Vec::new(),
         supports_generated_origin: true,
@@ -385,4 +438,65 @@ fn rescan_runs_the_extractor() {
         fixture.extractions() > before,
         "rescan did not re-extract: {before} extractions before and after"
     );
+}
+
+/// An edited working tree must still be served, not refused.
+///
+/// `capture` used to take the session from `refresh_session` and then scan
+/// again to recover the surface, which compares two independent scans. On a
+/// tree somebody is editing those two never have to agree, so every attempt
+/// disagreed for a reason no retry could fix and the server answered
+/// `extraction_failed` — after burning a full extraction on each of three
+/// attempts. `refresh_scanned` hands back the session with the scan it was
+/// derived from, so the pair agrees by construction and the reviewer gets the
+/// surface that session describes.
+#[test]
+fn a_tree_that_changes_between_scans_is_still_served() {
+    let fixture = Fixture::churning();
+    let document = fixture.session_document();
+    assert_eq!(
+        document["state"].as_str(),
+        Some("ready"),
+        "an edited tree was refused instead of served: {document}"
+    );
+    assert!(
+        document["session"]["items"].as_array().is_some_and(|items| !items.is_empty()),
+        "the served session has no review items: {document}"
+    );
+}
+
+/// Serving an edited tree must not cost an extraction per retry.
+///
+/// The refusal above was the visible half; this is the other one. Three
+/// attempts at two extractions each is what turned a request into something no
+/// client waits out — on a repository whose scan takes twenty seconds, two
+/// minutes before the error arrives.
+#[test]
+fn serving_an_edited_tree_costs_one_extraction() {
+    let fixture = Fixture::churning();
+    fixture.session();
+    assert_eq!(
+        fixture.extractions(),
+        1,
+        "opening a review of an edited tree took more than one extraction"
+    );
+}
+
+/// A decision on an edited tree still costs no extraction, and still lands.
+#[test]
+fn approving_on_an_edited_tree_runs_no_extractor() {
+    let fixture = Fixture::churning();
+    let (item_id, digest, revision) = fixture.first_item();
+    let before = fixture.extractions();
+
+    let (status, body) = fixture.send(
+        "POST",
+        "/api/v1/items/approve",
+        Some(&format!(
+            r#"{{"item_id":"{item_id}","item_digest":"{digest}","session_revision":{revision}}}"#
+        )),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(fixture.extractions(), before, "a decision on an edited tree re-extracted");
+    assert_eq!(fixture.decision(&item_id), "approved");
 }

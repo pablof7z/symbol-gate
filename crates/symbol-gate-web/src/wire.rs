@@ -2429,9 +2429,9 @@ mod tests {
         // a path is how a reader learns where the trust root lives.
         assert_eq!(
             sanitize_message(
-                "cannot read signing key /Users/x/.ssh/id_ed25519: No such file or directory"
+                "cannot read trusted keys /Users/x/.config/symbol-gate/trusted_keys: No such file or directory"
             ),
-            "cannot read signing key <path>: No such file or directory"
+            "cannot read trusted keys <path>: No such file or directory"
         );
         assert_eq!(
             sanitize_message("policy at /Users/x/repo/.symbol-gate/policy.toml is malformed"),
@@ -2451,7 +2451,7 @@ mod tests {
         );
         assert_eq!(sanitize_message("cannot open C:/Users/someone/x"), "cannot open <path>");
         assert_eq!(
-            sanitize_message("configured signer ~/.ssh/id_ed25519"),
+            sanitize_message("configured signer ~/.local/bin/approve-sign"),
             "configured signer <path>"
         );
     }
@@ -2472,8 +2472,8 @@ mod tests {
 
     #[test]
     fn a_signer_transcript_collapses_to_one_bounded_line() {
-        let transcript = "Signing failed.\n\tstderr: ssh-keygen: \
-             cannot open /Users/someone/.ssh/id_ed25519\n\nexit status 1\r\n";
+        let transcript = "Signing failed.\n\tstderr: approve-sign: \
+             cannot open /Users/someone/.config/nostr/bunker.json\n\nexit status 1\r\n";
         let sanitized = sanitize_message(transcript);
         assert!(!sanitized.contains('\n'));
         assert!(!sanitized.contains('\r'));
@@ -2481,7 +2481,7 @@ mod tests {
         assert!(!sanitized.contains("/Users"));
         assert_eq!(
             sanitized,
-            "Signing failed. stderr: ssh-keygen: cannot open <path> exit status 1"
+            "Signing failed. stderr: approve-sign: cannot open <path> exit status 1"
         );
     }
 

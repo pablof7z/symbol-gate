@@ -1513,7 +1513,7 @@ mod tests {
 
     #[test]
     fn an_error_message_never_carries_an_absolute_path() {
-        let secret = "/Users/reviewer/.ssh/id_ed25519";
+        let secret = "/Users/reviewer/.config/nostr/bunker.json";
         let response = core_error(&Error::new(ErrorCode::Io, format!("cannot read {secret}")));
         let body = String::from_utf8(response.body.clone()).expect("utf-8");
         assert!(!body.contains(secret), "{body}");
@@ -1590,8 +1590,8 @@ mod tests {
     #[test]
     fn a_signing_event_message_is_sanitized() {
         let data =
-            SigningData { state: "failed", message: sanitize_message("ssh-keygen: /home/a/k.pem missing") };
-        assert!(!data.message.contains("/home/a/k.pem"), "{}", data.message);
+            SigningData { state: "failed", message: sanitize_message("approve-sign: /home/a/signer.json missing") };
+        assert!(!data.message.contains("/home/a/signer.json"), "{}", data.message);
     }
 
     // -- the 405 and 404 responses ---------------------------------------

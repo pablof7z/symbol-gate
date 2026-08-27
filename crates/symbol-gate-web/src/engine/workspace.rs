@@ -1113,8 +1113,8 @@ claims = ["**/*.rs"]
     #[test]
     fn an_unrelated_absolute_path_is_replaced_wholesale() {
         let r = redactor();
-        let message = r.redact("cannot read signing key /home/r/.ssh/id_ed25519: denied");
-        assert!(!message.contains("id_ed25519"), "{message}");
+        let message = r.redact("cannot run signer /home/r/bin/approve-sign: denied");
+        assert!(!message.contains("approve-sign"), "{message}");
         assert!(message.contains(PATH_PLACEHOLDER), "{message}");
     }
 
@@ -1174,14 +1174,14 @@ claims = ["**/*.rs"]
         let r = redactor();
         let err = Error::new(
             ErrorCode::SignerFailed,
-            "signer `ssh-keygen` exited 1: sign_and_send_pubkey: no mutual signature supported \
-             for /Users/r/.ssh/id_rsa",
+            "signer `approve-sign` exited 1: the bunker refused the request \
+             for /Users/r/.config/nostr/bunker.json",
         )
-        .with_detail(ErrorDetail::File("/Users/r/.ssh/id_rsa".to_string()));
+        .with_detail(ErrorDetail::File("/Users/r/.config/nostr/bunker.json".to_string()));
         let safe = r.sanitize(err);
         assert_eq!(safe.code, ErrorCode::SignerFailed);
-        assert!(!safe.message.contains("ssh-keygen"), "{}", safe.message);
-        assert!(!safe.message.contains("id_rsa"), "{}", safe.message);
+        assert!(!safe.message.contains("approve-sign"), "{}", safe.message);
+        assert!(!safe.message.contains("bunker.json"), "{}", safe.message);
         assert!(safe.details.is_empty());
     }
 

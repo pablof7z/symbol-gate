@@ -409,6 +409,7 @@ mod tests {
     pub(super) fn sample_policy(config: &ExtractorConfig) -> Policy {
         Policy {
             include_test_code: false,
+            reviewable: Default::default(),
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-test".into(),
             normalization_version: crate::canonical::NORMALIZATION_VERSION,

@@ -558,7 +558,19 @@ fn the_whole_review_loop_runs_from_json_output_alone() {
     let started = repo.run(&["--json", "review", "start"]).expect_ok().result();
     assert_eq!(started["approval_kind"], "baseline");
     assert_eq!(started["current_surface_digest"], surface_digest.as_str());
-    assert_eq!(started["items"].as_array().unwrap().len(), base_nodes().len());
+    // One fewer item than nodes: the parameter is extracted, signed, and
+    // navigable, but it is not separately approvable — it is folded into the
+    // callable that declares it, where it is what makes that callable judgeable.
+    assert_eq!(started["items"].as_array().unwrap().len(), base_nodes().len() - 1);
+    let folded: Vec<&str> = started["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["members"].as_array())
+        .flatten()
+        .filter_map(|member| member["name"].as_str())
+        .collect();
+    assert_eq!(folded, vec!["input"], "the parameter must arrive on its callable, not vanish");
     assert_eq!(started["readiness"]["ready"], false);
 
     let listed = repo.run(&["--json", "review", "list"]).expect_ok().result();

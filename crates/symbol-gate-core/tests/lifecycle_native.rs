@@ -80,6 +80,7 @@ impl Fixture {
 
         let mut policy = Policy {
             include_test_code: false,
+        reviewable: Default::default(),
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-lifecycle-test".into(),
             normalization_version: NORMALIZATION_VERSION,

@@ -1,5 +1,7 @@
 //! The exact difference between the signed surface and the current surface.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
@@ -34,8 +36,15 @@ pub struct DiffItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<CanonicalNode>,
     /// Names of the canonical fields that differ, sorted; empty unless `Changed`.
+    ///
+    /// `members` appears here when the symbol reopened only because something
+    /// beneath it moved, so a client can say why a callable whose own fields are
+    /// unchanged is being reviewed again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed_fields: Vec<String>,
+    /// Non-reviewable symbols beneath this one that moved, in canonical order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<MemberChange>,
     /// Digest over this item's exact operation, key, and before/after content.
     ///
     /// An approval decision applies only to this digest.
@@ -66,16 +75,110 @@ impl DiffItem {
 
     /// Compute the item digest and derive the item id from it.
     pub fn finalize(mut self) -> Result<Self> {
+        // Members are part of what this approval covers: approving a callable
+        // approves the signature it now has, so a parameter moving must drop a
+        // prior approval of its callable.
         let digest = crate::canonical::digest_of(&serde_json::json!({
             "operation": self.operation,
             "symbol_key": self.symbol_key,
             "before": self.before,
             "after": self.after,
+            "members": self.members,
         }))?;
         self.id = Self::id_for_digest(&digest);
         self.digest = digest;
         Ok(self)
     }
+}
+
+/// Whether a symbol is separately approvable.
+///
+/// A trait so `diff` need not depend on `policy`, and so a caller with a
+/// different rule — a test, a client with its own view — can supply one.
+pub trait Reviewable {
+    /// Whether this symbol gets its own review item.
+    fn includes(&self, node: &CanonicalNode) -> bool;
+}
+
+/// Every symbol is separately approvable.
+///
+/// The behaviour before review narrowing, kept so `compute` stays meaningful
+/// for callers that have no policy in hand.
+pub struct EverythingReviewable;
+
+impl Reviewable for EverythingReviewable {
+    fn includes(&self, _node: &CanonicalNode) -> bool {
+        true
+    }
+}
+
+impl Reviewable for crate::policy::ReviewablePolicy {
+    fn includes(&self, node: &CanonicalNode) -> bool {
+        crate::policy::ReviewablePolicy::includes(self, node)
+    }
+}
+
+/// The nearest ancestor of a symbol that is separately approvable.
+///
+/// Walks `parent_key` rather than the key's own text: a filtered-out parent is
+/// reattached elsewhere during surface construction, so key arithmetic would
+/// climb a chain that does not exist.
+fn nearest_reviewable(
+    key: &SymbolKey,
+    signed: &Surface,
+    current: &Surface,
+    reviewable: &dyn Reviewable,
+) -> Option<SymbolKey> {
+    let mut at = key.clone();
+    // Bounded: an ancestor chain shortens on every step, and a malformed
+    // surface must not be able to spin this.
+    for _ in 0..64 {
+        let node = current.get(&at).or_else(|| signed.get(&at))?;
+        let parent = node.parent_key.clone()?;
+        let owner = current.get(&parent).or_else(|| signed.get(&parent))?;
+        if reviewable.includes(owner) {
+            return Some(parent);
+        }
+        at = parent;
+    }
+    None
+}
+
+/// A placeholder used only to move a `DiffItem` out for re-finalization.
+fn placeholder() -> DiffItem {
+    DiffItem {
+        id: String::new(),
+        operation: DiffOp::Changed,
+        symbol_key: SymbolKey::new(""),
+        before: None,
+        after: None,
+        changed_fields: Vec::new(),
+        members: Vec::new(),
+        digest: String::new(),
+    }
+}
+
+/// One non-reviewable symbol that moved, reported on its reviewable ancestor.
+///
+/// A reviewer told only that a callable changed would re-read the whole
+/// signature hunting for the one argument that moved. This names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberChange {
+    /// What happened to the member.
+    pub operation: DiffOp,
+    /// The member's own canonical key, unchanged.
+    pub symbol_key: SymbolKey,
+    /// The member's declared name.
+    pub name: String,
+    /// The signed member, absent for an addition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<CanonicalNode>,
+    /// The current member, absent for a removal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<CanonicalNode>,
+    /// Canonical fields that differ, sorted; empty unless `Changed`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_fields: Vec<String>,
 }
 
 /// Every difference between two surfaces, in canonical key order.
@@ -91,6 +194,88 @@ impl SurfaceDiff {
     /// Child changes never mark an unchanged parent changed: each node's
     /// canonical content is independent of its children.
     pub fn compute(signed: &Surface, current: &Surface) -> Result<SurfaceDiff> {
+        Self::compute_reviewable(signed, current, &EverythingReviewable)
+    }
+
+    /// Derive review work, folding non-reviewable symbols into their ancestors.
+    ///
+    /// A symbol the policy does not make separately approvable produces no item.
+    /// Its change is attributed to the nearest ancestor that *is* approvable,
+    /// which becomes a changed item carrying it as a member — so the change is
+    /// still reviewed, still signed, and read where it means something.
+    ///
+    /// A non-reviewable symbol with no reviewable ancestor keeps its own item.
+    /// Silently dropping it would be a change nobody ever sees, and the case is
+    /// real: a workspace can hold methods whose implemented type is foreign and
+    /// therefore absent, leaving genuinely public API with nowhere to attach.
+    pub fn compute_reviewable(
+        signed: &Surface,
+        current: &Surface,
+        reviewable: &dyn Reviewable,
+    ) -> Result<SurfaceDiff> {
+        let raw = Self::compute_flat(signed, current)?;
+        let mut owned: BTreeMap<SymbolKey, Vec<MemberChange>> = BTreeMap::new();
+        let mut items: Vec<DiffItem> = Vec::new();
+
+        for item in raw.items {
+            let node = item.after.as_ref().or(item.before.as_ref());
+            let is_reviewable = node.is_none_or(|node| reviewable.includes(node));
+            if is_reviewable {
+                items.push(item);
+                continue;
+            }
+            match nearest_reviewable(&item.symbol_key, signed, current, reviewable) {
+                Some(owner) => owned.entry(owner).or_default().push(MemberChange {
+                    operation: item.operation,
+                    name: node.map(|n| n.name.clone()).unwrap_or_default(),
+                    symbol_key: item.symbol_key,
+                    before: item.before,
+                    after: item.after,
+                    changed_fields: item.changed_fields,
+                }),
+                // Nothing to attach to. Keeping the item is the only way the
+                // change stays visible at all.
+                None => items.push(item),
+            }
+        }
+
+        // An owner with members but no item of its own reopened solely because
+        // something beneath it moved.
+        for (owner, mut members) in owned {
+            members.sort_by(|a, b| a.symbol_key.cmp(&b.symbol_key));
+            match items.iter_mut().find(|item| item.symbol_key == owner) {
+                Some(item) => {
+                    item.members = members;
+                    if !item.changed_fields.is_empty() {
+                        item.changed_fields.push("members".into());
+                        item.changed_fields.sort();
+                    }
+                    *item = std::mem::replace(item, placeholder()).finalize()?;
+                }
+                None => {
+                    let node = current.get(&owner).or_else(|| signed.get(&owner));
+                    items.push(
+                        DiffItem {
+                            id: String::new(),
+                            operation: DiffOp::Changed,
+                            symbol_key: owner.clone(),
+                            before: signed.get(&owner).cloned(),
+                            after: node.cloned(),
+                            changed_fields: vec!["members".into()],
+                            members,
+                            digest: String::new(),
+                        }
+                        .finalize()?,
+                    );
+                }
+            }
+        }
+
+        items.sort_by(|a, b| (&a.symbol_key, a.operation).cmp(&(&b.symbol_key, b.operation)));
+        Ok(SurfaceDiff { items })
+    }
+
+    fn compute_flat(signed: &Surface, current: &Surface) -> Result<SurfaceDiff> {
         let mut items = Vec::with_capacity(current.len());
 
         for after in &current.nodes {
@@ -103,6 +288,7 @@ impl SurfaceDiff {
                         before: None,
                         after: Some(after.clone()),
                         changed_fields: Vec::new(),
+                        members: Vec::new(),
                         digest: String::new(),
                     }
                     .finalize()?,
@@ -118,6 +304,7 @@ impl SurfaceDiff {
                         before: Some(before.clone()),
                         after: Some(after.clone()),
                         changed_fields: changed_fields(before, after),
+                        members: Vec::new(),
                         digest: String::new(),
                     }
                     .finalize()?,
@@ -136,6 +323,7 @@ impl SurfaceDiff {
                         before: Some(before.clone()),
                         after: None,
                         changed_fields: Vec::new(),
+                        members: Vec::new(),
                         digest: String::new(),
                     }
                     .finalize()?,

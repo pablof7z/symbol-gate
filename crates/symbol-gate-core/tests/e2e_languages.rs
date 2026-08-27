@@ -26,7 +26,7 @@ use symbol_gate_core::diff::{DiffOp, SurfaceDiff};
 use symbol_gate_core::error::{ErrorCode, ErrorDetail};
 use symbol_gate_core::extractor::presets::{RUST_PRESET, TYPESCRIPT_PRESET};
 use symbol_gate_core::onboarding::{init, InitOptions};
-use symbol_gate_core::policy::LabelBinding;
+use symbol_gate_core::policy::{LabelBinding, ReviewablePolicy};
 use symbol_gate_core::review::{Completeness, ReviewItem, ReviewSession};
 use symbol_gate_core::scan::ScanResult;
 use k256::schnorr::SigningKey;
@@ -613,7 +613,22 @@ fn section_8_1(lang: &Lang) {
 
     // The session is derivable, and the baseline signs and verifies.
     let session = repo.session();
-    assert_eq!(session.items.len(), scan.surface.len(), "a baseline reviews every symbol");
+    // A baseline reviews every *reviewable* symbol. Parameters and variants are
+    // extracted and signed but not separately approvable, so they arrive folded
+    // into the callable or enum that declares them.
+    let reviewable = scan
+        .surface
+        .nodes
+        .iter()
+        .filter(|node| ReviewablePolicy::default().includes(node))
+        .count();
+    assert_eq!(session.items.len(), reviewable, "a baseline reviews every reviewable symbol");
+    let folded: usize = session.items.iter().map(|item| item.members.len()).sum();
+    assert_eq!(
+        session.items.len() + folded,
+        scan.surface.len(),
+        "every symbol is either its own item or folded into one; none may vanish"
+    );
     assert!(session.items.iter().all(|i| i.operation == DiffOp::Added));
 
     repo.adopt();
@@ -653,18 +668,38 @@ fn section_8_2(lang: &Lang) {
 
     let session = repo.session();
 
-    // One item per added declaration, and nothing else added.
+    // One item per added *reviewable* declaration. A parameter or variant is
+    // extracted and signed but folded into its declaring symbol, so it appears
+    // as that item's member rather than as a row of its own — the added set is
+    // the union, and nothing may be lost between the two.
+    let mut reached: Vec<String> = item_keys(&session, DiffOp::Added);
+    for item in &session.items {
+        reached.extend(
+            item.members
+                .iter()
+                .filter(|m| m.operation == DiffOp::Added)
+                .map(|m| m.symbol_key.to_string()),
+        );
+    }
+    reached.sort();
+    reached.dedup();
+    let mut expected: Vec<String> =
+        lang.added_by_add_symbols.iter().map(|k| k.to_string()).collect();
+    expected.sort();
     assert_eq!(
-        item_keys(&session, DiffOp::Added),
-        lang.added_by_add_symbols.iter().map(|k| k.to_string()).collect::<Vec<_>>(),
-        "[{}] added items do not match the fixture's added declarations",
+        reached, expected,
+        "[{}] added declarations must each reach review, as an item or as a member",
         lang.id
     );
     assert!(item_keys(&session, DiffOp::Removed).is_empty());
 
-    // Each is placed under its real source parent — never under an invented one.
+    // Each reviewable addition is placed under its real source parent — never
+    // under an invented one.
     for key in lang.added_by_add_symbols {
-        let item = item_for(&session, key);
+        let Some(item) = session.items.iter().find(|i| i.symbol_key.as_str() == *key) else {
+            // Folded into its declaring symbol; checked as a member below.
+            continue;
+        };
         assert_eq!(item.operation, DiffOp::Added);
         for ancestor in &item.ancestors {
             assert!(
@@ -676,31 +711,37 @@ fn section_8_2(lang: &Lang) {
         }
     }
 
-    // An enum that gained a variant is itself untouched: a node's canonical
-    // content never mentions its children.
-    assert!(
-        !session.items.iter().any(|i| i.symbol_key.as_str() == lang.enum_gaining_variant),
-        "[{}] adding a variant reopened its enum `{}`",
-        lang.id,
-        lang.enum_gaining_variant
-    );
+    // A variant and a parameter are folded into the symbol that declares them,
+    // which is the one thing a reviewer approves. This is the rule the suite was
+    // originally written against inverted: it used to require that adding a
+    // variant left its enum untouched, because the variant was its own item.
+    // With members, the enum is the item and the variant is what it carries —
+    // one decision per edit either way, made where the name means something.
+    for (owner, child) in
+        [(lang.enum_gaining_variant, None), (lang.callable_gaining_parameter, Some(lang.parameter_gained))]
+    {
+        let item = item_for(&session, owner);
+        match child {
+            Some(child) => {
+                assert!(
+                    item.members.iter().any(|m| m.symbol_key.as_str() == child),
+                    "[{}] `{child}` must arrive as a member of `{owner}`, not vanish",
+                    lang.id
+                );
+                assert!(
+                    !session.items.iter().any(|i| i.symbol_key.as_str() == child),
+                    "[{}] `{child}` must not also be its own item",
+                    lang.id
+                );
+            }
+            None => assert!(
+                !item.members.is_empty(),
+                "[{}] `{owner}` gained a variant, which must arrive as a member",
+                lang.id
+            ),
+        }
+    }
 
-    // The callable that gained a parameter produces the parameter as its own item.
-    assert_eq!(item_for(&session, lang.parameter_gained).operation, DiffOp::Added);
-
-    // And the callable it was added to is itself untouched, exactly as the
-    // variant case above. "Adding an enum variant or a parameter produces
-    // exactly one review item — the child — and leaves the parent unchanged"
-    // now holds for both halves; it did not when this suite was first written.
-    assert!(
-        !session
-            .items
-            .iter()
-            .any(|i| i.symbol_key.as_str() == lang.callable_gaining_parameter),
-        "[{}] adding a parameter reopened its callable `{}`",
-        lang.id,
-        lang.callable_gaining_parameter
-    );
 }
 
 #[test]
@@ -913,23 +954,32 @@ fn assert_parameter_only(lang: &Lang, mutation: &str, expect: &[(&str, DiffOp)])
     repo.apply(mutation);
 
     let session = repo.session();
-    for (key, operation) in expect {
-        let item = item_for(&session, key);
-        assert_eq!(item.operation, *operation, "[{}] `{mutation}` on `{key}`", lang.id);
-        assert!(
-            key.starts_with(lang.callable_gaining_parameter),
-            "[{}] the reopened parameter must sit under its callable",
-            lang.id
-        );
-    }
+
+    // A parameter is not separately approvable: the callable that declares it is
+    // the review item, and the parameter arrives as one of its members. That is
+    // the whole point — approving the callable approves the signature it now
+    // has, and one edit produces one decision instead of two.
+    let item = item_for(&session, lang.callable_gaining_parameter);
+    assert_eq!(
+        item.operation,
+        DiffOp::Changed,
+        "[{}] `{mutation}` must reopen the declaring callable",
+        lang.id
+    );
+
+    let mut moved: Vec<(String, DiffOp)> =
+        item.members.iter().map(|m| (m.symbol_key.to_string(), m.operation)).collect();
+    moved.sort();
+    let mut wanted: Vec<(String, DiffOp)> =
+        expect.iter().map(|(k, op)| (k.to_string(), *op)).collect();
+    wanted.sort();
+    assert_eq!(moved, wanted, "[{}] `{mutation}` member set", lang.id);
 
     // Nothing else moved, so every other approval is retained.
-    let mut expected: Vec<String> = expect.iter().map(|(k, _)| k.to_string()).collect();
-    expected.sort();
     assert_eq!(
         all_item_keys(&session),
-        expected,
-        "[{}] `{mutation}` reopened more than the parameter",
+        vec![lang.callable_gaining_parameter.to_string()],
+        "[{}] `{mutation}` reopened more than the declaring callable",
         lang.id
     );
 }
@@ -961,16 +1011,21 @@ fn section_8_6_fields(lang: &Lang) {
     repo.adopt();
     repo.apply("retype-parameter");
     let session = repo.session();
-    let item = item_for(&session, lang.parameter_retyped);
+    let item = item_for(&session, lang.callable_gaining_parameter);
+    let member = item
+        .members
+        .iter()
+        .find(|m| m.symbol_key.as_str() == lang.parameter_retyped)
+        .unwrap_or_else(|| panic!("[{}] the retyped parameter is not a member", lang.id));
     assert!(
-        item.changed_fields.contains(&"shape.declared_type".to_string()),
+        member.changed_fields.contains(&"shape.declared_type".to_string()),
         "[{}] a retyped parameter must name its declared type: {:?}",
         lang.id,
-        item.changed_fields
+        member.changed_fields
     );
     assert_ne!(
-        item.before.as_ref().unwrap().shape.declared_type,
-        item.after.as_ref().unwrap().shape.declared_type
+        member.before.as_ref().unwrap().shape.declared_type,
+        member.after.as_ref().unwrap().shape.declared_type
     );
 }
 

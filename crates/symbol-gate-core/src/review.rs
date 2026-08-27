@@ -97,6 +97,14 @@ pub struct ReviewItem {
     /// Canonical fields that differ, sorted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed_fields: Vec<String>,
+    /// Non-reviewable symbols beneath this one that moved.
+    ///
+    /// A parameter or variant is not separately approvable, so its change is
+    /// reported here on the symbol that is. Approving this item approves them:
+    /// they are folded into its digest, so a prior approval does not survive a
+    /// member moving.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<crate::diff::MemberChange>,
     /// Actual unchanged ancestors, nearest parent first.
     pub ancestors: Vec<AncestorContext>,
     /// The digest an approval binds to.
@@ -547,6 +555,7 @@ pub fn item_from_diff(
         before: diff_item.before.clone(),
         after: diff_item.after.clone(),
         changed_fields: diff_item.changed_fields.clone(),
+        members: diff_item.members.clone(),
         ancestors,
         digest: diff_item.digest.clone(),
         completeness,
@@ -606,6 +615,7 @@ mod tests {
             before: None,
             after: Some(after.clone()),
             changed_fields: Vec::new(),
+            members: Vec::new(),
             digest: String::new(),
         }
         .finalize()
@@ -621,6 +631,7 @@ mod tests {
             before: Some(before.clone()),
             after: Some(after.clone()),
             changed_fields: vec!["summary".into()],
+            members: Vec::new(),
             digest: String::new(),
         }
         .finalize()
@@ -636,6 +647,7 @@ mod tests {
             before: Some(before.clone()),
             after: None,
             changed_fields: Vec::new(),
+            members: Vec::new(),
             digest: String::new(),
         }
         .finalize()

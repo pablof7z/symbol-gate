@@ -250,6 +250,9 @@ pub fn verify(
 
     // 9. The comparison the whole product exists for.
     if scan_result.surface_digest != state.statement.surface_sha256 {
+        // Deliberately the flat diff: verification reports every symbol that
+        // differs from what was signed. Review narrowing decides who approves a
+        // change, never whether a mismatch is reported.
         let diff = SurfaceDiff::compute(&state.surface, &scan_result.surface)?;
         return Err(surface_mismatch_error(
             &mismatch_report(&diff),
@@ -519,6 +522,7 @@ mod tests {
             before: None,
             after: None,
             changed_fields: fields.iter().map(|f| (*f).to_string()).collect(),
+            members: Vec::new(),
             digest: String::new(),
         }
     }
@@ -526,6 +530,7 @@ mod tests {
     fn policy(root_dir: &str) -> Policy {
         Policy {
             include_test_code: false,
+            reviewable: Default::default(),
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-verify-test".into(),
             normalization_version: NORMALIZATION_VERSION,

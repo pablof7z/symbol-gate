@@ -426,3 +426,149 @@ describe("Inspector — labels", () => {
     expect(renderLabels.mock.calls[0]?.[0]).toMatchObject({ editable: false });
   });
 });
+
+describe("Inspector — why a symbol carries no decision", () => {
+  /** The unchanged, public context row, made private and left non-reviewable. */
+  function privateContext(): InspectorSubject {
+    const node = nodeForKey(edgeCases, CONTEXT);
+    expect(node.item_id).toBeNull();
+    return { kind: "node", node: { ...node, visibility: "private" }, item: null };
+  }
+
+  /**
+   * What `GET /symbol` answers for a parameter: folded into its callable, so no
+   * row, no `item_id`, and the decision taken on the declaration that owns it.
+   */
+  function member(): InspectorSubject {
+    const node = nodeForKey(rustNip29, PARAM_RELAY);
+    expect(node.kind).toBe("parameter");
+    return {
+      kind: "symbol",
+      symbol: {
+        key: node.key,
+        name: node.name,
+        kind: node.kind,
+        visibility: node.visibility,
+        summary: node.summary,
+        shape: node.shape,
+        type_references: node.type_references,
+        labels: node.labels,
+        ancestors: [
+          {
+            key: "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send",
+            name: "send",
+            kind: "method",
+          },
+          {
+            key: "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest",
+            name: "PublishRequest",
+            kind: "struct",
+          },
+        ],
+        source: "current",
+        in_projection: false,
+        item_id: null,
+        extended_documentation: null,
+        doc_links: [],
+      },
+      item: null,
+    };
+  }
+
+  it("says a non-public symbol is not up for review, and says so by visibility", () => {
+    render(<Inspector subject={privateContext()} />);
+
+    const line = screen.getByTestId("inspector-read-only");
+    expect(line).toHaveTextContent("Not up for review. Declared private.");
+    // The reason is the declared visibility, never a claim about what changed.
+    expect(line).not.toHaveTextContent(/unchanged/i);
+  });
+
+  it("leads with the absence rather than burying it under the facts", () => {
+    render(<Inspector subject={privateContext()} />);
+
+    const review = screen.getByTestId("inspector-review");
+    expect(review.firstElementChild).toBe(screen.getByTestId("inspector-read-only"));
+  });
+
+  it("states the visibility once, not again as a canonical fact", () => {
+    render(<Inspector subject={privateContext()} />);
+
+    expect(screen.getByTestId("inspector-read-only")).toHaveTextContent("private");
+    // Visibility is this node's only fact row, so promoting it to the absence
+    // line empties the list entirely rather than saying `private` twice.
+    expect(screen.queryByTestId("symbol-facts")).not.toBeInTheDocument();
+  });
+
+  it("keeps the unchanged wording for a public symbol that simply did not move", () => {
+    expect(nodeForKey(edgeCases, CONTEXT).visibility).toBe("public");
+    render(<Inspector subject={nodeSubject(edgeCases, CONTEXT)} />);
+
+    expect(screen.getByTestId("inspector-read-only")).toHaveTextContent(
+      "Unchanged context. Nothing to decide here.",
+    );
+    // Visibility is not what makes this one read-only, so it stays a fact.
+    expect(visibleText(screen.getByTestId("symbol-facts"))).toMatch(/visibility/);
+  });
+
+  it("points a member at the declaration its decision was taken on", () => {
+    render(<Inspector subject={member()} />);
+
+    const line = screen.getByTestId("inspector-read-only");
+    expect(line).toHaveTextContent("Decided on send.");
+    // Not the out-of-projection wording: a member *is* covered by this review.
+    expect(line).not.toHaveTextContent("Not part of the current review.");
+  });
+
+  it("falls back to the generic wording when the payload names no owner", () => {
+    const node = nodeForKey(rustNip29, PARAM_RELAY);
+    render(
+      <Inspector subject={{ kind: "node", node: { ...node, item_id: null }, item: null }} />,
+    );
+
+    expect(screen.getByTestId("inspector-read-only")).toHaveTextContent(
+      "Decided on the declaration it belongs to.",
+    );
+  });
+
+  it("leaves a reviewable symbol untouched — no absence line, decisions intact", () => {
+    const renderDecisions = vi.fn(() => <button type="button">Approve</button>);
+    render(<Inspector subject={nodeSubject(edgeCases, MANY)} slots={{ renderDecisions }} />);
+
+    expect(screen.queryByTestId("inspector-read-only")).not.toBeInTheDocument();
+    expect(renderDecisions).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+  });
+
+  it("still offers notes on a symbol nobody can approve", () => {
+    render(
+      <Inspector
+        subject={privateContext()}
+        slots={{ renderNotes: (context) => <div>{context.symbolKey}</div> }}
+      />,
+    );
+
+    // A note is repository state keyed by symbol key, not by review item, so it
+    // is available for every symbol the reviewer can select.
+    expect(screen.getByRole("tab", { name: "Notes" })).toBeInTheDocument();
+  });
+
+  it("renders no approval control on any path where there is no item", () => {
+    const subjects: InspectorSubject[] = [
+      privateContext(),
+      member(),
+      nodeSubject(edgeCases, CONTEXT),
+      { kind: "symbol", symbol: outOfProjection(), item: null },
+      { kind: "empty" },
+    ];
+
+    for (const subject of subjects) {
+      const renderDecisions = vi.fn(() => <button type="button">Approve</button>);
+      const { unmount } = render(<Inspector subject={subject} slots={{ renderDecisions }} />);
+
+      expect(renderDecisions).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+});

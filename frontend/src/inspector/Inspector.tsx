@@ -145,6 +145,12 @@ interface Resolved {
   labels: string[];
   /** Non-null only when the tree does not already show the ancestry. */
   ancestors: SymbolAncestor[] | null;
+  /**
+   * Name of the declaration this symbol was declared inside, when the payload
+   * carries it. Only a member's absence statement uses it, to name the row the
+   * decision was taken on instead.
+   */
+  owner: string | null;
   inProjection: boolean;
   /** From the current surface rather than the approved one. */
   current: boolean;
@@ -171,6 +177,9 @@ function resolveSubject(subject: InspectorSubject): Resolved | null {
       // panel repeating them would be the duplicated qualified path the design
       // rules out.
       ancestors: null,
+      // A row carries only its parent's key, and the panel cannot resolve a key
+      // to a name without reading the session it deliberately does not read.
+      owner: null,
       inProjection: true,
       current: node.presence === "current",
       item: subject.item ?? null,
@@ -192,6 +201,7 @@ function resolveSubject(subject: InspectorSubject): Resolved | null {
     // Outside the projection there is no hierarchy on screen to read the
     // ancestry from, so showing it is the only way to disambiguate the name.
     ancestors: symbol.in_projection ? null : symbol.ancestors,
+    owner: symbol.ancestors[0]?.name ?? null,
     inProjection: symbol.in_projection,
     current: symbol.source === "current",
     item: subject.item ?? null,
@@ -214,6 +224,44 @@ const ROLE_LABELS: Readonly<Record<TypeRefRole, string>> = {
 /** The stored tab is a free-form string; anything unrecognised falls back. */
 function asTab(value: string): InspectorTab {
   return value === "notes" ? "notes" : "review";
+}
+
+/** Kinds the wire folds into the declaration that owns them (`MemberView`). */
+const MEMBER_KINDS: readonly SymbolKind[] = ["parameter", "enum_variant"];
+
+/**
+ * Why the selected symbol has no decision, said in one line.
+ *
+ * A reviewer must never have to infer this from a missing button. The reasons
+ * are not interchangeable: a member is decided elsewhere and always will be, a
+ * reference is outside this review entirely, and an unchanged row simply did
+ * not move — three different answers to "will I ever be asked about this?".
+ *
+ * Only what the payload proves. `REVIEW-API.md` guarantees a member carries no
+ * `item_id` and that every decision concerning it is taken on its owner's row,
+ * and `in_projection` is stated outright. Visibility is **not** such a proof:
+ * `exclude_non_public` is a policy field the wire never sends — `PolicyState`
+ * carries a digest and nothing else — and `typescript-app.json` ships a
+ * `private` node with `reviewable: true`, so private does not imply excluded.
+ * The private line therefore states visibility beside the absence rather than
+ * as its cause, and earns its place by moving that fact out of the fact list
+ * and up to where the decision would have been.
+ */
+function absenceReason(resolved: Resolved): { text: string; statesVisibility: boolean } {
+  const plain = (text: string) => ({ text, statesVisibility: false });
+
+  if (MEMBER_KINDS.includes(resolved.symbolKind)) {
+    return plain(
+      resolved.owner === null
+        ? "Decided on the declaration it belongs to."
+        : `Decided on ${resolved.owner}.`,
+    );
+  }
+  if (!resolved.inProjection) return plain("Not part of the current review.");
+  if (resolved.visibility === "private") {
+    return { text: "Not up for review. Declared private.", statesVisibility: true };
+  }
+  return plain("Unchanged context. Nothing to decide here.");
 }
 
 const ROLE_ORDER: readonly TypeRefRole[] = [
@@ -306,10 +354,27 @@ export function Inspector({
 
   // A field the change table already carries must not appear again below it.
   const changedFields = new Set((item?.changes ?? []).map((change) => change.field));
-  const facts = symbolFacts(resolved, navigation, changedFields);
+  const absence = item === null ? absenceReason(resolved) : null;
+  // When the absence line names visibility, the fact row below it would be the
+  // same fact twice — one line apart.
+  const facts = symbolFacts(
+    resolved,
+    navigation,
+    changedFields,
+    absence?.statesVisibility ?? false,
+  );
 
   const reviewContent = (
     <div className="space-y-4" data-testid="inspector-review">
+      {absence !== null ? (
+        <p
+          className="text-[0.75rem] text-[hsl(var(--sg-secondary))]"
+          data-testid="inspector-read-only"
+        >
+          {absence.text}
+        </p>
+      ) : null}
+
       <SymbolDocs
         extended={resolved.extendedDocumentation}
         links={resolved.docLinks}
@@ -336,22 +401,13 @@ export function Inspector({
         </section>
       ) : null}
 
-      {item === null ? (
-        <p
-          className="text-[0.6875rem] text-[hsl(var(--sg-muted))]"
-          data-testid="inspector-read-only"
-        >
-          {resolved.inProjection
-            ? "Unchanged context. Nothing to decide here."
-            : "Not part of the current review."}
-        </p>
-      ) : (
-        slots?.renderDecisions?.({
-          item,
-          symbolKey: resolved.key,
-          symbolName: resolved.name,
-        })
-      )}
+      {item === null
+        ? null
+        : slots?.renderDecisions?.({
+            item,
+            symbolKey: resolved.key,
+            symbolName: resolved.name,
+          })}
     </div>
   );
 
@@ -431,12 +487,15 @@ const ROLE_FIELDS: Readonly<Record<TypeRefRole, string | null>> = {
  *
  * `changedFields` removes anything the before/after table above already states.
  * The change is the fact worth reading; repeating the current value under it
- * would be the same fact twice.
+ * would be the same fact twice. `visibilityStated` does the same for the
+ * absence line, which promotes visibility to the top of the panel when it is
+ * what distinguishes this symbol from a reviewable one.
  */
 function symbolFacts(
   resolved: Resolved,
   navigation: { resolveType: TypeResolver; onNavigateToSymbol?: (key: string) => void },
   changedFields: ReadonlySet<string>,
+  visibilityStated: boolean,
 ): React.ReactNode[] {
   const rows: React.ReactNode[] = [];
   const { shape, inProjection } = resolved;
@@ -444,7 +503,7 @@ function symbolFacts(
     field !== null && (changedFields.has(field) || changedFields.has("resolved_type_references"));
 
   const visibility = visibilityLabel(resolved.visibility);
-  if (visibility !== null && !changedFields.has("visibility")) {
+  if (visibility !== null && !visibilityStated && !changedFields.has("visibility")) {
     rows.push(
       <FactRow key="visibility" label="visibility">
         <span className="font-mono">{visibility}</span>

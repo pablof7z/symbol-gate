@@ -15,10 +15,11 @@
 //!    module by another route.
 
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use symbol_gate_core::error::{Error, ErrorCode, ErrorDetail};
+use symbol_gate_core::scan::ScanResult;
 use symbol_gate_core::store::{self, UserPaths};
 use symbol_gate_core::symbol::SymbolKey;
 use symbol_gate_core::workspace::{SignOptions, Workspace};
@@ -101,6 +102,20 @@ pub struct WorkspaceEngine {
     /// Cleared once consumed, so one issued event authorizes exactly one
     /// approval and a replayed event is refused like any other unissued one.
     prepared: Mutex<Option<symbol_gate_core::workspace::PreparedSignature>>,
+    /// The scan the most recent capture was derived from.
+    ///
+    /// Extraction is the expensive half of a capture: it runs every configured
+    /// indexer over every in-scope file, which is seconds on a small repository
+    /// and minutes on a large one. A decision only rewrites the user-local
+    /// session file, so the surface it was derived from is still the surface —
+    /// and re-extracting to learn that would put a full scan behind every click
+    /// in the review UI.
+    ///
+    /// Reused only when the persisted session still names this scan's surface
+    /// digest, which is the same agreement a freshly scanned capture checks.
+    /// `rescan` never consults it, so freshness stays exactly one explicit
+    /// request away, and `/sign`'s mandatory rescan is untouched.
+    scan: Mutex<Option<Arc<ScanResult>>>,
 }
 
 impl WorkspaceEngine {
@@ -147,6 +162,7 @@ impl WorkspaceEngine {
             user,
             redactor,
             prepared: Mutex::new(None),
+            scan: Mutex::new(None),
         })
     }
 
@@ -167,6 +183,40 @@ impl WorkspaceEngine {
     /// afterwards would strand the reviewer for no protection.
     fn lock(&self) -> MutexGuard<'_, Workspace> {
         self.workspace.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Capture with a fresh extraction, then remember the scan it produced.
+    ///
+    /// The route for anything that may have moved the surface: `rescan`, whose
+    /// whole meaning is a re-derivation, and `set_labels`, which rewrites the
+    /// policy the surface is filtered by.
+    fn capture_scanned(&self, workspace: &Workspace, force: bool) -> Result<EngineSnapshot> {
+        self.remember(capture(workspace, force, None))
+    }
+
+    /// Capture without extracting, when the cached scan still describes the
+    /// session.
+    ///
+    /// The route for a change that only rewrites the session file — every
+    /// review decision — and for an ordinary read. `capture` still checks the
+    /// session against the scan and falls back to extracting when they do not
+    /// agree, so this is a shortcut through the work, never around the check.
+    fn capture_decided(&self, workspace: &Workspace) -> Result<EngineSnapshot> {
+        let reuse = self.cached_scan();
+        self.remember(capture(workspace, false, reuse))
+    }
+
+    /// Sanitize a capture, cache the scan it used, and hand back the snapshot.
+    fn remember(&self, captured: Result<Captured>) -> Result<EngineSnapshot> {
+        let captured = self.sanitize(captured)?;
+        *self.scan.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some(Arc::clone(&captured.scan));
+        Ok(captured.snapshot)
+    }
+
+    /// The scan the last capture used, if there has been one.
+    fn cached_scan(&self) -> Option<Arc<ScanResult>> {
+        self.scan.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
     /// Strip absolute paths and raw signer output out of a core error.
@@ -193,13 +243,25 @@ impl WorkspaceEngine {
 /// again rather than returning a pair it cannot vouch for.
 ///
 /// `force` re-derives before the first look, which is what `rescan` means.
-fn capture(workspace: &Workspace, force: bool) -> Result<EngineSnapshot> {
+///
+/// `reuse` offers the scan a previous capture produced. It is taken only when
+/// the persisted session names its surface digest, so a reused capture proves
+/// the same agreement a scanned one does. Passing `None` is what `rescan`
+/// means: extract, whatever the engine has cached.
+fn capture(
+    workspace: &Workspace,
+    force: bool,
+    mut reuse: Option<Arc<ScanResult>>,
+) -> Result<Captured> {
     let mut refresh = force;
     for _ in 0..MAX_CAPTURE_ATTEMPTS {
         if refresh {
             workspace.refresh_session()?;
         }
-        let scan = workspace.scan()?;
+        let scan = match reusable(workspace, reuse.as_ref())? {
+            Some(scan) => scan,
+            None => Arc::new(workspace.scan()?),
+        };
         let approved_state = workspace.approved()?;
         let session = workspace.session()?;
 
@@ -247,7 +309,7 @@ fn capture(workspace: &Workspace, force: bool) -> Result<EngineSnapshot> {
             // fields here would mean inventing them. `changed_since_signed` is
             // the honest signal, and it is the one that blocks signing.
             let policy = PolicyStatus {
-                digest: scan.policy_digest,
+                digest: scan.policy_digest.clone(),
                 changed_since_signed: policy_changed,
                 changed_fields: Vec::new(),
                 // The live policy, not the signed one. The signed policy is not
@@ -257,8 +319,16 @@ fn capture(workspace: &Workspace, force: bool) -> Result<EngineSnapshot> {
                 reviewable: workspace.policy().reviewable.clone(),
             };
 
-            return Ok(EngineSnapshot { session, current: scan.surface, approved, policy });
+            let snapshot =
+                EngineSnapshot { session, current: scan.surface.clone(), approved, policy };
+            return Ok(Captured { snapshot, scan });
         }
+        // Carried into the re-derivation rather than dropped. `refresh_session`
+        // extracts too, and when it finds the same surface this scan is that
+        // scan — `reusable` re-checks against the session it just wrote, so the
+        // only case this shortens is the one where the two agree. Dropping it
+        // would make the ordinary cold start extract three times over.
+        reuse = Some(scan);
         refresh = true;
     }
 
@@ -270,6 +340,39 @@ fn capture(workspace: &Workspace, force: bool) -> Result<EngineSnapshot> {
     ))
 }
 
+/// One consistent capture, and the scan it was derived from.
+///
+/// The scan is handed back so the engine can offer it to the next capture: a
+/// snapshot alone does not carry the surface digest and the policy digest a
+/// reuse has to be checked against.
+struct Captured {
+    /// What the caller asked for.
+    snapshot: EngineSnapshot,
+    /// The scan `snapshot` was built from, cached or freshly extracted.
+    scan: Arc<ScanResult>,
+}
+
+/// Whether an offered scan may stand in for a fresh extraction.
+///
+/// The test is the persisted session's own claim about which surface it was
+/// derived from. A session that names this digest was derived from this scan,
+/// so reusing it cannot produce a snapshot whose halves disagree — the case
+/// `capture`'s retry exists for. What it does not detect is a source edit made
+/// since the scan, which is deliberate: that is what `rescan` is for, and what
+/// `/sign`'s mandatory rescan refuses to sign without.
+fn reusable(
+    workspace: &Workspace,
+    reuse: Option<&Arc<ScanResult>>,
+) -> Result<Option<Arc<ScanResult>>> {
+    let Some(scan) = reuse else {
+        return Ok(None);
+    };
+    let Some(session) = workspace.session()? else {
+        return Ok(None);
+    };
+    Ok((session.current_surface_digest == scan.surface_digest).then(|| Arc::clone(scan)))
+}
+
 impl Engine for WorkspaceEngine {
     fn identity(&self) -> Result<RepositoryIdentity> {
         Ok(self.identity.clone())
@@ -277,24 +380,24 @@ impl Engine for WorkspaceEngine {
 
     fn snapshot(&self) -> Result<EngineSnapshot> {
         let workspace = self.lock();
-        self.sanitize(capture(&workspace, false))
+        self.capture_decided(&workspace)
     }
 
     fn rescan(&self) -> Result<EngineSnapshot> {
         let workspace = self.lock();
-        self.sanitize(capture(&workspace, true))
+        self.capture_scanned(&workspace, true)
     }
 
     fn approve(&self, item_id: &str, expect_revision: u64) -> Result<EngineSnapshot> {
         let workspace = self.lock();
         self.sanitize(workspace.approve(item_id, Some(expect_revision)))?;
-        self.sanitize(capture(&workspace, false))
+        self.capture_decided(&workspace)
     }
 
     fn unapprove(&self, item_id: &str, expect_revision: u64) -> Result<EngineSnapshot> {
         let workspace = self.lock();
         self.sanitize(workspace.unapprove(item_id, Some(expect_revision)))?;
-        self.sanitize(capture(&workspace, false))
+        self.capture_decided(&workspace)
     }
 
     fn request_feedback(
@@ -305,13 +408,13 @@ impl Engine for WorkspaceEngine {
     ) -> Result<EngineSnapshot> {
         let workspace = self.lock();
         self.sanitize(workspace.request_feedback(item_id, message, Some(expect_revision)))?;
-        self.sanitize(capture(&workspace, false))
+        self.capture_decided(&workspace)
     }
 
     fn clear_feedback(&self, item_id: &str, expect_revision: u64) -> Result<EngineSnapshot> {
         let workspace = self.lock();
         self.sanitize(workspace.clear_feedback(item_id, Some(expect_revision)))?;
-        self.sanitize(capture(&workspace, false))
+        self.capture_decided(&workspace)
     }
 
     fn label_editing_supported(&self) -> bool {
@@ -325,7 +428,10 @@ impl Engine for WorkspaceEngine {
         // old one, and scanning under it would produce a surface that disagrees
         // with the policy digest the next signature will cover.
         self.sanitize(workspace.reload_policy())?;
-        self.sanitize(capture(&workspace, false))
+        // Extracted afresh, never reused: the policy decides which symbols the
+        // surface contains, so a label change can move the surface even though
+        // no source file did.
+        self.capture_scanned(&workspace, false)
     }
 
     fn note(&self, symbol_key: &SymbolKey) -> Result<EngineNote> {

@@ -6,7 +6,7 @@
 //! ```json
 //! {
 //!   "kind": 29999,
-//!   "tags": [["symbol", "fava::BuildError"]],
+//!   "tags": [["symbol", "fava::builder::BuildError"]],
 //!   "content": "pub enum BuildError {\n    MissingDeliveryPolicy,\n}"
 //! }
 //! ```
@@ -372,7 +372,7 @@ pub fn note(paths: &RepoPaths, symbol: &str) -> Result<Option<String>> {
     match std::fs::read_to_string(paths.note_file(file)) {
         Ok(text) => Ok(Some(text)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(Error::io(&paths.note_file(file), err)),
+        Err(err) => Err(Error::io(paths.note_file(file), err)),
     }
 }
 
@@ -450,14 +450,14 @@ mod tests {
     #[test]
     fn an_appended_approval_reads_back() {
         let (_dir, paths) = repo();
-        let event = signed("fava::BuildError", "pub enum BuildError {}");
+        let event = signed("fava::builder::BuildError", "pub enum BuildError {}");
         append(&paths, &event).unwrap();
 
         let store = ApprovalStore::load(&paths).unwrap();
         assert_eq!(store.len(), 1);
-        let stored = &store.for_symbol("fava::BuildError")[0];
+        let stored = &store.for_symbol("fava::builder::BuildError")[0];
         assert_eq!(stored.event, event);
-        assert_eq!(stored.subject, "fava::BuildError");
+        assert_eq!(stored.subject, "fava::builder::BuildError");
     }
 
     /// Signing one symbol must never disturb another's evidence. A symbol

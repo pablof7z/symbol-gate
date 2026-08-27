@@ -645,17 +645,14 @@ pub fn status_for(code: ErrorCode) -> u16 {
     use ErrorCode::*;
     match code {
         InvalidArgument | Malformed => 400,
-        ItemNotFound => 404,
-        SummaryMissing | NotReadyToSign => 422,
         SignerFailed => 502,
         Io => 500,
         // Stored evidence disagrees with the current state, or the repository
         // cannot be read at all: a finding, not a fault.
-        SessionStale | SessionMissing | NoteStale | SignatureInvalid | SignerUntrusted
-        | ApprovalEvidenceInvalid | SurfaceMismatch | RepositoryMismatch | ApprovalStale
-        | NoBaseline | CoverageUncovered | CoverageDuplicateClaim | CoverageUnindexed
-        | CoverageUnsupported | ExtractionFailed | ExtractionIncomplete | PolicyInvalid
-        | PolicyChanged | NotInitialized | AlreadyInitialized | TrustedKeyMissing => 409,
+        SignatureInvalid | SignerUntrusted | ApprovalEvidenceInvalid | SurfaceMismatch
+        | CoverageUncovered | CoverageDuplicateClaim | CoverageUnindexed | CoverageUnsupported
+        | ExtractionFailed | ExtractionIncomplete | PolicyInvalid | PolicyChanged
+        | NotInitialized | AlreadyInitialized | TrustedKeyMissing => 409,
     }
 }
 
@@ -680,7 +677,7 @@ fn redact_paths(message: &str) -> String {
         if looks_absolute(token) {
             // Keep trailing punctuation: a redacted path in the middle of a
             // sentence should still read as a sentence.
-            let trimmed = token.trim_end_matches(|c: char| matches!(c, '.' | ',' | ':' | ';'));
+            let trimmed = token.trim_end_matches(['.', ',', ':', ';']);
             out.push_str(REDACTED_PATH);
             out.push_str(&token[trimmed.len()..]);
         } else {

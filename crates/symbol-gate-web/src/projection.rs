@@ -41,7 +41,7 @@ pub fn project(snapshot: &EngineSnapshot) -> Vec<TreeNode> {
 ///
 /// A node whose declared parent is absent is a root: the key is a path, not a
 /// claim that every prefix of it was declared.
-fn roots<'a>(surface: &'a Surface) -> Vec<&'a CanonicalNode> {
+fn roots(surface: &Surface) -> Vec<&CanonicalNode> {
     surface
         .nodes
         .iter()

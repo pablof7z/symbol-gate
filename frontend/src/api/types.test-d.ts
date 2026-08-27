@@ -86,7 +86,7 @@ const _visibilityCount: 6 = VISIBILITIES.length;
 const _shapeFormCount: 9 = SHAPE_FORMS.length;
 const _typeRefRoleCount: 6 = TYPE_REF_ROLES.length;
 const _detailKindCount: 5 = DETAIL_KINDS.length;
-const _coreErrorCodeCount: 27 = CORE_ERROR_CODES.length;
+const _coreErrorCodeCount: 19 = CORE_ERROR_CODES.length;
 const _webErrorCodeCount: 5 = WEB_ERROR_CODES.length;
 
 // ---------------------------------------------------------------------------

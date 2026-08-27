@@ -136,14 +136,22 @@ impl SymbolKindPolicy {
 /// Which symbols a human is asked to approve, one at a time.
 ///
 /// Separate from [`SymbolKindPolicy`], which decides what enters the surface at
-/// all. A symbol can be fully extracted, signed, and navigable while not being
-/// something anyone approves on its own line: a parameter is what makes its
-/// callable judgeable, not a separate decision, and 1,397 parameter rows on a
-/// real workspace are read less carefully rather than more.
+/// all. A symbol can be fully extracted and navigable while not being something
+/// anyone signs on its own: a parameter is what makes its callable judgeable,
+/// not a separate approval, and 1,397 parameter rows on a real workspace are
+/// read less carefully rather than more.
 ///
-/// A non-reviewable symbol's changes are attributed to its nearest reviewable
-/// ancestor, whose review item then covers them — so nothing escapes review, it
-/// moves to the thing it belongs to.
+/// # This is not the only thing that excludes a symbol
+///
+/// A parameter, a variant, a field or a generic parameter is *also* excluded by
+/// being a **member** — part of the declaration text its owner is signed on. See
+/// [`crate::declaration::hosts_member`]. That is a structural fact about the
+/// language rather than a policy choice, it is not configurable, and it is what
+/// makes the exclusion safe: the parameter is not dropped from review, it is
+/// inside the declaration the reviewer reads and signs.
+///
+/// This policy is the configurable half, and it is signed, so widening it is
+/// itself something a human approves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewablePolicy {
     /// Kinds that are extracted and signed but never their own review item.

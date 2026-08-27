@@ -16,7 +16,7 @@
 //! # These tests derive what they expect
 //!
 //! Almost nothing below names a symbol. A test that hard-codes
-//! `nmp_query::ReadRequest::route` asserts a fixture snapshot; a test that asks
+//! `nmp_query::query::ReadRequest::route` asserts a fixture snapshot; a test that asks
 //! "which declarations changed?" and compares that to "which approvals were
 //! lost?" asserts the *rule*, survives a fixture regeneration, and cannot be
 //! made to pass by editing a list. Where a name is unavoidable it is derived
@@ -37,15 +37,15 @@
 //! against what a real indexer actually emits, which is the part a hand-written
 //! surface cannot tell us.
 //!
-//! # Six tests are `#[ignore]`d, and each names a reported defect
+//! # One invariant, stated once
 //!
-//! They assert the corrected behaviour, so they fail today. Run them with
-//! `cargo test -p symbol-gate-core --test e2e_languages -- --ignored`. Each
-//! `#[ignore]` reason names the defect; the sharpest is that a public type can be
-//! moved between modules with its approval silently following it, because
-//! neither its symbol path nor its declaration text mentions the module. They
-//! are ignored rather than deleted so that fixing the product turns them green
-//! rather than leaving nothing behind to notice.
+//! **Nothing that appears inside another symbol's rendered declaration is
+//! itself independently signable.** Fields, properties, parameters, variants, a
+//! variant's own fields, type parameters, lifetime parameters. Four separate
+//! defects — a TypeScript class rendering as `{}`, a variant's fields orphaned,
+//! a type's generics orphaned, and every one of them separately signable — were
+//! four violations of that one rule, so it is asserted as a property over both
+//! fixtures rather than re-derived per kind.
 
 #![cfg(unix)]
 
@@ -302,10 +302,9 @@ impl Repo {
 
     /// Declaration text by symbol path.
     ///
-    /// A `BTreeMap` collapses the symbol paths that collide today (see
-    /// `symbol_path_collision.rs`), which is exactly the right behaviour here:
-    /// what the approval store can distinguish is what these tests should
-    /// compare, because it is what `verify` will compare.
+    /// Keyed the way the approval store is keyed, so what these tests compare is
+    /// what `verify` will compare. `section_paths_are_unique` asserts the map
+    /// loses nothing.
     fn by_symbol(&self) -> BTreeMap<String, String> {
         self.declarations().into_iter().map(|e| (e.symbol, e.declaration)).collect()
     }
@@ -431,6 +430,34 @@ fn section_declarations(lang: &Lang) {
     }
 }
 
+/// No two symbols share a path.
+///
+/// An approval is filed under the path, so two symbols sharing one are one
+/// symbol as far as approval is concerned. `verify` refuses outright rather
+/// than answering; this asserts the surface never puts it in that position.
+fn section_paths_are_unique(lang: &Lang) {
+    let repo = repo_or_skip!(lang);
+    let entries = repo.declarations();
+
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in &entries {
+        *seen.entry(entry.symbol.clone()).or_default() += 1;
+    }
+    let shared: Vec<(&String, &usize)> = seen.iter().filter(|(_, n)| **n > 1).collect();
+    assert!(shared.is_empty(), "[{}] symbol paths shared by two declarations: {shared:?}", lang.id);
+    assert_eq!(seen.len(), entries.len());
+}
+
+#[test]
+fn rust_every_symbol_has_a_path_of_its_own() {
+    section_paths_are_unique(&RUST);
+}
+
+#[test]
+fn typescript_every_symbol_has_a_path_of_its_own() {
+    section_paths_are_unique(&TYPESCRIPT);
+}
+
 #[test]
 fn rust_every_reviewable_symbol_renders_one_declaration() {
     section_declarations(&RUST);
@@ -445,12 +472,77 @@ fn typescript_every_reviewable_symbol_renders_one_declaration() {
 // Members are inside the declaration, never beside it
 // ---------------------------------------------------------------------------
 
+/// The invariant, as a property over the whole surface.
+///
+/// For every symbol offered for review, no *other* reviewable symbol's name
+/// appears inside its declaration text as a member. Stated the other way: if a
+/// reviewer can read a name inside a declaration they are approving, that name
+/// does not also have a signature of its own to collect.
+///
+/// This is the check that would have caught all four member defects at once,
+/// and it is derived from the surface rather than from a list of names, so a
+/// fixture that grows a new kind of member is covered without an edit here.
+fn section_nothing_rendered_is_also_signable(lang: &Lang) {
+    let repo = repo_or_skip!(lang);
+    let surface = repo.surface();
+    let by_symbol = repo.by_symbol();
+
+    let mut checked = 0usize;
+    for node in &surface.nodes {
+        let Some(parent) = node.parent_key.as_ref().and_then(|key| surface.get(key)) else {
+            continue;
+        };
+        if !hosts_member(parent.kind, node.kind) {
+            continue;
+        }
+        checked += 1;
+
+        // Folded in, so: not separately approvable...
+        let path = symbol_path(&node.key);
+        assert!(
+            !by_symbol.contains_key(&path),
+            "[{}] `{}` is folded into `{}` and must not be separately approvable",
+            lang.id,
+            node.key.as_str(),
+            parent.key.as_str()
+        );
+
+        // ...and actually rendered somewhere up the chain, or it is a name
+        // nobody ever approves. A variant's field reaches the enum through the
+        // variant, so the owner to look at is the outermost non-member.
+        let mut owner = parent;
+        while let Some(grandparent) = owner.parent_key.as_ref().and_then(|key| surface.get(key)) {
+            if !hosts_member(grandparent.kind, owner.kind) {
+                break;
+            }
+            owner = grandparent;
+        }
+        if let Some(declaration) = by_symbol.get(&symbol_path(&owner.key)) {
+            assert!(
+                declaration.contains(node.name.as_str()),
+                "[{}] `{}` is folded in but appears in no declaration; `{}` reads:\n{declaration}",
+                lang.id,
+                node.name,
+                owner.key.as_str()
+            );
+        }
+    }
+
+    assert!(checked > 0, "[{}] the fixture declares no members at all", lang.id);
+}
+
+#[test]
+fn rust_nothing_rendered_in_a_declaration_is_also_signable() {
+    section_nothing_rendered_is_also_signable(&RUST);
+}
+
+#[test]
+fn typescript_nothing_rendered_in_a_declaration_is_also_signable() {
+    section_nothing_rendered_is_also_signable(&TYPESCRIPT);
+}
+
 /// Every member the surface holds is inside its owner's declaration, and none
 /// is separately approvable.
-///
-/// Derived from `hosts_member` over the real surface rather than from a list of
-/// names, so it covers every owner the fixture happens to declare and a fixture
-/// that grows a new kind of member is covered without an edit here.
 fn section_members(lang: &Lang) {
     let repo = repo_or_skip!(lang);
     let surface = repo.surface();
@@ -490,23 +582,18 @@ fn section_members(lang: &Lang) {
 }
 
 #[test]
-#[ignore = "known defect: TypeScript properties, variant fields and a type's generic \
-            parameters are not folded into their owner. See the four defects reported \
-            2026-08-28; this test asserts the corrected behaviour."]
 fn rust_members_are_inside_the_declaration_that_owns_them() {
     section_members(&RUST);
 }
 
 #[test]
-#[ignore = "known defect: same as the Rust case, plus `hosts_member` names `Field` \
-            while TypeScript emits `Property`, so every class renders `{}`."]
 fn typescript_members_are_inside_the_declaration_that_owns_them() {
     section_members(&TYPESCRIPT);
 }
 
 /// The members that *are* folded today are inside their owner's text.
 ///
-/// The unignored half of the claim above: whatever `hosts_member` currently
+/// The other half of the claim above: whatever `hosts_member` currently
 /// folds must actually appear in the declaration. This passes today and would
 /// catch a renderer that dropped a parameter.
 fn section_folded_members(lang: &Lang) {
@@ -795,13 +882,11 @@ fn typescript_retyping_a_parameter_reopens_exactly_what_changed() {
 /// Observed: `verify` names `nmp_query`, and no declaration under that path
 /// differs from what was signed. Same for `@nmp%2Fquery` in TypeScript.
 #[test]
-#[ignore = "known defect: symbol paths collide, so adding a module reopens the             package that shares its path. See symbol_path_collision.rs and the             four defects reported 2026-08-28."]
 fn rust_adding_declarations_reopens_exactly_what_changed() {
     assert_reopens_exactly_what_changed(&RUST, "add-symbols");
 }
 
 #[test]
-#[ignore = "known defect: symbol paths collide. Same as the Rust case."]
 fn typescript_adding_declarations_reopens_exactly_what_changed() {
     assert_reopens_exactly_what_changed(&TYPESCRIPT, "add-symbols");
 }
@@ -817,13 +902,11 @@ fn typescript_adding_declarations_reopens_exactly_what_changed() {
 ///
 /// Observed: `changed_between` finds nothing at all, and `verify` passes.
 #[test]
-#[ignore = "known defect: a moved declaration keeps its approval, because its             symbol path and its declaration text are both unchanged by the move.             See the four defects reported 2026-08-28."]
 fn rust_moving_a_declaration_reopens_exactly_what_changed() {
     assert_reopens_exactly_what_changed(&RUST, "move-declaration");
 }
 
 #[test]
-#[ignore = "known defect: a moved declaration keeps its approval. Same as the             Rust case."]
 fn typescript_moving_a_declaration_reopens_exactly_what_changed() {
     assert_reopens_exactly_what_changed(&TYPESCRIPT, "move-declaration");
 }

@@ -177,7 +177,7 @@ never inserts a node the server did not send.
 - **`declaration` is signed verbatim.** The page must not reformat, re-indent, or
   re-serialize it. A signature covers bytes, and one changed space is a different
   declaration.
-- `symbol` is the readable path — `fava::BuildError` — and is the `symbol` tag on
+- `symbol` is the readable path — `fava::builder::BuildError` — and is the `symbol` tag on
   this declaration's event.
 - **`signed` is stored evidence, never authorization.** Nothing behind it
   consulted a trusted key, and a coding agent that controls the repository can

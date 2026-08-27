@@ -415,7 +415,7 @@ pub fn plan(destination_relays: Vec<RelayUrl>, budget: u32) -> Self::Plan
 
 ```
 pub enum Scope {
-    Author,
+    Author { pubkey: String, relay: RelayUrl },
     Everything,
     Relays(Vec<RelayUrl>),
 }
@@ -450,14 +450,41 @@ in `declaration.rs` decides which, and the answer is:
 | Owner | Members |
 | --- | --- |
 | function, method, constructor, macro | parameters, type parameters, lifetime parameters |
+| struct, class, interface, union, enum, trait, type alias | type parameters, lifetime parameters |
 | enum, union | variants |
-| struct, class, interface, union | fields |
+| struct, class, interface, union | fields, properties |
+| enum variant | fields, properties |
 
-A member is rendered inside its owner's declaration text and is **not** a symbol
-anyone signs. Approving the owner covers it, once. Giving a parameter its own
-signature would be offering the same change for approval twice — and would mean a
-reviewer could approve `route(relay)` while leaving `relay`'s own type unapproved,
-which is a state with no meaning.
+**One rule, stated once: nothing that appears inside another symbol's rendered
+declaration is separately signable.** Approving the owner covers it, once. Giving
+a parameter its own signature would offer the same change for approval twice, and
+would allow the meaningless state where `route(relay)` is approved while
+`relay`'s own type is not.
+
+The converse matters as much, and is where this went wrong four separate times: a
+member folded in here **must** actually be rendered, or it is a name nobody ever
+approves. `Property` was missing from the table, so every TypeScript class
+rendered as `class ReadRequest {}` — telling a reviewer nothing, and leaving that
+signature valid when a property's type changed. A variant's own fields were
+folded into nothing, and a type's generic parameters likewise, so `Cursor`
+rendered as `pub struct Cursor { remaining: &'a [T] }` using `'a` and `T` it
+never declared.
+
+`e2e_languages.rs` asserts both directions as a property over both fixtures: for
+every symbol, everything folded into it appears in its text, and nothing folded
+into it is separately approvable.
+
+The fold is transitive. A record variant's fields are members of the variant and
+the variant is a member of the enum, so the fields reach the enum's text two hops
+up:
+
+```
+pub enum Scope {
+    Author { pubkey: String, relay: RelayUrl },
+    Everything,
+    Relays(Vec<RelayUrl>),
+}
+```
 
 Members render in declaration order, because a signature over `(a, b)` must not be
 a signature over `(b, a)`.
@@ -467,22 +494,52 @@ a signature over `(b, a)`.
 An approval event's `symbol` tag is a readable path, not a canonical key:
 
 ```
-nmp_query::ReadRequest::route
-@nmp/query::src/query.ts::ReadRequest::route
+nmp_query::query::filters::Scope
+@nmp/query::src::query.ts::ReadRequest::route
 ```
 
-`symbol_path` derives it from the key by dropping the language prefix, dropping
-`mod:` and `other:` segments, dropping an overload disambiguator, and turning a
-package name's hyphens into underscores.
+`symbol_path` derives it from the key by dropping the language prefix, undoing
+the grammar's percent-escaping, and turning a package name's hyphens into
+underscores. **Every other segment survives**, including modules, an impl's
+`other:` type, and an overload's `#` disambiguator.
 
-> **Known defect: the path is not unique.** Dropping module segments means two
-> declarations with the same name in different modules of one package get the same
-> path — and when their declaration text also matches, signing one approves the
-> other. `p::a::util` and `p::b::util` both render as `("p", "pub mod util")`;
-> `p::a::helper` and `p::b::helper` both render as `("p::helper", "pub fn
-> helper()")`. Two same-named private helpers in different modules is ordinary
-> code, not a contrived case. This breaks "approval is per symbol" and is the one
-> thing in this document that is known to be wrong rather than merely incomplete.
+#### Why every segment
+
+The path is an identity, not a location. An approval is filed under it and
+`verify` finds an approval by looking one up, so two declarations sharing a path
+are one declaration as far as approval is concerned — and if their rendered text
+also matches, **signing one approves the other**.
+
+This function used to drop `mod:` and `other:` segments and the disambiguator, on
+the reasoning that a module is where a declaration lives rather than what it is.
+That is true of a location and false of an identity. Four consequences, all
+observed rather than argued:
+
+- `p::a::helper` and `p::b::helper` were one symbol. Two same-named private
+  helpers in different modules is ordinary code.
+- `symbol-gate status` printed `nmp_query` five times: a package and its four
+  modules were one entry.
+- Adding a module to a package made the *package* lose its approval.
+- **Moving a public type to a different module was invisible.** Same path, same
+  declaration text — a declaration does not name its module — so the signature
+  over the old location still matched.
+
+`crates/symbol-gate-core/tests/symbol_path_collision.rs` holds all four as tests
+permanently. `verify` additionally refuses outright, with `malformed`, if two
+reviewable symbols ever do share a path: a guard that should never fire, kept
+because the failure it prevents is not a wrong answer but a confidently wrong
+one.
+
+#### It is the declaration site, not an import path
+
+A type declared in a private module and re-exported at the crate root keeps its
+declaration path. `FavaBuilder` is written in `mod builder` and `pub use`d at the
+crate root, so Rust code says `fava::FavaBuilder` and its symbol path is
+`fava::builder::FavaBuilder`.
+
+That is deliberate. The path names where the declaration a signature covers is
+written; an import route is a different fact, and one that can change without the
+declaration changing at all.
 
 ## What the first-party presets supply
 

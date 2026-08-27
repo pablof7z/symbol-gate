@@ -35,6 +35,7 @@
 //! consequence of the rule — if the signature matches the declaration, the
 //! declaration is one a trusted key approved — and not an oversight.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -46,7 +47,7 @@ use crate::policy::{Policy, ReviewablePolicy};
 use crate::signing::{SignatureCheck, TrustedKeys};
 use crate::store::{RepoPaths, UserPaths};
 use crate::surface::Surface;
-use crate::symbol::CanonicalNode;
+use crate::symbol::{CanonicalNode, SymbolKey};
 
 /// Schema version of the verification result document.
 pub const VERIFY_SCHEMA_VERSION: u32 = 1;
@@ -226,10 +227,21 @@ pub fn verify(paths: &RepoPaths, trusted: &TrustedKeys) -> Result<VerificationOu
     //    a repository that cannot be fully indexed has not been verified.
     let scan_result = crate::scan::scan(paths, &policy)?;
 
-    // 6. The question, asked once per symbol.
+    // 6. Every symbol must have an identity of its own. An approval is filed
+    //    under a symbol path and found by looking one up, so two symbols
+    //    sharing a path are one symbol as far as approval is concerned — and if
+    //    their declarations also match, signing either approves both. That is
+    //    "approval is per symbol" failing, so it fails the run rather than
+    //    quietly approving something nobody read.
+    let reviewable_nodes = reviewable(&scan_result.surface, &policy.reviewable);
+    if let Some(error) = colliding_paths(&reviewable_nodes) {
+        return Err(error);
+    }
+
+    // 7. The question, asked once per symbol.
     let mut approved = 0usize;
     let mut unapproved: Vec<UnapprovedSymbol> = Vec::new();
-    for node in reviewable(&scan_result.surface, &policy.reviewable) {
+    for node in reviewable_nodes {
         let symbol = symbol_path(&node.key);
         let declaration = declaration_in(&scan_result.surface, node);
         let events = store.for_symbol(&symbol);
@@ -286,6 +298,35 @@ pub fn reviewable<'a>(
                 .is_none_or(|owner| !hosts_member(owner.kind, node.kind))
         })
         .collect()
+}
+
+/// The first pair of symbols that share a readable path, as an error.
+///
+/// `symbol_path` is derived from the canonical key, and the key is unique, so
+/// this should be unreachable. It is checked anyway because the consequence of
+/// being wrong is not a wrong answer but a *confidently wrong* one: `verify`
+/// would report a symbol approved because a different symbol was signed. A
+/// guard that never fires costs one pass over the surface; one that does fire
+/// has caught the worst failure this program has.
+fn colliding_paths(nodes: &[&CanonicalNode]) -> Option<Error> {
+    let mut seen: BTreeMap<String, &SymbolKey> = BTreeMap::new();
+    for node in nodes {
+        let path = symbol_path(&node.key);
+        if let Some(first) = seen.insert(path.clone(), &node.key) {
+            return Some(
+                Error::new(
+                    ErrorCode::Malformed,
+                    format!(
+                        "two declarations share the symbol path `{path}`, so an approval of                          one would be read as an approval of the other: `{}` and `{}`.                          Nothing was verified.",
+                        first.as_str(),
+                        node.key.as_str()
+                    ),
+                )
+                .with_detail(ErrorDetail::Symbol(path)),
+            );
+        }
+    }
+    None
 }
 
 /// The first stored event that is a trusted signature over exactly `content`.
@@ -543,7 +584,7 @@ mod tests {
     #[test]
     fn a_trusted_signature_over_the_exact_declaration_approves_it() {
         let signing = key(7);
-        let trusted = TrustedKeys::for_test(&[&signing.verifying_key()]);
+        let trusted = TrustedKeys::for_test(&[signing.verifying_key()]);
         let events = vec![StoredApproval {
             subject: "a::S".into(),
             event: sign_with(&signing, "symbol", "a::S", "pub struct S;"),
@@ -556,7 +597,7 @@ mod tests {
     #[test]
     fn a_changed_declaration_is_no_longer_covered() {
         let signing = key(9);
-        let trusted = TrustedKeys::for_test(&[&signing.verifying_key()]);
+        let trusted = TrustedKeys::for_test(&[signing.verifying_key()]);
         let events = vec![StoredApproval {
             subject: "a::S".into(),
             event: sign_with(&signing, "symbol", "a::S", "pub struct S;"),
@@ -573,7 +614,7 @@ mod tests {
     fn a_signature_from_an_untrusted_key_approves_nothing() {
         let signing = key(11);
         let other = key(13);
-        let trusted = TrustedKeys::for_test(&[&other.verifying_key()]);
+        let trusted = TrustedKeys::for_test(&[other.verifying_key()]);
         let events = vec![StoredApproval {
             subject: "a::S".into(),
             event: sign_with(&signing, "symbol", "a::S", "pub struct S;"),
@@ -588,7 +629,7 @@ mod tests {
 
     #[test]
     fn a_symbol_nobody_ever_signed_says_so() {
-        let trusted = TrustedKeys::for_test(&[&key(3).verifying_key()]);
+        let trusted = TrustedKeys::for_test(&[key(3).verifying_key()]);
         assert_eq!(why_not(&[], "pub struct S;", &trusted), UnapprovedReason::NeverSigned);
     }
 
@@ -599,7 +640,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = RepoPaths::new(dir.path());
         let signing = key(17);
-        let trusted = TrustedKeys::for_test(&[&signing.verifying_key()]);
+        let trusted = TrustedKeys::for_test(&[signing.verifying_key()]);
 
         append(&paths, &sign_with(&signing, "symbol", "a::One", "pub struct One;")).unwrap();
         append(&paths, &sign_with(&signing, "symbol", "a::Two", "pub struct Two;")).unwrap();
@@ -621,7 +662,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = RepoPaths::new(dir.path());
         let signing = key(19);
-        let trusted = TrustedKeys::for_test(&[&signing.verifying_key()]);
+        let trusted = TrustedKeys::for_test(&[signing.verifying_key()]);
 
         append(&paths, &sign_with(&signing, "symbol", "a::S", "pub struct S;")).unwrap();
         append(&paths, &sign_with(&signing, "symbol", "a::S", "pub struct S(u8);")).unwrap();
@@ -640,7 +681,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = RepoPaths::new(dir.path());
         let signing = key(23);
-        let trusted = TrustedKeys::for_test(&[&signing.verifying_key()]);
+        let trusted = TrustedKeys::for_test(&[signing.verifying_key()]);
 
         append(&paths, &sign_with(&signing, POLICY_TAG, "digest-abc", "{}")).unwrap();
         let store = ApprovalStore::load(&paths).unwrap();

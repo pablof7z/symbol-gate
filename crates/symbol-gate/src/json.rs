@@ -147,13 +147,12 @@ mod tests {
     fn error_codes_serialize_to_their_wire_strings_with_their_exit_codes() {
         for (code, wire, exit) in [
             (ErrorCode::SurfaceMismatch, "surface_mismatch", 2),
-            (ErrorCode::NotReadyToSign, "not_ready_to_sign", 2),
-            (ErrorCode::SummaryMissing, "summary_missing", 2),
             (ErrorCode::CoverageUncovered, "coverage_uncovered", 3),
             (ErrorCode::ExtractionFailed, "extraction_failed", 3),
             (ErrorCode::SignerUntrusted, "signer_untrusted", 4),
+            (ErrorCode::SignatureInvalid, "signature_invalid", 4),
+            (ErrorCode::ApprovalEvidenceInvalid, "approval_evidence_invalid", 4),
             (ErrorCode::TrustedKeyMissing, "trusted_key_missing", 4),
-            (ErrorCode::NoBaseline, "no_baseline", 4),
             (ErrorCode::NotInitialized, "not_initialized", 5),
             (ErrorCode::AlreadyInitialized, "already_initialized", 5),
             (ErrorCode::PolicyInvalid, "policy_invalid", 5),

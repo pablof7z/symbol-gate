@@ -71,27 +71,6 @@ export class ApiError extends Error {
 }
 
 /**
- * HTTP 409 `session_stale` or `note_stale`: the client's view is out of date.
- *
- * This is its own class because it is the only failure whose correct response is
- * "refetch and show the reviewer what the core actually holds now" rather than
- * "tell the reviewer something went wrong". Collapsing it into the generic case
- * is how a decision ends up displayed on an item digest that no longer exists.
- */
-export class StaleWriteError extends ApiError {
-  declare readonly code: "session_stale" | "note_stale";
-
-  constructor(
-    code: "session_stale" | "note_stale",
-    message: string,
-    details: readonly ApiErrorDetail[] = [],
-  ) {
-    super(code, message, 409, details);
-    this.name = "StaleWriteError";
-  }
-}
-
-/**
  * HTTP 400 `incompatible_version`, or a response body whose `api_version` is not
  * 1. Hard failure, never a retry: the spec requires an explicit compatibility
  * error rather than silently misrendering review work.
@@ -145,11 +124,6 @@ export function isApiError(value: unknown): value is ApiError {
   return value instanceof ApiError;
 }
 
-/** True for HTTP 409 `session_stale` / `note_stale`. */
-export function isStaleWriteError(value: unknown): value is StaleWriteError {
-  return value instanceof StaleWriteError;
-}
-
 /** True for a version mismatch, from either the envelope or the payload. */
 export function isIncompatibleVersionError(value: unknown): value is IncompatibleVersionError {
   return value instanceof IncompatibleVersionError;
@@ -161,16 +135,19 @@ export function isTransportError(value: unknown): value is TransportError {
 }
 
 /**
- * The three conditions the UI must not collapse together, plus a catch-all.
+ * The two conditions the UI must not collapse together, plus a catch-all.
  *
  * Returned by {@link classifyApiError} so a component can branch once instead of
  * repeating the same chain of `instanceof` checks.
+ *
+ * There is no `stale` any more. Nothing the client holds can be out of date
+ * against the server, because nothing is held: there is no session, no revision
+ * and no decision, and a write carries no expectation of what it is replacing.
  */
-export type ApiFailureKind = "stale" | "incompatible_version" | "transport" | "other";
+export type ApiFailureKind = "incompatible_version" | "transport" | "other";
 
 /** Bucket an unknown thrown value into the condition the UI must react to. */
 export function classifyApiError(value: unknown): ApiFailureKind {
-  if (isStaleWriteError(value)) return "stale";
   if (isIncompatibleVersionError(value)) return "incompatible_version";
   if (isTransportError(value)) return "transport";
   return "other";
@@ -210,11 +187,6 @@ export function errorFromEnvelope(status: number, body: unknown): ApiError {
   const message = parsed?.message ?? defaultMessageForStatus(status);
   const details = parsed?.details ?? [];
 
-  if (code === "session_stale" || code === "note_stale") {
-    // `WireErrorCode` is widened with `string & {}` so an unknown future code
-    // still parses; that widening also defeats narrowing to a literal here.
-    return new StaleWriteError(code as "session_stale" | "note_stale", message, details);
-  }
   if (code === "incompatible_version") {
     return new IncompatibleVersionError(message, status);
   }
@@ -263,7 +235,10 @@ function fallbackCodeForStatus(status: number): ApiErrorCode {
     case 404:
       return "not_found";
     case 409:
-      return "session_stale";
+      // A conflict with no code of its own. There is no session to be stale
+      // against, so the honest fallback is "the server refused", not a code
+      // naming a mechanism that does not exist.
+      return "internal";
     case 413:
       return "payload_too_large";
     default:

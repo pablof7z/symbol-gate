@@ -148,7 +148,7 @@ impl FakeState {
             let signed = self
                 .signed
                 .get(&symbol)
-                .is_some_and(|covered| covered.iter().any(|text| *text == declaration));
+                .is_some_and(|covered| covered.contains(&declaration));
             symbols.insert(
                 node.key.clone(),
                 EngineSymbol {

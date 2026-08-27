@@ -479,3 +479,51 @@ fn a_blocked_repository_is_one_screen_naming_its_cause() {
     let signing = harness.post("/api/v1/sign", r#"{"events":[]}"#);
     assert_ne!(signing.status, 200, "a blocked repository accepted a signature");
 }
+
+/// The two halves of the error contract name the same codes, in the same order.
+///
+/// `ErrorCode` in Rust and `CORE_ERROR_CODES` in `frontend/src/api/types.ts` are
+/// one contract written twice, and nothing was checking that the two copies
+/// agreed. They did not: the TypeScript list was missing `signer_failed`, had
+/// `signature_invalid` and `signer_untrusted` the wrong way round, and carried
+/// nine codes no command could produce — while its own comment claimed it was
+/// "in `symbol_gate_core::ErrorCode` declaration order".
+///
+/// A missing code makes a client's `switch` non-exhaustive against a code the
+/// server really sends. An extra one is a handler for something that never
+/// arrives. Both are the contract lying, which is the thing this program exists
+/// to make impossible in source and should not tolerate in itself.
+#[test]
+fn the_typescript_error_codes_match_the_rust_ones_exactly() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("workspace root")
+        .join("frontend/src/api/types.ts");
+    let Ok(source) = std::fs::read_to_string(&path) else {
+        eprintln!("skipping: {} is absent", path.display());
+        return;
+    };
+
+    let start = source
+        .find("export const CORE_ERROR_CODES = [")
+        .expect("types.ts declares CORE_ERROR_CODES");
+    let end = source[start..].find("] as const;").expect("the array is closed") + start;
+    let listed: Vec<String> = source[start..end]
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            line.strip_prefix('"')
+                .and_then(|rest| rest.split('"').next())
+                .map(str::to_string)
+        })
+        .collect();
+
+    let rust: Vec<String> =
+        ErrorCode::all().iter().map(|code| code.as_str().to_string()).collect();
+
+    assert_eq!(
+        listed, rust,
+        "frontend/src/api/types.ts CORE_ERROR_CODES has drifted from symbol_gate_core::ErrorCode"
+    );
+}

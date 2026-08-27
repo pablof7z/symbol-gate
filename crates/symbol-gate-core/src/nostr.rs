@@ -168,7 +168,7 @@ pub struct UnsignedEvent {
 impl UnsignedEvent {
     /// Build the approval event for one symbol's declaration.
     ///
-    /// The `symbol` tag is the readable path — `fava::BuildError` — and is what
+    /// The `symbol` tag is the readable path — `fava::builder::BuildError` — and is what
     /// makes a stored event findable. It carries no protocol meaning at this
     /// kind; it is a plain tag, covered by the signature.
     ///

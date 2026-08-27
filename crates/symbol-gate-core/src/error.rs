@@ -30,22 +30,6 @@ pub enum ErrorCode {
     ExtractionFailed,
     /// Required canonical metadata (e.g. resolved kind) was absent.
     ExtractionIncomplete,
-    /// No signed baseline exists yet.
-    NoBaseline,
-    /// The review session does not exist.
-    SessionMissing,
-    /// The caller's expected session revision is behind the persisted one.
-    ///
-    /// A concurrent client changed the session; re-read it and retry.
-    SessionStale,
-    /// A symbol note changed since the caller last read it.
-    NoteStale,
-    /// The review session is not ready to sign.
-    NotReadyToSign,
-    /// The requested review item does not exist in the current session.
-    ItemNotFound,
-    /// A context-bearing symbol lacks a required one-line summary.
-    SummaryMissing,
     /// The external signer failed or returned an unusable result.
     SignerFailed,
     /// A signature is malformed, or does not verify against the statement bytes.
@@ -54,13 +38,9 @@ pub enum ErrorCode {
     SignerUntrusted,
     /// No trusted key was supplied from outside repository authority.
     TrustedKeyMissing,
-    /// Stored approval evidence is malformed, incomplete, or self-inconsistent.
+    /// A stored approval event is malformed, non-canonical, or self-inconsistent.
     ApprovalEvidenceInvalid,
-    /// Approval evidence belongs to a different repository identity.
-    RepositoryMismatch,
-    /// Signed approval exists but is older than the caller-required sequence.
-    ApprovalStale,
-    /// The freshly built surface differs from the signed surface.
+    /// One or more symbols have no trusted signature over their current declaration.
     SurfaceMismatch,
     /// Filesystem or process I/O failure.
     Io,
@@ -90,20 +70,11 @@ impl ErrorCode {
             CoverageUnsupported => "coverage_unsupported",
             ExtractionFailed => "extraction_failed",
             ExtractionIncomplete => "extraction_incomplete",
-            NoBaseline => "no_baseline",
-            SessionMissing => "session_missing",
-            SessionStale => "session_stale",
-            NoteStale => "note_stale",
-            NotReadyToSign => "not_ready_to_sign",
-            ItemNotFound => "item_not_found",
-            SummaryMissing => "summary_missing",
             SignerFailed => "signer_failed",
             SignatureInvalid => "signature_invalid",
             SignerUntrusted => "signer_untrusted",
             TrustedKeyMissing => "trusted_key_missing",
             ApprovalEvidenceInvalid => "approval_evidence_invalid",
-            RepositoryMismatch => "repository_mismatch",
-            ApprovalStale => "approval_stale",
             SurfaceMismatch => "surface_mismatch",
             Io => "io",
             Malformed => "malformed",
@@ -127,20 +98,11 @@ impl ErrorCode {
             CoverageUnsupported,
             ExtractionFailed,
             ExtractionIncomplete,
-            NoBaseline,
-            SessionMissing,
-            SessionStale,
-            NoteStale,
-            NotReadyToSign,
-            ItemNotFound,
-            SummaryMissing,
             SignerFailed,
             SignatureInvalid,
             SignerUntrusted,
             TrustedKeyMissing,
             ApprovalEvidenceInvalid,
-            RepositoryMismatch,
-            ApprovalStale,
             SurfaceMismatch,
             Io,
             Malformed,
@@ -154,20 +116,16 @@ impl ErrorCode {
     pub fn exit_code(self) -> i32 {
         use ErrorCode::*;
         match self {
-            SurfaceMismatch | NotReadyToSign | SummaryMissing | SessionStale | NoteStale => 2,
+            SurfaceMismatch => 2,
             CoverageUncovered
             | CoverageDuplicateClaim
             | CoverageUnindexed
             | CoverageUnsupported
             | ExtractionFailed
             | ExtractionIncomplete => 3,
-            SignatureInvalid
-            | SignerUntrusted
-            | TrustedKeyMissing
-            | ApprovalEvidenceInvalid
-            | RepositoryMismatch
-            | ApprovalStale
-            | NoBaseline => 4,
+            SignatureInvalid | SignerUntrusted | TrustedKeyMissing | ApprovalEvidenceInvalid => {
+                4
+            }
             PolicyInvalid | PolicyChanged | NotInitialized | AlreadyInitialized => 5,
             _ => 1,
         }
@@ -274,7 +232,7 @@ mod tests {
     use super::*;
 
     /// Number of `ErrorCode` variants, pinned so that `all()` cannot fall behind.
-    const VARIANT_COUNT: usize = 28;
+    const VARIANT_COUNT: usize = 19;
 
     /// Position of a code in the enum's declaration order.
     ///
@@ -293,24 +251,15 @@ mod tests {
             CoverageUnsupported => 7,
             ExtractionFailed => 8,
             ExtractionIncomplete => 9,
-            NoBaseline => 10,
-            SessionMissing => 11,
-            SessionStale => 12,
-            NoteStale => 13,
-            NotReadyToSign => 14,
-            ItemNotFound => 15,
-            SummaryMissing => 16,
-            SignerFailed => 17,
-            SignatureInvalid => 18,
-            SignerUntrusted => 19,
-            TrustedKeyMissing => 20,
-            ApprovalEvidenceInvalid => 21,
-            RepositoryMismatch => 22,
-            ApprovalStale => 23,
-            SurfaceMismatch => 24,
-            Io => 25,
-            Malformed => 26,
-            InvalidArgument => 27,
+            SignerFailed => 10,
+            SignatureInvalid => 11,
+            SignerUntrusted => 12,
+            TrustedKeyMissing => 13,
+            ApprovalEvidenceInvalid => 14,
+            SurfaceMismatch => 15,
+            Io => 16,
+            Malformed => 17,
+            InvalidArgument => 18,
         }
     }
 

@@ -135,11 +135,16 @@ Every code a command can currently produce:
 | `malformed` | 1 | Malformed persisted JSON or TOML not otherwise classified. |
 | `invalid_argument` | 1 | Unusable argument combination, including every usage error. |
 
-`ErrorCode` still carries nine variants no command can now produce —
-`no_baseline`, `session_missing`, `session_stale`, `note_stale`,
-`not_ready_to_sign`, `item_not_found`, `summary_missing`, `approval_stale`,
-`repository_mismatch`. They belonged to the review-session model and are pending
-removal from the enum; do not write a caller that waits for one.
+That table is the whole of `ErrorCode`. Nine variants that belonged to the
+review-session model — `no_baseline`, `session_missing`, `session_stale`,
+`note_stale`, `not_ready_to_sign`, `item_not_found`, `summary_missing`,
+`approval_stale`, `repository_mismatch` — were removed with it. A code that
+cannot occur is a promise nothing keeps, and a client writing a handler for one
+is writing dead code.
+
+`crates/symbol-gate-web/tests/contract.rs` asserts that this list and
+`CORE_ERROR_CODES` in `frontend/src/api/types.ts` name the same codes in the same
+order, because they are one contract written twice and had already drifted.
 
 ## Commands
 
@@ -234,8 +239,8 @@ covers.
   "symbols": 37,
   "signed": 0,
   "unsigned": [
-    "nmp_query::ReadRequest::route",
-    "nmp_query::Scope"
+    "nmp_query::query::ReadRequest::route",
+    "nmp_query::query::filters::Scope"
   ],
   "covered_files": 7,
   "note": "status counts declarations some stored event covers; it checks no signature and consults no key. …"
@@ -266,7 +271,7 @@ have to cover.
       "declaration": "pub struct RelayUrl {\n    pub host: String,\n    pub secure: bool,\n}"
     },
     {
-      "symbol": "nmp_query::Scope",
+      "symbol": "nmp_query::query::filters::Scope",
       "declaration": "pub enum Scope {\n    Author,\n    Everything,\n    Relays(Vec<RelayUrl>),\n}"
     }
   ],
@@ -328,7 +333,7 @@ the answer into.
 
 ```
 $ symbol-gate feedback
-fava::BuildError — "show me an example of how this works"
+fava::builder::BuildError — "show me an example of how this works"
   write to .symbol-gate/notes/quiet-brass-lantern.md
 ```
 
@@ -336,7 +341,7 @@ fava::BuildError — "show me an example of how this works"
 {
   "open": [
     {
-      "symbol": "fava::BuildError",
+      "symbol": "fava::builder::BuildError",
       "question": "show me an example of how this works",
       "note_path": ".symbol-gate/notes/quiet-brass-lantern.md"
     }
@@ -431,8 +436,9 @@ each one is unapproved:
 
 ```
 2 symbol(s) have no trusted signature over their current declaration (45 do).
-Review and sign them: nmp_query::Scope (its declaration changed since it was
-signed); nmp_query::ReadRequest::route (it has never been signed)
+Review and sign them: nmp_query::query::filters::Scope (its declaration changed
+since it was signed); nmp_query::query::ReadRequest::route (it has never been
+signed)
 ```
 
 The three reasons are distinct and none is interchangeable with another: never

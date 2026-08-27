@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   IncompatibleVersionError,
-  StaleWriteError,
   TransportError,
   classifyApiError,
 } from "./errors";
@@ -200,7 +199,6 @@ describe("error envelope parsing", () => {
     [401, "unauthorized", "other"],
     [403, "origin_rejected", "other"],
     [400, "incompatible_version", "incompatible_version"],
-    [409, "session_stale", "stale"],
     [404, "not_found", "other"],
     [413, "payload_too_large", "other"],
     [500, "internal", "other"],
@@ -220,12 +218,16 @@ describe("error envelope parsing", () => {
     expect(typeof thrown).not.toBe("string");
   });
 
-  it("gives a stale write its own class", async () => {
-    fetchMock.mockResolvedValueOnce(errorResponse(409, "session_stale"));
+  it("has no stale class left to reach, because nothing can be stale", async () => {
+    // There is no session, no revision and no decision, so a write carries no
+    // expectation of what it is replacing. A 409 with no code of its own is a
+    // plain refusal.
+    fetchMock.mockResolvedValueOnce(errorResponse(409, "malformed"));
     const thrown = await client
       .sign({ events: [signedEvent()] })
       .catch((error: unknown) => error);
-    expect(thrown).toBeInstanceOf(StaleWriteError);
+    expect(thrown).toBeInstanceOf(ApiError);
+    expect(classifyApiError(thrown)).toBe("other");
   });
 
   it("gives incompatible_version its own class", async () => {

@@ -21,10 +21,10 @@ Run the command. It prints what was asked and where to answer:
 
 ```
 $ symbol-gate feedback
-fava::BuildError — "show me an example of how this works"
+fava::builder::BuildError — "show me an example of how this works"
   write to .symbol-gate/notes/quiet-brass-lantern.md
 
-fava_nip02::ContactList::follows — "what does this return when the list is empty?"
+fava_nip02::query::ContactList::follows — "what does this return when the list is empty?"
   write to .symbol-gate/notes/steady-maroon-garden.md
 ```
 

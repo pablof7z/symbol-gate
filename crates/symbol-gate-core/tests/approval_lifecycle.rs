@@ -486,7 +486,7 @@ fn an_approval_signed_by_an_untrusted_key_approves_nothing() {
 
     // Storing succeeded — nothing validates on the way in — and against a trust
     // set that does not name this key it bought exactly nothing.
-    assert!(fixture.store().len() > 0);
+    assert!(!fixture.store().is_empty());
     let err = verify(&fixture.paths, &fixture.trusted_stranger()).unwrap_err();
     assert_eq!(err.code, ErrorCode::PolicyChanged);
 }

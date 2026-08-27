@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! $ symbol-gate feedback
-//! fava::BuildError — "show me an example of how this works"
+//! fava::builder::BuildError — "show me an example of how this works"
 //!   write to .symbol-gate/notes/quiet-brass-lantern.md
 //! ```
 //!

@@ -184,10 +184,11 @@ fn every_error_code_has_a_wire_string_and_a_documented_exit_code() {
         assert_ne!(envelope.exit_code(), 0, "{code:?} must not exit successfully");
     }
 
-    // The two codes added after the CLI was written share the "not ready" class.
-    for code in [ErrorCode::SessionStale, ErrorCode::NoteStale] {
-        assert_eq!(FailureEnvelope::new("x", &Error::new(code, "x")).exit_code(), 2);
-    }
+    // Exit 2 means exactly one thing now: a human must read and sign something.
+    assert_eq!(
+        FailureEnvelope::new("x", &Error::new(ErrorCode::SurfaceMismatch, "x")).exit_code(),
+        2
+    );
 }
 
 #[test]
@@ -204,19 +205,19 @@ fn the_success_envelope_carries_exactly_schema_version_command_and_result() {
 
 #[test]
 fn the_failure_envelope_carries_the_wire_code_and_the_ci_exit_code() {
-    // One representative code per exit class, plus the two that gate CI.
+    // One representative code per exit class, plus the one that gates CI.
     for (code, wire, exit) in [
         (ErrorCode::SurfaceMismatch, "surface_mismatch", 2),
-        (ErrorCode::NotReadyToSign, "not_ready_to_sign", 2),
         (ErrorCode::CoverageUncovered, "coverage_uncovered", 3),
+        (ErrorCode::CoverageUnindexed, "coverage_unindexed", 3),
         (ErrorCode::SignerUntrusted, "signer_untrusted", 4),
         (ErrorCode::TrustedKeyMissing, "trusted_key_missing", 4),
-        (ErrorCode::NoBaseline, "no_baseline", 4),
+        (ErrorCode::ApprovalEvidenceInvalid, "approval_evidence_invalid", 4),
         (ErrorCode::NotInitialized, "not_initialized", 5),
         (ErrorCode::AlreadyInitialized, "already_initialized", 5),
-        (ErrorCode::SessionStale, "session_stale", 2),
-        (ErrorCode::NoteStale, "note_stale", 2),
+        (ErrorCode::PolicyChanged, "policy_changed", 5),
         (ErrorCode::InvalidArgument, "invalid_argument", 1),
+        (ErrorCode::SignerFailed, "signer_failed", 1),
     ] {
         let error = Error::new(code, "something went wrong")
             .with_detail(ErrorDetail::Symbol("rust::struct:A".into()));

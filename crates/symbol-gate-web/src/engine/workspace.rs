@@ -206,21 +206,24 @@ impl Redactor {
     }
 
     /// Strip every absolute path out of one error, details included.
+    ///
+    /// Every detail survives: a path is replaced, never dropped. Losing one
+    /// would take a piece of the failure away from the reviewer.
     fn sanitize(&self, error: Error) -> Error {
         let message = self.redact(&error.message);
         Error::new(error.code, message).with_details(
             error
                 .details
                 .iter()
-                .filter_map(|detail| match detail {
+                .map(|detail| match detail {
                     // A repository-relative file path is safe and useful.
                     symbol_gate_core::ErrorDetail::File(path) if !path.starts_with('/') => {
-                        Some(symbol_gate_core::ErrorDetail::File(path.clone()))
+                        symbol_gate_core::ErrorDetail::File(path.clone())
                     }
-                    symbol_gate_core::ErrorDetail::File(_) => Some(
-                        symbol_gate_core::ErrorDetail::File(PATH_PLACEHOLDER.to_string()),
-                    ),
-                    other => Some(other.clone()),
+                    symbol_gate_core::ErrorDetail::File(_) => {
+                        symbol_gate_core::ErrorDetail::File(PATH_PLACEHOLDER.to_string())
+                    }
+                    other => other.clone(),
                 })
                 .collect::<Vec<_>>(),
         )

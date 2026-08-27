@@ -5,7 +5,7 @@ members = ["crates/symbol-gate-core", "crates/symbol-gate", "crates/symbol-gate-
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.81"
+rust-version = "1.88"
 license = "Apache-2.0"
 
 [workspace.dependencies]

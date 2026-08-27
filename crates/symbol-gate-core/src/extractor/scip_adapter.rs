@@ -2727,9 +2727,9 @@ fn mentions_identifier(text: &str, name: &str) -> bool {
     let mut from = 0usize;
     while let Some(found) = text[from..].find(name) {
         let at = from + found;
-        let before_ok = text[..at].chars().next_back().map_or(true, |c| !is_part(c));
+        let before_ok = text[..at].chars().next_back().is_none_or(|c| !is_part(c));
         let after_ok =
-            text[at + name.len()..].chars().next().map_or(true, |c| !is_part(c));
+            text[at + name.len()..].chars().next().is_none_or(|c| !is_part(c));
         if before_ok && after_ok {
             return true;
         }

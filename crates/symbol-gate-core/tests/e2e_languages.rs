@@ -129,8 +129,10 @@ const RUST: Lang = Lang {
         "rust::pkg:nmp-query/mod:query/mod:filters/enum:Scope/variant:Muted",
         "rust::pkg:nmp-query/mod:query/struct:PageToken",
         "rust::pkg:nmp-query/mod:query/struct:ReadRequest/field:retry_budget",
+        // `budget_of(&self) -> u32` has no real parameter of its own: its
+        // only parameter is the receiver, which is excluded from the surface
+        // entirely rather than added as `param:self`.
         "rust::pkg:nmp-query/mod:query/struct:ReadRequest/method:budget_of",
-        "rust::pkg:nmp-query/mod:query/struct:ReadRequest/method:budget_of/param:self",
         "rust::pkg:nmp-query/mod:query/struct:ReadRequest/method:route/param:max_events",
         "rust::pkg:nmp-query/mod:query/trait:Retry",
         "rust::pkg:nmp-relaypool",

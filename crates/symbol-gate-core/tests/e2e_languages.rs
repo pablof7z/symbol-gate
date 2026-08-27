@@ -1460,27 +1460,28 @@ fn typescript_modules_carry_their_file_summary() {
 /// The `mod:src` segment of a TypeScript key has no node behind it.
 ///
 /// A package node exists and a file node exists, but the directory between them
-/// does not, so every `.ts` module is parentless and its review items carry no
-/// ancestor context above the file. Real, still open, and much narrower than
-/// the missing-package gap it used to be part of.
+/// does not. The file now attaches to its package instead of floating as a root
+/// — surface construction walks past the missing link — so what is left of the
+/// limit is that the directory level never appears in the tree at all. Real,
+/// still open, and much narrower than the missing-package gap it used to be
+/// part of.
 #[test]
-fn known_limit_typescript_modules_have_no_parent() {
+fn known_limit_typescript_modules_skip_their_directory() {
     let Some(repo) = setup(&TYPESCRIPT) else { return };
     let surface = repo.scan().surface;
 
-    let module = node(&surface, "typescript::pkg:@nmp%2Fquery/mod:src/mod:query.ts");
-    assert!(
-        module.parent_key.is_none(),
-        "the `mod:src` gap is closed ({:?}); update this test",
-        module.parent_key
-    );
     assert!(
         surface.get(&SymbolKey::new("typescript::pkg:@nmp%2Fquery/mod:src")).is_none(),
         "a `mod:src` node now exists; the limit is fixed"
     );
-    // Its package does exist, so the chain breaks at exactly one link.
-    assert!(surface.get(&SymbolKey::new("typescript::pkg:@nmp%2Fquery")).is_some());
-    eprintln!("[typescript] 8.9: `.ts` module nodes are parentless; the `mod:src` segment has no node");
+    // The chain breaks at exactly one link, and the package above it closes it.
+    let module = node(&surface, "typescript::pkg:@nmp%2Fquery/mod:src/mod:query.ts");
+    assert_eq!(
+        module.parent_key.as_ref().map(|k| k.as_str()),
+        Some("typescript::pkg:@nmp%2Fquery"),
+        "a `.ts` module must hang from its package rather than from nothing"
+    );
+    eprintln!("[typescript] 8.9: `.ts` modules hang from their package; the `mod:src` segment has no node");
 }
 
 /// A tuple struct's positional field is not reported.

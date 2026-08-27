@@ -267,9 +267,16 @@ pub fn build_surface(
         // declaration into a remove plus an add.
         node.check_key_agreement()?;
 
-        if let Some(parent) = node.parent_key.take() {
-            node.parent_key = nearest_surviving(&parent, &present);
-        }
+        // A parent the extractor could not name is not the same as no parent.
+        // A trait impl for a type this repository does not declare has nothing
+        // to point at — the `other:` segment names a foreign type — but the key
+        // still records the module and package the impl was written in. Falling
+        // back to the key's own ancestry keeps that method under its module
+        // instead of stranding it beside the package roots.
+        node.parent_key = match node.parent_key.take() {
+            Some(parent) => nearest_surviving(&parent, &present),
+            None => node.key.parent().and_then(|parent| nearest_surviving(&parent, &present)),
+        };
 
         node.labels = policy.labels_for(&node.key);
 
@@ -295,10 +302,14 @@ pub fn build_surface(
 
 /// The nearest ancestor of `parent` that survived filtering, `parent` included.
 ///
-/// The chain starts at the extractor-reported parent rather than at the child's
-/// own key, so a parent identity that is not a textual prefix of the child still
-/// resolves against real reported hierarchy.
-fn nearest_surviving(parent: &SymbolKey, present: &BTreeSet<SymbolKey>) -> Option<SymbolKey> {
+/// The caller decides where the chain starts. Passing the extractor-reported
+/// parent lets a parent identity that is not a textual prefix of the child still
+/// resolve against real reported hierarchy; passing the child key's own parent
+/// recovers ancestry when the extractor reported none.
+pub(crate) fn nearest_surviving(
+    parent: &SymbolKey,
+    present: &BTreeSet<SymbolKey>,
+) -> Option<SymbolKey> {
     std::iter::once(parent.clone())
         .chain(parent.ancestors())
         .find(|candidate| present.contains(candidate))
@@ -595,6 +606,72 @@ mod tests {
         )];
         let (surface, _) = build_surface(&restricted, &outcomes).unwrap();
         assert_eq!(keys(&surface), vec!["rust::pkg:a/mod:inner/struct:Deep".to_string()]);
+        assert_eq!(surface.nodes[0].parent_key, None);
+    }
+
+    #[test]
+    fn a_node_that_reports_no_parent_is_reattached_from_its_own_key() {
+        // The extractor could not name a parent, but the key records one.
+        let mut orphan = candidate("rust::pkg:a/mod:inner/struct:Deep", SymbolKind::Struct);
+        orphan.node.parent_key = None;
+        let outcomes = vec![outcome(
+            "rust",
+            vec![
+                candidate("rust::pkg:a", SymbolKind::Package),
+                candidate("rust::pkg:a/mod:inner", SymbolKind::Module),
+                orphan,
+            ],
+        )];
+        let (surface, _) = build_surface(&policy(), &outcomes).unwrap();
+        let deep = surface.get(&SymbolKey::new("rust::pkg:a/mod:inner/struct:Deep")).unwrap();
+        assert_eq!(deep.parent_key, Some(SymbolKey::new("rust::pkg:a/mod:inner")));
+    }
+
+    #[test]
+    fn a_trait_impl_on_a_foreign_type_lands_under_its_module() {
+        // `impl IntoContactAuthors for &'a Vec<PublicKey>`: the `other:` segment
+        // names a type this repository does not declare, so no node carries that
+        // key and the extractor reports no parent. The module above it is real.
+        let mut method = candidate(
+            "rust::pkg:fava/mod:query/other:&'a Vec/method:into_contact_authors#IntoContactAuthors",
+            SymbolKind::Method,
+        );
+        method.node.name = "into_contact_authors".into();
+        method.node.disambiguator = Some("IntoContactAuthors".into());
+        method.node.parent_key = None;
+        let outcomes = vec![outcome(
+            "rust",
+            vec![
+                candidate("rust::pkg:fava", SymbolKind::Package),
+                candidate("rust::pkg:fava/mod:query", SymbolKind::Module),
+                method,
+            ],
+        )];
+        let (surface, _) = build_surface(&policy(), &outcomes).unwrap();
+        let method = surface
+            .get(&SymbolKey::new(
+                "rust::pkg:fava/mod:query/other:&'a Vec/method:into_contact_authors#IntoContactAuthors",
+            ))
+            .unwrap();
+        assert_eq!(method.parent_key, Some(SymbolKey::new("rust::pkg:fava/mod:query")));
+    }
+
+    #[test]
+    fn a_package_root_stays_a_root() {
+        // `rust::` is the language root, not a declaration; nothing reports it,
+        // so reattaching from the key must leave a package where it is.
+        let mut package = candidate("rust::pkg:a", SymbolKind::Package);
+        package.node.parent_key = None;
+        let outcomes = vec![outcome("rust", vec![package])];
+        let (surface, _) = build_surface(&policy(), &outcomes).unwrap();
+        assert_eq!(surface.nodes[0].parent_key, None);
+    }
+
+    #[test]
+    fn a_node_that_reports_no_parent_and_has_no_surviving_ancestor_stays_a_root() {
+        let mut orphan = candidate("rust::pkg:gone/mod:missing/struct:Deep", SymbolKind::Struct);
+        orphan.node.parent_key = None;
+        let (surface, _) = build_surface(&policy(), &[outcome("rust", vec![orphan])]).unwrap();
         assert_eq!(surface.nodes[0].parent_key, None);
     }
 

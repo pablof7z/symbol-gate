@@ -2352,6 +2352,13 @@ impl<'a> Collector<'a> {
     }
 
     /// Attach parent keys, but only to parents that exist as real symbols.
+    ///
+    /// The immediate parent is not always one of them. A trait implemented for a
+    /// foreign type — `impl IntoContactAuthors for &'a Vec<PublicKey>` — collapses
+    /// to a parent segment naming a type no node in this repository declares, and
+    /// the module and package above it are declared here. Reporting no parent at
+    /// all would throw away hierarchy the key already records, so the nearest
+    /// ancestor that does exist wins.
     fn finish(self) -> Result<Vec<SymbolCandidate>> {
         let _ = self.language;
         let present: BTreeSet<SymbolKey> = self.by_key.keys().cloned().collect();
@@ -2363,7 +2370,7 @@ impl<'a> Collector<'a> {
                     .node
                     .key
                     .parent()
-                    .filter(|parent| present.contains(parent));
+                    .and_then(|parent| crate::scan::nearest_surviving(&parent, &present));
                 // References accumulated across passes are sorted and
                 // deduplicated exactly once, here.
                 candidate.node = candidate.node.normalized();
@@ -4321,7 +4328,17 @@ mod tests {
                 .map(|k| k.as_str()),
             Some("rust::pkg:pkg/mod:relay")
         );
-        assert_eq!(candidate(&outcome, "rust::pkg:pkg/mod:orphan/struct:Lost").node.parent_key, None);
+        // No `orphan/` node exists to point at, so the chain keeps walking: the
+        // package is the nearest ancestor that does exist, and inventing the
+        // module would be worse than either.
+        assert_eq!(
+            candidate(&outcome, "rust::pkg:pkg/mod:orphan/struct:Lost")
+                .node
+                .parent_key
+                .as_ref()
+                .map(|k| k.as_str()),
+            Some("rust::pkg:pkg")
+        );
     }
 
     #[test]
@@ -5012,6 +5029,33 @@ mod tests {
         assert_eq!(
             method.node.parent_key.as_ref().unwrap().as_str(),
             "rust::pkg:pkg/mod:q/struct:Read"
+        );
+    }
+
+    #[test]
+    fn a_trait_impl_on_a_foreign_type_lands_under_its_module() {
+        let bytes = index(vec![document(
+            "src/lib.rs",
+            vec![
+                info("s m pkg 1 query/", ScipKind::Module, "query", "pub mod query"),
+                // `impl IntoContactAuthors for &'a Vec<PublicKey>` — the
+                // implemented type belongs to another crate, so no node names it.
+                info(
+                    "s m pkg 1 query/impl#[`&'a Vec`][IntoContactAuthors]into_contact_authors().",
+                    ScipKind::Method,
+                    "into_contact_authors",
+                    "fn into_contact_authors(self) -> Vec<PublicKey>",
+                ),
+            ],
+        )]);
+        let outcome = convert(&bytes).expect("converts");
+        let method = candidate(
+            &outcome,
+            "rust::pkg:pkg/mod:query/other:&'a Vec/method:into_contact_authors#IntoContactAuthors",
+        );
+        assert_eq!(
+            method.node.parent_key.as_ref().map(|k| k.as_str()),
+            Some("rust::pkg:pkg/mod:query")
         );
     }
 

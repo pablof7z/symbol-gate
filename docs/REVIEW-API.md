@@ -140,6 +140,56 @@ parameter_decl macro_decl unclassified`.
 Only `resolved` targets are rendered as navigable controls. `external` and
 `unresolved` stay plain, non-interactive text.
 
+### `DocLink`
+
+One intra-doc link from a symbol's documentation.
+
+```ts
+{ text: string,
+  target: { kind: "resolved", symbol_key: string }
+        | { kind: "external", moniker: string }
+        | { kind: "unresolved" } }
+```
+
+`text` is the link text as written — `RelayUrl` from `` [`RelayUrl`] ``. As with
+`TypeReference`, only `resolved` targets are rendered as navigable controls.
+
+### `MemberView`
+
+One declaration shown inline on the row of the declaration that owns it.
+
+A parameter is not something a reviewer approves. It is part of the signature of
+the callable that declares it, so a changed parameter reopens the *callable*. An
+enum's variants stand in the same relation to their enum. Both remain
+`CanonicalNode`s in the signed surface, byte for byte, and both are shown to the
+reviewer — on the declaration whose meaning they are part of, never as a unit of
+review work of their own.
+
+```ts
+{ key: string,
+  name: string,
+  kind: SymbolKind,
+  shape: Shape,
+  summary: string | null,
+  type_references: TypeReference[],
+  presence: "current" | "removed",
+  changed: boolean }
+```
+
+- `key` is the member's own canonical key, unchanged by being shown inline. It is
+  what `GET /symbol` answers for, and what a `resolved` type reference may name.
+- `kind` is `parameter` or `enum_variant`.
+- `shape` carries `declared_type` for a parameter and `payload` for a variant.
+- `presence === "removed"` means the change deletes the member; it is still shown,
+  in its former place in its owner's declaration.
+- `changed` is true when this member differs between the approved and the current
+  surface. It is what explains a callable that reopened while none of its own
+  fields moved: the owning item names `members` in its `changed_fields`, and these
+  flags say which ones.
+- **A member carries no `item_id`, no `reviewable`, and no decision.** There is
+  nothing on it to approve or to request feedback on; every decision that
+  concerns it is taken on the owning row. A member never appears in `items`.
+
 ### `TreeNode`
 
 One row of the deterministic projection. The frontend never invents rows and never
@@ -159,7 +209,10 @@ inserts a node the server did not send.
   presence: "current" | "removed",
   reviewable: boolean,
   item_id: string | null,
-  has_children: boolean }
+  has_children: boolean,
+  members: MemberView[],
+  extended_documentation: string | null,
+  doc_links: DocLink[] }
 ```
 
 - `nodes` arrives in **deterministic pre-order tree order**. Index in the array is
@@ -170,9 +223,21 @@ inserts a node the server did not send.
 - `presence === "removed"` means the node comes from the approved surface and is
   shown in its former actual location.
 - `has_children` is true iff at least one other node in `nodes` names this key as
-  its `parent_key`.
+  its `parent_key`. Inline members are not children: a callable whose every
+  parameter folded has `has_children === false` and no disclosure control.
 - A node whose `parent_key` is not itself in `nodes` is a root. The server
   guarantees every non-root node's parent is present.
+- `members` is always an array and never absent, so a callable that declares no
+  parameters stays distinguishable from a declaration that cannot have any. It is
+  non-empty only on callables (`function`, `method`, `constructor`, `macro`) and
+  enum-likes (`enum`, `union`).
+- `members` is in **declaration order**, never alphabetical: a signature's order is
+  part of its meaning.
+- A parameter and an enum variant have no row of their own. They are in view, on
+  their owner's row, and `GET /symbol` answers for them with
+  `in_projection: false` — there is no row for tree selection to land on, so the
+  frontend opens the read-only inspector. A field is *not* a member: a field is a
+  declaration in its own right and keeps its own row and its own decision.
 
 ### `CanonicalChange`
 

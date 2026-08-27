@@ -121,6 +121,38 @@ pub enum Presence {
     Removed,
 }
 
+/// One declaration shown inline on the row of the declaration that owns it.
+///
+/// A parameter is not something a reviewer approves: it is part of the
+/// signature of the callable that declares it, so a changed parameter reopens
+/// the *callable*. An enum's variants are part of the shape of the enum the
+/// same way. Both stay in the signed surface byte-for-byte and both are shown
+/// to the reviewer — on the declaration whose meaning they are part of, and
+/// never as a unit of review work of their own.
+///
+/// A member therefore carries no `item_id`, no `reviewable`, and no decision.
+/// Everything the reviewer decides about it, they decide on the owning row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberView {
+    /// The member's own canonical identity, unchanged by being shown inline.
+    pub key: SymbolKey,
+    /// Declared name as written in source.
+    pub name: String,
+    /// Declaration role: `parameter` or `enum_variant`.
+    pub kind: SymbolKind,
+    /// Normalized declaration shape: `declared_type` for a parameter,
+    /// `payload` for a variant.
+    pub shape: Shape,
+    /// Source-owned one-line summary, `null` when source supplies none.
+    pub summary: Option<String>,
+    /// Sorted type occurrences from this declaration.
+    pub type_references: Vec<TypeReference>,
+    /// Whether the member comes from the current or the approved surface.
+    pub presence: Presence,
+    /// Whether this member moved in the current diff.
+    pub changed: bool,
+}
+
 /// One row of the deterministic projection.
 ///
 /// The frontend never invents rows: every visible line of the tree is one of
@@ -155,6 +187,14 @@ pub struct TreeNode {
     pub item_id: Option<String>,
     /// Whether another row in the same projection names this key as its parent.
     pub has_children: bool,
+    /// The non-reviewable declarations shown inline on this row.
+    ///
+    /// A callable's parameters and an enum-like's variants, in declaration
+    /// order — never alphabetical, because a signature's order is part of its
+    /// meaning. Always an array and never absent, so a callable that declares
+    /// no parameters stays distinguishable from a declaration that cannot have
+    /// any.
+    pub members: Vec<MemberView>,
     /// Source-owned prose beyond the one-line summary, `null` when there is none.
     ///
     /// Never rendered in a tree row: the row carries one line, and a paragraph
@@ -176,6 +216,7 @@ impl TreeNode {
         presence: Presence,
         item_id: Option<String>,
         has_children: bool,
+        members: Vec<MemberView>,
     ) -> TreeNode {
         TreeNode {
             key: node.key.clone(),
@@ -196,6 +237,7 @@ impl TreeNode {
             reviewable: item_id.is_some(),
             item_id,
             has_children,
+            members,
             extended_documentation: node.extended_documentation.clone(),
             doc_links: node.doc_links.clone(),
         }
@@ -1571,11 +1613,65 @@ mod tests {
             Presence::Current,
             Some("item-1".into()),
             true,
+            Vec::new(),
         );
         assert_eq!(
             serde_json::to_string(&tree_node).unwrap(),
-            r#"{"key":"rust::struct:A","parent_key":"rust::","name":"A","kind":"struct","visibility":"public","summary":"A thing.","shape":{"form":"unclassified","modifiers":[],"bounds":[]},"type_references":[],"labels":[],"generated":false,"presence":"current","reviewable":true,"item_id":"item-1","has_children":true,"extended_documentation":null,"doc_links":[]}"#
+            r#"{"key":"rust::struct:A","parent_key":"rust::","name":"A","kind":"struct","visibility":"public","summary":"A thing.","shape":{"form":"unclassified","modifiers":[],"bounds":[]},"type_references":[],"labels":[],"generated":false,"presence":"current","reviewable":true,"item_id":"item-1","has_children":true,"members":[],"extended_documentation":null,"doc_links":[]}"#
         );
+    }
+
+    #[test]
+    fn golden_member_view() {
+        let member = MemberView {
+            key: SymbolKey::new("rust::fn:f/param:relay"),
+            name: "relay".into(),
+            kind: SymbolKind::Parameter,
+            shape: Shape { declared_type: Some("&Relay".into()), ..Shape::default() },
+            summary: Some("Where to publish.".into()),
+            type_references: Vec::new(),
+            presence: Presence::Current,
+            changed: true,
+        };
+        assert_eq!(
+            serde_json::to_string(&member).unwrap(),
+            r#"{"key":"rust::fn:f/param:relay","name":"relay","kind":"parameter","shape":{"form":"unclassified","declared_type":"&Relay","modifiers":[],"bounds":[]},"summary":"Where to publish.","type_references":[],"presence":"current","changed":true}"#
+        );
+    }
+
+    #[test]
+    fn a_tree_node_serializes_its_members_inline_and_never_omits_the_array() {
+        let empty = TreeNode::from_node(
+            &node("rust::fn:f", "f", SymbolKind::Function),
+            Presence::Current,
+            None,
+            false,
+            Vec::new(),
+        );
+        assert!(serde_json::to_string(&empty).unwrap().contains(r#""members":[]"#));
+
+        let mut source = node("rust::fn:f/param:relay", "relay", SymbolKind::Parameter);
+        source.kind = SymbolKind::Parameter;
+        let filled = TreeNode::from_node(
+            &node("rust::fn:f", "f", SymbolKind::Function),
+            Presence::Current,
+            None,
+            false,
+            vec![MemberView {
+                key: source.key.clone(),
+                name: source.name.clone(),
+                kind: source.kind,
+                shape: Shape::from_core(&source.shape),
+                summary: source.summary.clone(),
+                type_references: Vec::new(),
+                presence: Presence::Removed,
+                changed: true,
+            }],
+        );
+        let json = serde_json::to_string(&filled).unwrap();
+        assert!(json.contains(r#""members":[{"key":"rust::fn:f/param:relay""#), "{json}");
+        // A member carries no decision of its own: the owning row does.
+        assert!(!json.contains(r#""item_id":"item"#), "{json}");
     }
 
     #[test]
@@ -2029,11 +2125,13 @@ mod tests {
             Presence::Removed,
             None,
             false,
+            Vec::new(),
         );
         assert!(!tree_node.reviewable);
         let json = serde_json::to_string(&tree_node).unwrap();
         assert!(json.contains(r#""parent_key":null"#), "{json}");
         assert!(json.contains(r#""item_id":null"#), "{json}");
+        assert!(json.contains(r#""members":[]"#), "{json}");
         assert!(json.contains(r#""presence":"removed""#), "{json}");
     }
 

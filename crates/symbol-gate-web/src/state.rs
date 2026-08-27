@@ -380,6 +380,7 @@ fn session_view(
                 wire_presence(projected.presence),
                 projected.item_id.clone(),
                 projected.has_children,
+                projected.members.iter().map(member_view).collect(),
             )
         })
         .collect();
@@ -409,6 +410,28 @@ fn policy_state(snapshot: &EngineSnapshot) -> wire::PolicyState {
         digest: snapshot.policy.digest.clone(),
         changed_since_signed: snapshot.policy.changed_since_signed,
         changed_fields: snapshot.policy.changed_fields.clone(),
+    }
+}
+
+/// Project one folded member onto the wire.
+///
+/// No `item_id` and no `reviewable`: a member is part of the declaration that
+/// owns it, and the decision belongs to the owning row.
+fn member_view(member: &projection::ProjectedMember) -> wire::MemberView {
+    wire::MemberView {
+        key: member.key.clone(),
+        name: member.node.name.clone(),
+        kind: member.node.kind,
+        shape: wire::Shape::from_core(&member.node.shape),
+        summary: member.node.summary.clone(),
+        type_references: member
+            .node
+            .resolved_type_references
+            .iter()
+            .map(wire::TypeReference::from_core)
+            .collect(),
+        presence: wire_presence(member.presence),
+        changed: member.changed,
     }
 }
 

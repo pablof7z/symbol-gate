@@ -15,6 +15,14 @@
 //! 7. everything else in the projection marked non-reviewable rather than
 //!    omitted or disguised.
 //!
+//! Rules (5) and (6) decide what is *in view*; they do not decide what gets a
+//! row. A parameter and an enum variant are not independently approvable — a
+//! parameter is part of the signature of the callable that declares it, and a
+//! variant is part of the shape of its enum, so a change to either reopens the
+//! declaration that owns it. Those appear inline on their owner's row as
+//! [`ProjectedMember`]s instead of as rows of their own. Nothing is dropped:
+//! every member in view is either a row or inline on exactly one row.
+//!
 //! Two properties matter more than any of the rules. Every review item is
 //! present — a dropped row is a symbol that gets signed without being reviewed —
 //! and the output is a total function of its input, so the same scan always
@@ -25,6 +33,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use symbol_gate_core::diff::changed_fields;
 use symbol_gate_core::symbol::{CanonicalNode, SymbolKey, SymbolKind};
 use symbol_gate_core::{Error, ErrorCode, ErrorDetail, Result};
 
@@ -38,6 +47,27 @@ pub enum Presence {
     /// The symbol exists only in the approved surface and is shown in its
     /// former actual location.
     Removed,
+}
+
+/// One declaration shown inline on its owner's row rather than as a row.
+///
+/// The reviewer approves the callable, not its parameters; the enum, not its
+/// variants. Members still belong to the signed surface byte-for-byte, so they
+/// are shown — on the declaration whose meaning they are part of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedMember {
+    /// The member's own canonical key, unchanged by being folded.
+    pub key: SymbolKey,
+    /// The canonical symbol, cloned from whichever surface supplied it.
+    pub node: CanonicalNode,
+    /// Whether the member still exists.
+    pub presence: Presence,
+    /// Whether this member differs between the approved and current surfaces.
+    ///
+    /// Computed from the two surfaces rather than read off a review item: a
+    /// folded member has no item by construction, and the reviewer still needs
+    /// to see which part of the signature moved.
+    pub changed: bool,
 }
 
 /// One row of the projected review tree.
@@ -62,9 +92,21 @@ pub struct ProjectedNode {
     /// Context rows are selectable and inspectable but never approvable.
     pub item_id: Option<String>,
     /// Whether another row in this projection names this key as its parent.
+    ///
+    /// Rows only. A callable whose every parameter is folded inline has no
+    /// child rows, and offering a disclosure control that opens onto nothing
+    /// would be a lie about where the reviewer can go.
     pub has_children: bool,
     /// Zero for a root, parent depth plus one otherwise.
     pub depth: u32,
+    /// The non-reviewable declarations shown inline on this row.
+    ///
+    /// In declaration order, never alphabetical: a signature's order is part of
+    /// its meaning. Empty for everything that is not a callable or an
+    /// enum-like, and empty — never absent — for a callable that declares no
+    /// parameters, so "declares none" stays distinguishable from "cannot have
+    /// any".
+    pub members: Vec<ProjectedMember>,
 }
 
 /// The complete deterministic projection, in pre-order tree order.
@@ -78,7 +120,10 @@ pub struct Projection {
 impl Projection {
     /// Whether a symbol has a row in this projection.
     ///
-    /// Answers "reveal it in the tree, or open it read-only" for type navigation.
+    /// Answers "reveal it in the tree, or open it read-only" for type
+    /// navigation. A folded member is deliberately *not* found here: it is in
+    /// view, but it has no row for the tree selection to land on, so navigating
+    /// to it opens the read-only inspector.
     pub fn contains_key(&self, key: &SymbolKey) -> bool {
         self.nodes.iter().any(|projected| &projected.key == key)
     }
@@ -205,29 +250,42 @@ fn visible_set(
     visible
 }
 
-/// Walk the visible set in pre-order, assigning depth and disclosure.
+/// Walk the visible set in pre-order, assigning depth, disclosure, and members.
 fn emit(
     merged: &Merged,
     visible: &BTreeSet<SymbolKey>,
     item_by_symbol: &BTreeMap<SymbolKey, String>,
 ) -> Projection {
+    let folded: BTreeSet<SymbolKey> = visible
+        .iter()
+        .filter(|key| is_folded(merged, visible, item_by_symbol, key))
+        .cloned()
+        .collect();
+
     let mut children: BTreeMap<SymbolKey, Vec<SymbolKey>> = BTreeMap::new();
+    let mut members: BTreeMap<SymbolKey, Vec<SymbolKey>> = BTreeMap::new();
     let mut roots: Vec<SymbolKey> = Vec::new();
-    // `visible` is a BTreeSet, so both roots and every child list start in
-    // ascending key order before the sibling rule reorders them.
+    // `visible` is a BTreeSet, so roots, child lists, and member lists all start
+    // in ascending key order before the sibling rule reorders them.
     for key in visible {
-        match merged.existing_parent(key) {
-            Some(parent) if visible.contains(&parent) => {
-                children.entry(parent).or_default().push(key.clone());
-            }
-            _ => roots.push(key.clone()),
+        let parent = merged.existing_parent(key).filter(|p| visible.contains(p));
+        if folded.contains(key) {
+            // `is_folded` only ever folds a symbol whose parent is visible, so
+            // this arm cannot lose one.
+            let parent = parent.expect("a folded member always has a visible parent");
+            members.entry(parent).or_default().push(key.clone());
+            continue;
+        }
+        match parent {
+            Some(parent) => children.entry(parent).or_default().push(key.clone()),
+            None => roots.push(key.clone()),
         }
     }
-    for siblings in children.values_mut() {
+    for siblings in children.values_mut().chain(members.values_mut()) {
         siblings.sort_by(|a, b| sibling_order(merged, a, b));
     }
 
-    let mut nodes = Vec::with_capacity(visible.len());
+    let mut nodes = Vec::with_capacity(visible.len() - folded.len());
     let mut stack: Vec<(SymbolKey, u32)> =
         roots.iter().rev().map(|key| (key.clone(), 0)).collect();
     while let Some((key, depth)) = stack.pop() {
@@ -240,6 +298,20 @@ fn emit(
             item_id: item_by_symbol.get(&key).cloned(),
             has_children: row_children.is_some_and(|c| !c.is_empty()),
             depth,
+            members: members
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .map(|member| {
+                    let (node, presence) = merged.entry(member);
+                    ProjectedMember {
+                        key: member.clone(),
+                        node: node.clone(),
+                        presence,
+                        changed: merged.moved(member),
+                    }
+                })
+                .collect(),
             key,
         });
         if let Some(row_children) = row_children {
@@ -250,6 +322,70 @@ fn emit(
     }
 
     Projection { nodes }
+}
+
+/// Whether a visible symbol is shown inline on its owner instead of as a row.
+///
+/// Four conditions, each of which is a way the fold could otherwise lose or
+/// strand something the reviewer must see:
+///
+/// * The kind is one the user ruled non-reviewable — a parameter or an enum
+///   variant. A field is not folded: a field is a declaration in its own right
+///   and keeps its own row and its own decision.
+/// * The symbol carries no review item. This is the compatibility hinge. The
+///   core still emits items for parameters until the matching core change
+///   lands; an item with no row is unreviewable work, so while an item exists
+///   the row survives. Once the core stops emitting them the fold applies
+///   everywhere, with no further change here.
+/// * The owner is a kind that can host this member, and is itself visible. A
+///   member whose owner is absent keeps its row rather than failing the whole
+///   projection: the projection already tolerates a symbol whose declared
+///   parent no surface reported by making it a root, refusing here would turn a
+///   survivable surface oddity into a blank review screen, and the failure the
+///   fold must never cause — a declaration vanishing from the rendering of the
+///   signed surface — is exactly what keeping the row prevents.
+/// * Nothing visible is declared *inside* the member. A folded member is not a
+///   row, so a visible child of one would have no parent row to hang from and
+///   would surface as a spurious root.
+fn is_folded(
+    merged: &Merged,
+    visible: &BTreeSet<SymbolKey>,
+    item_by_symbol: &BTreeMap<SymbolKey, String>,
+    key: &SymbolKey,
+) -> bool {
+    let Some(kind) = merged.kind(key) else {
+        return false;
+    };
+    if !is_member(kind) || item_by_symbol.contains_key(key) {
+        return false;
+    }
+    let hosted = merged
+        .existing_parent(key)
+        .filter(|parent| visible.contains(parent))
+        .and_then(|parent| merged.kind(&parent))
+        .is_some_and(|owner| hosts_member(owner, kind));
+    hosted && !merged.children(key).any(|child| visible.contains(child))
+}
+
+/// The kinds that are part of the declaration that owns them rather than
+/// declarations the reviewer approves on their own.
+fn is_member(kind: SymbolKind) -> bool {
+    matches!(kind, SymbolKind::Parameter | SymbolKind::EnumVariant)
+}
+
+/// Whether `owner` is the kind of declaration `member` belongs to inline.
+///
+/// A parameter belongs to a callable and a variant to an enum-like. Checked
+/// rather than assumed so that a surface that puts one of these somewhere
+/// unexpected produces a visible row instead of a member quietly attached to a
+/// declaration it is not part of.
+fn hosts_member(owner: SymbolKind, member: SymbolKind) -> bool {
+    use SymbolKind::*;
+    match member {
+        Parameter => is_callable(owner),
+        EnumVariant => matches!(owner, Enum | Union),
+        _ => false,
+    }
 }
 
 /// The total sibling order: declared position first, canonical key otherwise.
@@ -278,9 +414,13 @@ fn is_type_declaration(kind: SymbolKind) -> bool {
 }
 
 /// The kinds that own named parameters.
+///
+/// A macro is here because a macro with named parameters has a signature in the
+/// same sense a function does: rule (5) must bring those parameters into view
+/// for the same reason, and [`hosts_member`] then folds them onto the macro.
 fn is_callable(kind: SymbolKind) -> bool {
     use SymbolKind::*;
-    matches!(kind, Function | Method | Constructor)
+    matches!(kind, Function | Method | Constructor | Macro)
 }
 
 /// The current and approved surfaces as one addressable symbol space.
@@ -290,16 +430,22 @@ fn is_callable(kind: SymbolKind) -> bool {
 struct Merged {
     nodes: BTreeMap<SymbolKey, (CanonicalNode, Presence)>,
     children: BTreeMap<SymbolKey, BTreeSet<SymbolKey>>,
+    /// The approved surface on its own, kept so a folded member can be compared
+    /// against what was signed. `nodes` cannot answer that: a symbol in both
+    /// surfaces is stored there once, as it is now.
+    approved: BTreeMap<SymbolKey, CanonicalNode>,
 }
 
 impl Merged {
     fn build(snapshot: &EngineSnapshot) -> Result<Merged> {
         let mut nodes: BTreeMap<SymbolKey, (CanonicalNode, Presence)> = BTreeMap::new();
+        let mut approved_only: BTreeMap<SymbolKey, CanonicalNode> = BTreeMap::new();
         // Approved first, then current overwrites: a symbol that still exists is
         // reviewed as it is now, not as it was signed.
         if let Some(approved) = &snapshot.approved {
             for node in &approved.nodes {
                 nodes.insert(node.key.clone(), (node.clone(), Presence::Removed));
+                approved_only.insert(node.key.clone(), node.clone());
             }
         }
         for node in &snapshot.current.nodes {
@@ -320,7 +466,7 @@ impl Merged {
             }
         }
 
-        let merged = Merged { nodes, children };
+        let merged = Merged { nodes, children, approved: approved_only };
         merged.reject_parent_cycles()?;
         Ok(merged)
     }
@@ -388,6 +534,28 @@ impl Merged {
 
     fn position(&self, key: &SymbolKey) -> Option<u32> {
         self.nodes.get(key).and_then(|(node, _)| node.position_within_parent)
+    }
+
+    /// Whether this symbol moved between the approved and the current surface.
+    ///
+    /// Derived from the surfaces, not from the session: the members this answers
+    /// for have no review item by construction, and after the matching core
+    /// change their diff is attributed to the reviewable ancestor whose item
+    /// names `members` in `changed_fields`. The reviewer still has to see
+    /// *which* member moved, and only the surfaces can say.
+    ///
+    /// With nothing signed yet, every symbol is new, so every member is changed.
+    fn moved(&self, key: &SymbolKey) -> bool {
+        let Some((node, presence)) = self.nodes.get(key) else {
+            return false;
+        };
+        if *presence == Presence::Removed {
+            return true;
+        }
+        match self.approved.get(key) {
+            Some(before) => !changed_fields(before, node).is_empty(),
+            None => true,
+        }
     }
 }
 
@@ -500,6 +668,25 @@ mod tests {
             .unwrap_or_else(|| panic!("{key} is not in the projection: {:?}", keys(projection)))
     }
 
+    /// The names shown inline on one row, in the order the projection emits them.
+    fn member_names(projection: &Projection, key: &SymbolKey) -> Vec<String> {
+        row(projection, key).members.iter().map(|m| m.node.name.clone()).collect()
+    }
+
+    fn member<'a>(
+        projection: &'a Projection,
+        owner: &SymbolKey,
+        name: &str,
+    ) -> &'a ProjectedMember {
+        row(projection, owner)
+            .members
+            .iter()
+            .find(|m| m.node.name == name)
+            .unwrap_or_else(|| {
+                panic!("{owner} shows no member {name}: {:?}", member_names(projection, owner))
+            })
+    }
+
     /// The `nmp-nip29` hierarchy from design.md § Hierarchy, plus a second enum
     /// variant so sibling context is observable.
     struct Worked {
@@ -585,7 +772,8 @@ mod tests {
 
         // The function and the struct are elsewhere in the module and no rule
         // reaches them: a changed variant is judged against its own enum, not
-        // against the whole module.
+        // against the whole module. `MissingEventId` still has a row only
+        // because the core of the day still gives it a review item.
         assert_eq!(
             keys(&projection),
             vec![
@@ -594,14 +782,13 @@ mod tests {
                 "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError",
                 "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError/\
                  variant:MissingEventId",
-                "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError/\
-                 variant:MissingRelay",
             ]
         );
         assert_eq!(row(&projection, &w.pkg.key).depth, 0);
         assert_eq!(row(&projection, &w.missing_event_id.key).depth, 3);
         assert!(row(&projection, &w.error.key).has_children);
-        assert!(!row(&projection, &w.missing_relay.key).has_children);
+        // The peer variant is still shown, on the enum that declares it.
+        assert_eq!(member_names(&projection, &w.error.key), vec!["MissingRelay"]);
     }
 
     // --- 2. leaf changed: ancestors to the root, plus sibling peers ------
@@ -617,23 +804,25 @@ mod tests {
 
         let projection = project(&snapshot).unwrap();
 
+        // `relay` keeps a row because it still carries a review item, and an
+        // item with no row is unreviewable work. Its siblings have none, so
+        // they fold onto the function whose signature they are part of.
         assert_eq!(
             keys(&projection),
             vec![
                 "rust::pkg:nmp-nip29",
                 "rust::pkg:nmp-nip29/mod:simple_group",
                 "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group",
-                "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:group_id",
                 "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:relay",
-                "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:owner",
             ]
         );
+        assert_eq!(member_names(&projection, &w.create.key), vec!["group_id", "owner"]);
     }
 
     // --- 3. container changed -------------------------------------------
 
     #[test]
-    fn changed_enum_yields_every_direct_variant() {
+    fn changed_enum_shows_every_direct_variant_inline_and_none_as_a_row() {
         let w = Worked::new();
         let snapshot = snapshot(
             w.nodes(),
@@ -643,7 +832,8 @@ mod tests {
 
         let projection = project(&snapshot).unwrap();
 
-        // Rule (3) supplies the variants. Rule (4) additionally supplies the
+        // Rule (3) supplies the variants and rule (5) the peer function's
+        // parameters — both now inline. Rule (4) additionally supplies the
         // enum's own peers in the module, because the enum is itself a changed
         // child; their membership stays closed.
         assert_eq!(
@@ -652,18 +842,20 @@ mod tests {
                 "rust::pkg:nmp-nip29",
                 "rust::pkg:nmp-nip29/mod:simple_group",
                 "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError",
-                "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError/\
-                 variant:MissingEventId",
-                "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError/\
-                 variant:MissingRelay",
                 "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group",
-                "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:group_id",
-                "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:relay",
-                "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:owner",
                 "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup",
             ]
         );
+        assert_eq!(
+            member_names(&projection, &w.error.key),
+            vec!["MissingEventId", "MissingRelay"]
+        );
+        // A row whose every child folded offers no disclosure control.
+        assert!(!row(&projection, &w.error.key).has_children);
         assert!(!row(&projection, &w.group.key).has_children);
+        // A type is not a member host: the struct declares no members inline,
+        // and its fields keep their own rows wherever they are in view.
+        assert!(row(&projection, &w.group.key).members.is_empty());
     }
 
     #[test]
@@ -677,9 +869,10 @@ mod tests {
 
         let projection = project(&snapshot).unwrap();
 
-        // The function's parameters follow it by rule (5); the enum's variants
-        // and the struct's members do not, because neither type is visible on
-        // account of a change to itself or a descendant.
+        // The function's parameters follow it by rule (5), inline; the enum's
+        // variants and the struct's members do not follow at all, because
+        // neither type is visible on account of a change to itself or a
+        // descendant.
         assert_eq!(
             keys(&projection),
             vec![
@@ -687,17 +880,21 @@ mod tests {
                 "rust::pkg:nmp-nip29/mod:simple_group",
                 "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError",
                 "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group",
-                "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:group_id",
-                "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:relay",
-                "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:owner",
                 "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup",
             ]
         );
+        assert_eq!(
+            member_names(&projection, &w.create.key),
+            vec!["group_id", "relay", "owner"]
+        );
         // The disclosure control must match what the projection actually holds,
-        // not what the surface holds.
+        // not what the surface holds — and an inline member is not a child row.
         assert!(!row(&projection, &w.error.key).has_children);
         assert!(!row(&projection, &w.group.key).has_children);
-        assert!(row(&projection, &w.create.key).has_children);
+        assert!(!row(&projection, &w.create.key).has_children);
+        // An enum in view only as an unchanged peer stays closed: no rows and
+        // no members, exactly as it showed no variant rows before.
+        assert!(row(&projection, &w.error.key).members.is_empty());
     }
 
     // --- 4. a visible callable always shows its parameters ---------------
@@ -714,8 +911,10 @@ mod tests {
         let projection = project(&snapshot).unwrap();
 
         // No parameter changed, yet both visible callables carry their complete
-        // parameter list: `publish` because its owner is under review, and
-        // `create_simple_group` because rule (4) put it in as a peer.
+        // parameter list inline: `publish` because its owner is under review,
+        // and `create_simple_group` because rule (4) put it in as a peer. The
+        // struct's field keeps its row — a field is a declaration in its own
+        // right, not part of anything else's signature.
         assert_eq!(
             keys(&projection),
             vec![
@@ -723,18 +922,23 @@ mod tests {
                 "rust::pkg:nmp-nip29/mod:simple_group",
                 "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError",
                 "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group",
-                "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:group_id",
-                "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:relay",
-                "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:owner",
                 "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup",
                 "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/field:relay",
                 "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/method:publish",
-                "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/method:publish/\
-                 param:destination_relays",
             ]
         );
-        assert!(row(&projection, &w.destination_relays.key).item_id.is_none());
+        assert_eq!(
+            member_names(&projection, &w.create.key),
+            vec!["group_id", "relay", "owner"]
+        );
+        assert_eq!(
+            member_names(&projection, &w.publish.key),
+            vec!["destination_relays"]
+        );
         assert!(row(&projection, &w.publish.key).item_id.is_none());
+        // Nothing about a member is approvable, so nothing about it changed
+        // here: the surfaces agree on every one of them.
+        assert!(!member(&projection, &w.publish.key, "destination_relays").changed);
     }
 
     // --- 5. a type visible because a descendant changed ------------------
@@ -787,20 +991,22 @@ mod tests {
                 "rust::pkg:nmp-nip29/mod:simple_group",
                 "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError",
                 "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError/\
-                 variant:MissingEventId",
-                "rust::pkg:nmp-nip29/mod:simple_group/enum:CreateSimpleGroupError/\
                  variant:MissingRelay",
             ]
         );
         assert_eq!(row(&projection, &w.missing_relay.key).presence, Presence::Removed);
         // Ancestors that survived are shown as they are now, not as they were signed.
-        for key in [&w.pkg.key, &w.module.key, &w.error.key, &w.missing_event_id.key] {
+        for key in [&w.pkg.key, &w.module.key, &w.error.key] {
             assert_eq!(row(&projection, key).presence, Presence::Current);
         }
         assert_eq!(
             row(&projection, &w.missing_relay.key).parent_key.as_ref(),
             Some(&w.error.key)
         );
+        // The surviving peer folds and is shown as it is now.
+        let peer = member(&projection, &w.error.key, "MissingEventId");
+        assert_eq!(peer.presence, Presence::Current);
+        assert!(!peer.changed);
     }
 
     // --- 7. a whole removed subtree --------------------------------------
@@ -899,6 +1105,80 @@ mod tests {
 
     // --- 10. the completeness invariant ----------------------------------
 
+    /// The half of the invariant that catches a member vanishing.
+    ///
+    /// Two claims, both about symbols the reviewer never approves directly:
+    /// none of them is rendered as a row unless a review item still forces one,
+    /// and every parameter of a callable that has a row is inline on that row.
+    /// Rule (5) puts the complete parameter list of every visible callable in
+    /// view, so a missing name here is a declaration that disappeared from the
+    /// rendering of a surface that will be signed with it.
+    fn assert_members_are_inline_and_complete(
+        projection: &Projection,
+        surface: &[CanonicalNode],
+    ) {
+        for row in &projection.nodes {
+            if is_member(row.node.kind) {
+                assert!(
+                    row.item_id.is_some(),
+                    "{} is rendered as a row but is not reviewable",
+                    row.key
+                );
+            }
+            let hosted = SymbolKind::all()
+                .iter()
+                .copied()
+                .find(|kind| hosts_member(row.node.kind, *kind));
+            let Some(hosted) = hosted else {
+                assert!(
+                    row.members.is_empty(),
+                    "{} is not a member host yet shows members",
+                    row.key
+                );
+                continue;
+            };
+            let declared: BTreeSet<&SymbolKey> = surface
+                .iter()
+                .filter(|n| n.kind == hosted && n.parent_key.as_ref() == Some(&row.key))
+                .map(|n| &n.key)
+                .collect();
+            let shown: BTreeSet<&SymbolKey> = row
+                .members
+                .iter()
+                .map(|m| &m.key)
+                .chain(
+                    projection
+                        .nodes
+                        .iter()
+                        .filter(|n| n.parent_key.as_ref() == Some(&row.key))
+                        .map(|n| &n.key),
+                )
+                .collect();
+            // A callable's parameters are complete wherever it is visible
+            // (rule 5). A type's membership is not: rule (6) expands only a
+            // type the change reached, so an enum in view as an unchanged peer
+            // shows no variants at all. Partial membership is the failure —
+            // it would read as "these are the variants" while hiding one.
+            let complete = declared.iter().all(|key| shown.contains(*key));
+            if is_callable(row.node.kind) {
+                assert!(complete, "{} lost a parameter", row.key);
+            } else {
+                let none = declared.iter().all(|key| !shown.contains(*key));
+                assert!(complete || none, "{} shows only some of its members", row.key);
+            }
+        }
+
+        // No symbol is shown twice, and nothing inline was invented.
+        let mut seen: BTreeSet<&SymbolKey> = BTreeSet::new();
+        for row in &projection.nodes {
+            assert!(seen.insert(&row.key), "{} appears twice", row.key);
+            for member in &row.members {
+                assert!(seen.insert(&member.key), "{} appears twice", member.key);
+                assert_eq!(member.key, member.node.key);
+            }
+        }
+    }
+
     #[test]
     fn every_session_item_gets_exactly_one_row() {
         let w = Worked::new();
@@ -934,6 +1214,8 @@ mod tests {
             assert_eq!(seen.len(), expected.len());
             seen.sort();
             assert_eq!(seen.into_iter().collect::<BTreeSet<_>>(), expected);
+
+            assert_members_are_inline_and_complete(&projection, &w.nodes());
         }
     }
 
@@ -986,6 +1268,17 @@ mod tests {
                 row.key
             );
             assert!(projection.contains_key(&row.key));
+            for member in &row.members {
+                assert!(
+                    snapshot.current.get(&member.key).is_some()
+                        || approved.get(&member.key).is_some(),
+                    "{} was invented",
+                    member.key
+                );
+                // A member is in view but has no row, so navigation to it opens
+                // the read-only inspector instead of moving tree selection.
+                assert!(!projection.contains_key(&member.key));
+            }
         }
     }
 
@@ -1156,13 +1449,303 @@ mod tests {
             vec![
                 "rust::pkg:p",
                 "rust::pkg:p/fn:f",
-                "rust::pkg:p/fn:f/param:zebra",
-                "rust::pkg:p/fn:f/param:alpha",
                 "rust::pkg:p/struct:T",
                 "rust::pkg:p/struct:T/tparam:T",
                 "rust::pkg:p/struct:T/field:a",
                 "rust::pkg:p/struct:T/field:b",
             ]
+        );
+        // Inline members obey the same rule: declared position, not the name.
+        assert_eq!(member_names(&projection, &f.key), vec!["zebra", "alpha"]);
+        assert_eq!(zebra.name, "zebra");
+        assert_eq!(alpha.name, "alpha");
+    }
+
+    // --- 18. the fold: parameters and variants are not review work --------
+
+    #[test]
+    fn a_callables_parameters_are_inline_in_declaration_order_and_never_rows() {
+        let pkg = node(None, SymbolKind::Package, "p");
+        let f = node(Some(&pkg), SymbolKind::Function, "connect");
+        // Declared order is the reverse of the alphabetical one, so a name sort
+        // and a position sort cannot agree by accident.
+        let url = at(node(Some(&f), SymbolKind::Parameter, "url"), 0);
+        let retries = at(node(Some(&f), SymbolKind::Parameter, "retries"), 1);
+        let deadline = at(node(Some(&f), SymbolKind::Parameter, "deadline"), 2);
+
+        let nodes = vec![pkg.clone(), f.clone(), url, retries, deadline];
+        let snapshot = snapshot(
+            nodes.clone(),
+            Some(nodes),
+            vec![item("item-a", DiffOp::Changed, &f.key)],
+        );
+
+        let projection = project(&snapshot).unwrap();
+
+        assert_eq!(keys(&projection), vec!["rust::pkg:p", "rust::pkg:p/fn:connect"]);
+        assert_eq!(
+            member_names(&projection, &f.key),
+            vec!["url", "retries", "deadline"]
+        );
+        assert!(!row(&projection, &f.key).has_children);
+        for m in &row(&projection, &f.key).members {
+            assert_eq!(m.node.kind, SymbolKind::Parameter);
+        }
+    }
+
+    #[test]
+    fn an_enums_variants_are_inline_in_declaration_order_and_never_rows() {
+        let pkg = node(None, SymbolKind::Package, "p");
+        let e = node(Some(&pkg), SymbolKind::Enum, "Level");
+        let warn = at(node(Some(&e), SymbolKind::EnumVariant, "Warn"), 0);
+        let error = at(node(Some(&e), SymbolKind::EnumVariant, "Error"), 1);
+        let debug = at(node(Some(&e), SymbolKind::EnumVariant, "Debug"), 2);
+
+        let nodes = vec![pkg.clone(), e.clone(), warn, error, debug];
+        let snapshot = snapshot(
+            nodes.clone(),
+            Some(nodes),
+            vec![item("item-a", DiffOp::Changed, &e.key)],
+        );
+
+        let projection = project(&snapshot).unwrap();
+
+        assert_eq!(keys(&projection), vec!["rust::pkg:p", "rust::pkg:p/enum:Level"]);
+        assert_eq!(member_names(&projection, &e.key), vec!["Warn", "Error", "Debug"]);
+        assert!(!row(&projection, &e.key).has_children);
+    }
+
+    #[test]
+    fn a_structs_fields_keep_their_own_rows_and_their_own_decisions() {
+        let pkg = node(None, SymbolKind::Package, "p");
+        let ty = node(Some(&pkg), SymbolKind::Struct, "Config");
+        let host = node(Some(&ty), SymbolKind::Field, "host");
+        let port = node(Some(&ty), SymbolKind::Field, "port");
+
+        let nodes = vec![pkg.clone(), ty.clone(), host.clone(), port.clone()];
+        let snapshot = snapshot(
+            nodes.clone(),
+            Some(nodes),
+            vec![
+                item("item-a", DiffOp::Changed, &ty.key),
+                item("item-b", DiffOp::Changed, &port.key),
+            ],
+        );
+
+        let projection = project(&snapshot).unwrap();
+
+        // A field is a declaration in its own right: it is named, documented,
+        // and approved independently of the type that holds it.
+        assert_eq!(
+            keys(&projection),
+            vec![
+                "rust::pkg:p",
+                "rust::pkg:p/struct:Config",
+                "rust::pkg:p/struct:Config/field:host",
+                "rust::pkg:p/struct:Config/field:port",
+            ]
+        );
+        assert!(row(&projection, &ty.key).members.is_empty());
+        assert!(row(&projection, &ty.key).has_children);
+        assert!(row(&projection, &host.key).item_id.is_none());
+        assert_eq!(row(&projection, &port.key).item_id.as_deref(), Some("item-b"));
+    }
+
+    #[test]
+    fn a_removed_member_is_still_shown_inline_and_marked_removed() {
+        let pkg = node(None, SymbolKind::Package, "p");
+        let e = node(Some(&pkg), SymbolKind::Enum, "Level");
+        let warn = at(node(Some(&e), SymbolKind::EnumVariant, "Warn"), 0);
+        let gone = at(node(Some(&e), SymbolKind::EnumVariant, "Trace"), 1);
+
+        let approved = vec![pkg.clone(), e.clone(), warn.clone(), gone.clone()];
+        let mut current = approved.clone();
+        current.retain(|n| n.key != gone.key);
+
+        // The variant's own removal is attributed to the enum, exactly as the
+        // core will once it stops emitting items for members.
+        let snapshot = snapshot(
+            current,
+            Some(approved),
+            vec![item("item-a", DiffOp::Changed, &e.key)],
+        );
+
+        let projection = project(&snapshot).unwrap();
+
+        assert_eq!(keys(&projection), vec!["rust::pkg:p", "rust::pkg:p/enum:Level"]);
+        assert_eq!(member_names(&projection, &e.key), vec!["Warn", "Trace"]);
+
+        let removed = member(&projection, &e.key, "Trace");
+        assert_eq!(removed.presence, Presence::Removed);
+        assert!(removed.changed, "a member the change deletes has moved");
+
+        let kept = member(&projection, &e.key, "Warn");
+        assert_eq!(kept.presence, Presence::Current);
+        assert!(!kept.changed);
+    }
+
+    #[test]
+    fn a_member_that_still_carries_a_review_item_keeps_its_row() {
+        let pkg = node(None, SymbolKind::Package, "p");
+        let f = node(Some(&pkg), SymbolKind::Function, "connect");
+        let url = at(node(Some(&f), SymbolKind::Parameter, "url"), 0);
+        let retries = at(node(Some(&f), SymbolKind::Parameter, "retries"), 1);
+
+        let nodes = vec![pkg.clone(), f.clone(), url.clone(), retries.clone()];
+        // Today's core still raises an item for a changed parameter. An item
+        // with no row is unreviewable work, so the row survives the fold.
+        let snapshot = snapshot(
+            nodes.clone(),
+            Some(nodes),
+            vec![item("item-a", DiffOp::Changed, &retries.key)],
+        );
+
+        let projection = project(&snapshot).unwrap();
+
+        assert_eq!(
+            keys(&projection),
+            vec![
+                "rust::pkg:p",
+                "rust::pkg:p/fn:connect",
+                "rust::pkg:p/fn:connect/param:retries",
+            ]
+        );
+        assert_eq!(
+            row(&projection, &retries.key).item_id.as_deref(),
+            Some("item-a")
+        );
+        assert!(row(&projection, &f.key).has_children);
+        assert_eq!(member_names(&projection, &f.key), vec!["url"]);
+    }
+
+    #[test]
+    fn a_member_whose_owner_is_absent_keeps_its_row_rather_than_failing() {
+        // A parameter reattached to a module: no callable declares it, so there
+        // is no signature to fold it into. Refusing the whole projection here
+        // would blank the review screen over a surface oddity the tree can
+        // render honestly, and dropping the row would hide a declaration that
+        // is about to be signed. It becomes a row.
+        let pkg = node(None, SymbolKind::Package, "p");
+        let module = node(Some(&pkg), SymbolKind::Module, "m");
+        let stray = under(
+            at(node(Some(&module), SymbolKind::Parameter, "stray"), 0),
+            Some(module.key.clone()),
+        );
+
+        let nodes = vec![pkg.clone(), module.clone(), stray.clone()];
+        let snapshot = snapshot(
+            nodes.clone(),
+            Some(nodes),
+            vec![item("item-a", DiffOp::Changed, &module.key)],
+        );
+
+        let projection = project(&snapshot).unwrap();
+
+        assert_eq!(
+            keys(&projection),
+            vec!["rust::pkg:p", "rust::pkg:p/mod:m", "rust::pkg:p/mod:m/param:stray"]
+        );
+        assert!(row(&projection, &module.key).members.is_empty());
+        assert!(row(&projection, &module.key).has_children);
+        assert!(row(&projection, &stray.key).item_id.is_none());
+    }
+
+    #[test]
+    fn a_members_changed_flag_reports_what_moved_between_the_surfaces() {
+        let pkg = node(None, SymbolKind::Package, "p");
+        let f = node(Some(&pkg), SymbolKind::Function, "connect");
+        let url = at(node(Some(&f), SymbolKind::Parameter, "url"), 0);
+        let retries = at(node(Some(&f), SymbolKind::Parameter, "retries"), 1);
+        let added = at(node(Some(&f), SymbolKind::Parameter, "deadline"), 2);
+
+        let approved = vec![pkg.clone(), f.clone(), url.clone(), retries.clone()];
+        let mut retyped = retries.clone();
+        retyped.shape.declared_type = Some("u8".into());
+        let current = vec![pkg.clone(), f.clone(), url.clone(), retyped, added.clone()];
+
+        let snapshot = snapshot(
+            current,
+            Some(approved),
+            vec![item("item-a", DiffOp::Changed, &f.key)],
+        );
+
+        let projection = project(&snapshot).unwrap();
+
+        // The callable is the review item; the members say which part of the
+        // signature made it one.
+        assert_eq!(
+            member_names(&projection, &f.key),
+            vec!["url", "retries", "deadline"]
+        );
+        assert!(!member(&projection, &f.key, "url").changed);
+        assert!(member(&projection, &f.key, "retries").changed);
+        assert!(member(&projection, &f.key, "deadline").changed);
+    }
+
+    #[test]
+    fn with_nothing_signed_yet_every_member_reads_as_changed() {
+        let pkg = node(None, SymbolKind::Package, "p");
+        let f = node(Some(&pkg), SymbolKind::Function, "connect");
+        let url = at(node(Some(&f), SymbolKind::Parameter, "url"), 0);
+
+        let snapshot = snapshot(
+            vec![pkg.clone(), f.clone(), url],
+            None,
+            vec![item("item-a", DiffOp::Added, &f.key)],
+        );
+
+        let projection = project(&snapshot).unwrap();
+
+        assert!(member(&projection, &f.key, "url").changed);
+    }
+
+    #[test]
+    fn a_member_that_declares_something_visible_keeps_its_row() {
+        // A struct variant's fields are declarations of their own. Folding the
+        // variant would leave them with no parent row and surface them as
+        // spurious roots, so the variant stays a row.
+        let pkg = node(None, SymbolKind::Package, "p");
+        let e = node(Some(&pkg), SymbolKind::Enum, "Event");
+        let variant = at(node(Some(&e), SymbolKind::EnumVariant, "Message"), 0);
+        let body = node(Some(&variant), SymbolKind::Field, "body");
+
+        let nodes = vec![pkg.clone(), e.clone(), variant.clone(), body.clone()];
+        let snapshot = snapshot(
+            nodes.clone(),
+            Some(nodes),
+            vec![item("item-a", DiffOp::Changed, &body.key)],
+        );
+
+        let projection = project(&snapshot).unwrap();
+
+        assert_eq!(
+            keys(&projection),
+            vec![
+                "rust::pkg:p",
+                "rust::pkg:p/enum:Event",
+                "rust::pkg:p/enum:Event/variant:Message",
+                "rust::pkg:p/enum:Event/variant:Message/field:body",
+            ]
+        );
+        assert!(row(&projection, &e.key).members.is_empty());
+        assert_eq!(row(&projection, &body.key).parent_key.as_ref(), Some(&variant.key));
+    }
+
+    #[test]
+    fn folding_is_a_function_of_its_input_alone() {
+        let w = Worked::new();
+        let items = vec![item("item-a", DiffOp::Changed, &w.error.key)];
+
+        let forward = snapshot(w.nodes(), Some(w.nodes()), items.clone());
+        let mut shuffled = w.nodes();
+        shuffled.reverse();
+        let reordered = snapshot(shuffled, Some(w.nodes()), items);
+
+        let left = project(&forward).unwrap();
+        assert_eq!(left, project(&reordered).unwrap());
+        assert_eq!(
+            member_names(&left, &w.error.key),
+            vec!["MissingEventId", "MissingRelay"]
         );
     }
 

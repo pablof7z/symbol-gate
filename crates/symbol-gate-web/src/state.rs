@@ -63,12 +63,8 @@ const API_PREFIX: &str = "/api";
 /// this side would notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EventCategory {
-    /// An item was approved or unapproved.
-    Approval,
-    /// Feedback was attached to or cleared from an item.
+    /// The reviewer asked a question about a symbol.
     Feedback,
-    /// A symbol's labels were replaced, regenerating the surface.
-    Labels,
     /// The surface was rescanned.
     Rescan,
     /// A signing attempt started, succeeded, or failed.
@@ -83,9 +79,7 @@ impl EventCategory {
     /// The stable wire string for this category.
     pub fn as_str(self) -> &'static str {
         match self {
-            EventCategory::Approval => "approval",
             EventCategory::Feedback => "feedback",
-            EventCategory::Labels => "labels",
             EventCategory::Rescan => "rescan",
             EventCategory::Signing => "signing",
             EventCategory::Extraction => "extraction",
@@ -96,9 +90,7 @@ impl EventCategory {
     /// Every category, in the order `docs/REVIEW-API.md` lists them.
     pub fn all() -> &'static [EventCategory] {
         &[
-            EventCategory::Approval,
             EventCategory::Feedback,
-            EventCategory::Labels,
             EventCategory::Rescan,
             EventCategory::Signing,
             EventCategory::Extraction,

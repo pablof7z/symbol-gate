@@ -88,6 +88,7 @@ pub fn route(state: &ServerState, request: &Request) -> Result<Outcome> {
 fn dispatch(state: &ServerState, request: &Request, route: Route) -> Outcome {
     match route {
         Route::Session => respond(get_session(state)),
+        Route::Symbol => respond(get_symbol(state, request)),
         Route::Sign => respond(post_sign(state, request)),
         Route::Ask => respond(post_ask(state, request)),
         Route::Rescan => respond(post_rescan(state, request)),
@@ -109,6 +110,8 @@ fn respond(response: Response) -> Outcome {
 enum Route {
     /// `GET /session`
     Session,
+    /// `GET /symbol`
+    Symbol,
     /// `POST /sign`
     Sign,
     /// `POST /ask`
@@ -128,6 +131,7 @@ impl Route {
     fn parse(tail: &str) -> Option<Route> {
         match tail {
             "/session" => Some(Route::Session),
+            "/symbol" => Some(Route::Symbol),
             "/sign" => Some(Route::Sign),
             "/ask" => Some(Route::Ask),
             "/rescan" => Some(Route::Rescan),
@@ -139,7 +143,7 @@ impl Route {
     /// The single method this route accepts.
     fn method(self) -> Method {
         match self {
-            Route::Session | Route::Events => Method::Get,
+            Route::Session | Route::Symbol | Route::Events => Method::Get,
             Route::Sign | Route::Ask | Route::Rescan => Method::Post,
         }
     }
@@ -200,6 +204,34 @@ fn get_session(state: &ServerState) -> Response {
     match state.snapshot() {
         Ok(cached) => encode(Status::Ok, &cached.session_response()),
         Err(err) => core_error(&err),
+    }
+}
+
+/// `GET /symbol?key=…` — one symbol by canonical key, for type navigation.
+///
+/// A declaration's text names types, and following one to the declaration it
+/// names is worth having. The target may be a member, which has no row of its
+/// own; `in_tree` says which, so the page knows whether to move the tree
+/// selection or open a read-only view.
+///
+/// An unknown key is `404`, never an invented symbol: a type occurrence can
+/// resolve to something genuinely outside this repository's vocabulary, and
+/// saying so is the honest answer.
+fn get_symbol(state: &ServerState, request: &Request) -> Response {
+    let Some(key) = request.query_param("key") else {
+        return web_error(WebErrorCode::BadRequest, "GET /symbol needs a `key` parameter");
+    };
+    let cached = match state.snapshot() {
+        Ok(cached) => cached,
+        Err(err) => return core_error(&err),
+    };
+    let ready = match cached.ready() {
+        Ok(ready) => ready,
+        Err(err) => return core_error(&err),
+    };
+    match crate::projection::resolve(&ready.snapshot, &symbol_gate_core::symbol::SymbolKey::new(key)) {
+        Some(view) => encode(Status::Ok, &view),
+        None => web_error(WebErrorCode::NotFound, "no symbol with that canonical key"),
     }
 }
 
@@ -350,6 +382,7 @@ mod tests {
     fn the_route_table_is_exactly_the_documented_endpoints() {
         for (tail, method, expected) in [
             ("/session", Method::Get, Route::Session),
+            ("/symbol", Method::Get, Route::Symbol),
             ("/sign", Method::Post, Route::Sign),
             ("/ask", Method::Post, Route::Ask),
             ("/rescan", Method::Post, Route::Rescan),

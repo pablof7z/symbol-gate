@@ -100,12 +100,13 @@ and `Cache-Control: no-store`.
 | method | path | body | 200 response |
 |---|---|---|---|
 | GET | `/session` | — | `SessionResponse` |
+| GET | `/symbol?key=<urlencoded canonical key>` | — | `SymbolView` (404 `not_found` if unknown) |
 | POST | `/sign` | `{events: SignedEvent[]}` | `SignResult` |
 | POST | `/ask` | `{symbol, question}` | `AskResult` |
 | POST | `/rescan` | `{}` | `SessionResponse` |
 | GET | `/events` | — | `text/event-stream` |
 
-Five routes. A path that is not in this table is `404 not_found`, never a
+Six routes. A path that is not in this table is `404 not_found`, never a
 fallthrough into one that is; a path in it reached with the wrong method is
 `405` with an `Allow` header.
 
@@ -204,6 +205,40 @@ not authorization. The policy decides which symbols are reviewable at all, so it
 is signed like any declaration — unsigned, an attacker edits it, symbols vanish
 from review, and nothing notices. It is a separate event from any symbol's, which
 is what keeps a policy change from invalidating a declaration nobody touched.
+
+### `SymbolView`
+
+Returned by `GET /symbol`, which exists for type navigation: a declaration's
+text names types, and following one to the declaration it names is worth having.
+
+```ts
+{ key: string,
+  name: string,
+  kind: SymbolKind,
+  visibility: Visibility,
+  summary: string | null,
+  shape: Shape,
+  type_references: TypeReference[],
+  labels: string[],
+  ancestors: { key: string, name: string, kind: SymbolKind }[],
+  in_tree: boolean,
+  symbol: string | null,
+  declaration: string | null,
+  signed: boolean }
+```
+
+`ancestors` is nearest-parent-first, and lists only ancestors the surface
+actually declares — a key is a path, not a claim that every prefix of it was
+declared.
+
+`in_tree` is false for a member: a parameter, a variant and a field are rendered
+inside the declaration that owns them and have no row, so there is nothing for
+tree selection to land on and the page opens a read-only view instead. That is
+the case this route exists for; every other symbol already has a row.
+
+An unknown key is `404`, never an invented symbol. A type occurrence can resolve
+to something genuinely outside this repository's vocabulary, and saying so is the
+honest answer.
 
 ### `SessionResponse`
 
@@ -382,7 +417,9 @@ and the request is still accepted if neither is present.
 | `hello` | `{}` | sent immediately on connect |
 | `session` | `{category}` | refetch `GET /session` |
 
-`category` ∈ `signing feedback rescan extraction blocked`.
+`category` ∈ `feedback rescan signing extraction blocked`. There is no
+`approval` and no `labels` category: nothing approves an item, and nothing edits
+a label.
 
 A `:keepalive` comment line is emitted every 20 seconds.
 

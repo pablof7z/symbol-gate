@@ -11,11 +11,6 @@ use crate::nostr::{Event, PublicKey, UnsignedEvent};
 use crate::error::{Error, ErrorCode, ErrorDetail, Result};
 use crate::store::{write_atomic, UserPaths};
 
-/// Seconds `ssh-keygen` may run before signing fails.
-///
-/// Generous because a hardware-backed key waits for a physical touch.
-const SSH_KEYGEN_TIMEOUT_SECS: u64 = 300;
-
 /// How Symbol Gate obtains a signed approval event.
 ///
 /// There is no "sign with this private key" variant. Symbol Gate never reads,
@@ -266,7 +261,6 @@ impl TrustSource {
         }
     }
 
-    /// Whether the operator named this source on this invocation.
     /// A short phrase naming where this trust source came from.
     pub fn describe(&self) -> String {
         match self {
@@ -278,6 +272,7 @@ impl TrustSource {
         }
     }
 
+    /// Whether the operator named this source on this invocation.
     pub fn is_named(&self) -> bool {
         !matches!(self, TrustSource::UnnamedUserStore { .. })
     }

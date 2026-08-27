@@ -306,13 +306,9 @@ mod tests {
             policy_change: false,
         };
         let user = UserPaths { root: "/nonexistent-symbol-gate-home".into() };
-        match signer_config(&args, &user).unwrap() {
-            SignerConfig::Command { argv, timeout_secs } => {
-                assert_eq!(argv, vec!["sg-sign", "--profile", "ci"]);
-                assert_eq!(timeout_secs, DEFAULT_SIGNER_TIMEOUT_SECS);
-            }
-            other => panic!("expected a command signer, got {other:?}"),
-        }
+        let SignerConfig::Command { argv, timeout_secs } = signer_config(&args, &user).unwrap();
+        assert_eq!(argv, vec!["sg-sign", "--profile", "ci"]);
+        assert_eq!(timeout_secs, DEFAULT_SIGNER_TIMEOUT_SECS);
     }
 
     #[test]

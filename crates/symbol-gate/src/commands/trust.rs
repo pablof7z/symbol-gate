@@ -9,7 +9,7 @@
 //! lands in shell history the moment it is mistyped.
 
 use serde::Serialize;
-use symbol_gate_core::signing::{self, TrustedKeys};
+use symbol_gate_core::signing::TrustedKeys;
 use symbol_gate_core::store::{self, UserPaths};
 use symbol_gate_core::{Error, ErrorCode, ErrorDetail, Result};
 

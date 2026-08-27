@@ -995,7 +995,6 @@ mod tests {
         user: UserPaths,
         document: PathBuf,
         script: PathBuf,
-        keys: PathBuf,
     }
 
     impl Fixture {
@@ -1015,9 +1014,8 @@ mod tests {
             let script = harness.join("extract.sh");
 
             let user = UserPaths { root: dir.path().join("home") };
-            let keys = dir.path().join("keys");
 
-            let fixture = Fixture { _dir: dir, root, user, document, script, keys };
+            let fixture = Fixture { _dir: dir, root, user, document, script };
             fixture.write_script(&format!("cat '{}'\n", fixture.document.display()));
             fixture.declare(&["Widget"]);
             fixture

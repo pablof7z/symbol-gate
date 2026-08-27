@@ -1525,6 +1525,7 @@ mod tests {
         let mut before = after.clone();
         before.summary = Some("An older thing.".into());
         ReviewItem {
+            members: Vec::new(),
             id: "item-0123456789abcdef".into(),
             operation: DiffOp::Changed,
             symbol_key: after.key.clone(),

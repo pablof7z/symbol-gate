@@ -613,6 +613,7 @@ mod tests {
 
     fn item(id: &str, operation: DiffOp, key: &SymbolKey) -> ReviewItem {
         ReviewItem {
+            members: Vec::new(),
             id: id.into(),
             operation,
             symbol_key: key.clone(),

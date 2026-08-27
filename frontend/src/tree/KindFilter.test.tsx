@@ -117,6 +117,20 @@ describe("checkbox list", () => {
   });
 });
 
+describe("popover sizing", () => {
+  it("does not cap the popover to a small fixed height", async () => {
+    render(<Controlled />);
+    await open();
+    const content = screen.getByRole("group", { name: "Symbol kinds" }).closest("[style]");
+    expect(content).not.toBeNull();
+    // Bounded by Radix's own measured available space, not an arbitrary
+    // small constant — this is what actually fixes clipping on a long list.
+    expect(content!.getAttribute("style") ?? "").toContain(
+      "--radix-popover-content-available-height",
+    );
+  });
+});
+
 describe("accessibility", () => {
   it("has no axe violations with the popover open", async () => {
     const { container } = render(<Controlled />);

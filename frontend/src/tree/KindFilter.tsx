@@ -11,6 +11,12 @@
  * is plain `<input type="checkbox">` elements under native `<label>`s,
  * styled with Tailwind utilities and the `--sg-*` tokens rather than a new
  * dependency.
+ *
+ * The popover's height is bounded by Radix's own
+ * `--radix-popover-content-available-height` — the space actually left in the
+ * viewport at the side Radix chose to open on — rather than a fixed number:
+ * up to 26 kinds do not fit in a short fixed box, and a fixed box tall enough
+ * for all of them would clip on a short viewport instead.
  */
 
 import { ListFilter } from "lucide-react";
@@ -77,7 +83,12 @@ export function KindFilter({ kinds, value, onChange, className }: KindFilterProp
           ) : null}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-64 p-2" aria-label="Filter by kind">
+      <PopoverContent
+        align="start"
+        aria-label="Filter by kind"
+        className="flex w-64 flex-col overflow-y-auto p-2"
+        style={{ maxHeight: "var(--radix-popover-content-available-height)" }}
+      >
         <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
           <span className="text-sg-secondary">Kind</span>
           <span className="flex gap-1">
@@ -105,11 +116,7 @@ export function KindFilter({ kinds, value, onChange, className }: KindFilterProp
             </Button>
           </span>
         </div>
-        <div
-          role="group"
-          aria-label="Symbol kinds"
-          className="flex max-h-72 flex-col gap-0.5 overflow-auto pt-2"
-        >
+        <div role="group" aria-label="Symbol kinds" className="flex flex-col gap-0.5 pt-2">
           {kinds.map((kind) => (
             <label
               key={kind}

@@ -454,6 +454,7 @@ mod tests {
     fn policy(roots: &[&str], extractors: Vec<ExtractorConfig>) -> Policy {
         Policy {
             include_test_code: false,
+            reviewable: Default::default(),
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-test".into(),
             normalization_version: NORMALIZATION_VERSION,

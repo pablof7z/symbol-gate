@@ -13,7 +13,7 @@ has concrete public types and `todo!()` bodies. Your job is to replace the
    you may. Other workers are compiling against them right now.
 3. **Do not add workspace dependencies.** Available already: serde, serde_json,
    sha2, hex, thiserror, toml, globset, walkdir, unicode-normalization, scip,
-   protobuf, ssh-key (features crypto+std), dirs, getrandom; dev-dep tempfile.
+   protobuf, k256 (features schnorr+std), bech32, dirs, getrandom; dev-dep tempfile.
    CLI crate also has clap (derive) and anyhow.
 4. **Fail closed.** Every uncertain, missing, malformed, or partial condition is
    an `Err` with the most specific `ErrorCode`, never a silently empty result.
@@ -38,8 +38,8 @@ Symbol Gate extracts a repository's declared vocabulary (packages, modules,
 types, traits, functions, methods, fields, variants, **and parameters**) into a
 deterministic canonical surface, diffs it against the last signed surface, makes
 one review item per changed symbol, and accepts the result only when an
-externally trusted public key verifies a detached OpenSSH signature over the
-exact canonical surface + policy. Coding agents are assumed to control the whole
+externally trusted Nostr public key verifies a BIP-340 signature over an
+approval event binding the exact canonical surface + policy. Coding agents are assumed to control the whole
 repository, including everything under `.symbol-gate/`. They do not control the
 private key or the trusted key path.
 
@@ -85,7 +85,7 @@ crates/symbol-gate-core/src/
   notes.rs             symbol-owned Markdown notes
   feedback.rs          reviewer feedback + collaborative export
   approval.rs          canonical approval statement + stored approved state
-  signing.rs           OpenSSH detached signing/verification, trusted keys
+  signing.rs           external signer contract, event verification, trusted keys
   verify.rs            fresh extraction vs signed evidence
 crates/symbol-gate/src/   CLI
 fixtures/                 Rust + TypeScript fixture repositories
@@ -97,7 +97,7 @@ docs/                     product documentation
 ```
 .symbol-gate/
   policy.toml
-  approved/{surface.json,statement.json,statement.sig}
+  approved/{surface.json,statement.json,statement.event.json}
   notes/<32-hex>.md
   feedback/current.json
   work/                 extractor scratch; never in scope, never authority

@@ -21,14 +21,14 @@ thought about it for more than a second. It does **not** identify a GitHub accou
 a commit author, an email address, or a name. `verify` reports the signer's `npub`
 and the surface digest, and says nothing else about who signed.
 
-An `npub` makes this harder to keep straight than an SSH fingerprint did. It is a
+An `npub` makes this hard to keep straight. It is a
 Nostr identity: it may have a profile, a display name, and a history of notes, and
 people will recognize it and say "Alice signed this." What the signature establishes
 is narrower than that sentence. It establishes that whatever holds that secret key
 produced this signature — a browser extension on an unlocked laptop, a CI runner
 holding an `nsec`, a bunker someone else can reach. The key is an identifier for a
-key. Treat "signed by npub1abc…" the way you would treat "signed by SSH key
-SHA256:…", and resist the extra sentence the `npub` invites you to write.
+key. Read "signed by npub1abc…" as naming that key and nothing more, and resist
+the extra sentence the `npub` invites you to write.
 
 The statement's `signer_hint` field looks like an identity and is not one. It is
 informational, it lives in a repository file an agent can edit, and verification

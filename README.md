@@ -31,16 +31,25 @@ cd your-repo
 symbol-gate init                       # identity + policy scaffold; no approval
 symbol-gate scan                       # run the indexer, build the surface
 
-ssh-keygen -t ed25519 -f ~/.ssh/symbol-gate
-symbol-gate signer set --key ~/.ssh/symbol-gate
-symbol-gate trust add ~/.ssh/symbol-gate.pub
-
 symbol-gate review start               # one item per changed symbol
 symbol-gate review list
 symbol-gate review approve <item-id>   # …once per item
-symbol-gate review sign --baseline     # sign the first surface
+symbol-gate review                     # open the review application in a browser
+```
 
-symbol-gate verify --trusted-key ~/.ssh/symbol-gate.pub
+Approval is a Nostr signature, and **Symbol Gate never reads, stores, or transmits
+a secret key** — there is no key file to point it at. In the review application a
+NIP-07 browser extension holds the key and signs; the first signature adopts the
+repository's baseline, which the application asks you to confirm, and it reports
+the `npub` that signed. Headless, `symbol-gate signer set --command …` records an
+external signer — a NIP-46 bunker, or a CI signer holding an `nsec` — and
+`symbol-gate review sign --baseline` signs from the terminal.
+
+Give the verifier that public key from somewhere the repository cannot reach:
+
+```sh
+printf '%s\n' npub1… > approver.npub   # the key the review application reported
+symbol-gate verify --trusted-key ./approver.npub
 ```
 
 Commit `.symbol-gate/`. From then on, `verify` in CI — or on any machine with the

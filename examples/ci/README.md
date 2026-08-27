@@ -3,8 +3,8 @@
 These run `symbol-gate verify` in a build and make its result readable. They are
 not the gate.
 
-The gate is a private key you do not have in CI. Approval evidence is a detached
-OpenSSH signature over the exact canonical surface and policy, verified against a
+The gate is a secret key you do not have in CI. Approval evidence is a signed
+Nostr event binding the exact canonical surface and policy, verified against a
 public key that arrives from outside the repository — a CI secret, a mounted
 volume, an organization-level file. An agent that controls the whole repository
 can delete every file in this directory and the workflow that calls them, and

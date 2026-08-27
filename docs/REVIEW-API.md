@@ -549,8 +549,8 @@ only key identity the browser ever handles.
 
 **Never render an npub as an identity claim.** A valid signature proves
 possession of a key, not that any named person reviewed anything. An npub looks
-like a person in a way an SSH fingerprint did not, which makes this easier to get
-wrong and no less wrong.
+like a person — it carries a profile and a display name — which makes this easy
+to get wrong and no less wrong.
 
 **No field anywhere in the application may accept an `nsec1…`.** There is no
 input that wants one. If one is ever pasted into a text field, treat it as the

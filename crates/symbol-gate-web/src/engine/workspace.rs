@@ -27,7 +27,7 @@ use symbol_gate_core::{notes, Result};
 
 use super::{
     Engine, EngineNote, EngineSignOutcome, EngineSnapshot, FeedbackPreset, PolicyStatus,
-    RepositoryIdentity, SignedEvent, UnsignedEvent,
+    RepositoryIdentity, SignedEvent,
 };
 
 /// Client name this application stores its user-local state under.
@@ -93,15 +93,6 @@ pub struct WorkspaceEngine {
     user: UserPaths,
     /// How to strip absolute paths out of anything leaving this module.
     redactor: Redactor,
-    /// The preparation most recently issued by [`Engine::prepare_sign`].
-    ///
-    /// The reviewer's browser is not trusted to say what it signed. Signing is
-    /// two round trips with a human reading an extension prompt in between, so
-    /// this process has to remember what it asked for: a browser that could
-    /// choose the bytes being signed could approve a surface nobody reviewed.
-    /// Cleared once consumed, so one issued event authorizes exactly one
-    /// approval and a replayed event is refused like any other unissued one.
-    prepared: Mutex<Option<symbol_gate_core::workspace::PreparedSignature>>,
     /// The scan the most recent capture was derived from.
     ///
     /// Extraction is the expensive half of a capture: it runs every configured
@@ -161,19 +152,8 @@ impl WorkspaceEngine {
             identity: RepositoryIdentity { id, display_name },
             user,
             redactor,
-            prepared: Mutex::new(None),
             scan: Mutex::new(None),
         })
-    }
-
-    /// Hold the preparation `prepare_sign` just issued.
-    ///
-    /// Replaces any previous one: a reviewer who starts signing, abandons the
-    /// extension prompt, and starts again has made the earlier preparation
-    /// obsolete, and honoring a superseded one would sign the older surface.
-    fn remember_prepared(&self, prepared: symbol_gate_core::workspace::PreparedSignature) {
-        let mut held = self.prepared.lock().unwrap_or_else(|e| e.into_inner());
-        *held = Some(prepared);
     }
 
     /// Take the workspace lock, recovering from a panicked holder.
@@ -290,6 +270,11 @@ fn capture(
         let policy_changed = approved_state
             .as_ref()
             .is_some_and(|state| state.statement.policy_sha256 != scan.policy_digest);
+        // One past the stored statement, or 1 when there is nothing stored. The
+        // browser composes the statement it signs and this is the one number in
+        // it that comes from stored evidence rather than from the session.
+        let next_sequence =
+            approved_state.as_ref().map_or(1, |state| state.statement.sequence.saturating_add(1));
         let approved = approved_state.map(|state| state.surface);
 
         let approved_digest = match &approved {
@@ -335,8 +320,13 @@ fn capture(
                 reviewable: workspace.policy().reviewable.clone(),
             };
 
-            let snapshot =
-                EngineSnapshot { session, current: scan.surface.clone(), approved, policy };
+            let snapshot = EngineSnapshot {
+                session,
+                current: scan.surface.clone(),
+                approved,
+                policy,
+                next_sequence,
+            };
             return Ok(Captured { snapshot, scan });
         }
         // Not carried: every further attempt re-derives, and a re-derivation
@@ -524,60 +514,12 @@ impl Engine for WorkspaceEngine {
         Ok(presets.to_vec())
     }
 
-    fn prepare_sign(
+    fn sign(
         &self,
+        event: &SignedEvent,
         allow_baseline: bool,
         allow_policy_change: bool,
-    ) -> Result<UnsignedEvent> {
-        let workspace = self.lock();
-
-        // Every check signing requires happens inside the core: a pre-scan
-        // session read, a fresh rescan, the reviewed-item-set staleness gate,
-        // readiness, baseline exclusivity, and the policy-change gate. Nothing
-        // reaches `complete_sign` without having passed them, because a
-        // `PreparedSignature` is the only thing that produces one.
-        let prepared = self.sanitize(workspace.prepare_sign(&SignOptions {
-            allow_baseline,
-            allow_policy_change,
-            // Which client asked, not who signed: the signing key identifies
-            // itself in the event, and this process never learns it beforehand.
-            signer_hint: Some(format!("symbol-gate-web {}", symbol_gate_core::VERSION)),
-        }))?;
-
-        let event = UnsignedEvent {
-            kind: prepared.event.kind,
-            created_at: prepared.event.created_at,
-            tags: prepared.event.tags.clone(),
-            content: prepared.event.content.clone(),
-        };
-
-        // Held whole, not just the event: it carries the statement and surface
-        // bytes that were checked, so completion stores what was reviewed
-        // rather than whatever the source says at that later moment. Replaces
-        // any previous one — a reviewer who abandons an extension prompt and
-        // starts again has made the earlier preparation obsolete, and honoring
-        // a superseded one would sign the older surface.
-        self.remember_prepared(prepared);
-        Ok(event)
-    }
-
-    fn complete_sign(&self, event: &SignedEvent) -> Result<EngineSignOutcome> {
-        // Taken before anything else: the browser is not trusted to say what it
-        // signed, so an event no preparation is outstanding for is refused
-        // without consulting a verifier at all. Taking it also consumes it, so
-        // one preparation authorizes exactly one approval and a replay is
-        // refused like any other unprepared event.
-        let prepared = {
-            let mut held = self.prepared.lock().unwrap_or_else(|e| e.into_inner());
-            held.take().ok_or_else(|| {
-                Error::new(
-                    ErrorCode::SignatureInvalid,
-                    "no signing request is outstanding; start signing again so the statement \
-                     being signed is one this review session produced",
-                )
-            })?
-        };
-
+    ) -> Result<EngineSignOutcome> {
         let signed = symbol_gate_core::nostr::Event {
             id: event.id.clone(),
             pubkey: event.pubkey.clone(),
@@ -589,10 +531,29 @@ impl Engine for WorkspaceEngine {
         };
 
         let workspace = self.lock();
-        // The core refuses any event whose content, tags, kind, or created_at
-        // differ from the one prepared, then recomputes the id and checks the
-        // signature before writing anything.
-        let outcome = self.sanitize(workspace.complete_sign(&prepared, &signed))?;
+        // Every check happens inside the core, in one pass: the event's own
+        // signature, the repository tag, a pre-scan session read, a fresh
+        // rescan, the reviewed-item-set staleness gate, readiness, baseline
+        // exclusivity, the policy-change gate, and finally the signed material
+        // against the statement this repository builds from that fresh scan.
+        //
+        // Nothing is remembered between the browser opening the extension and
+        // the event arriving, because there is nothing worth remembering: the
+        // statement is checked against source read *after* the signature, so an
+        // event this process once offered is no more acceptable than one it
+        // never did if the repository has moved since.
+        let outcome = self.sanitize(workspace.sign_event(
+            &signed,
+            &SignOptions {
+                allow_baseline,
+                allow_policy_change,
+                // The browser composes the statement, and it is not told a
+                // client version to put in it. A hint the browser could choose
+                // would be attacker-chosen text stored in the repository for no
+                // gain: the key that signed identifies itself in the event.
+                signer_hint: None,
+            },
+        ))?;
 
         Ok(EngineSignOutcome {
             surface_digest: outcome.surface_digest,
@@ -980,14 +941,14 @@ claims = ["**/*.rs"]
     }
 
     #[test]
-    fn completing_without_an_outstanding_preparation_is_refused() {
+    fn an_event_whose_signature_does_not_verify_never_reaches_a_scan() {
         let (_repo, _home, engine) = engine();
 
-        // The browser is not trusted to say what it signed. With no preparation
-        // outstanding there is nothing to compare against, so the event is
-        // refused without a verifier being consulted at all — which is also why
-        // this test needs no valid signature to be meaningful.
-        let err = engine.complete_sign(&signed_event("anything at all")).unwrap_err();
+        // Nothing about a browser-supplied event is believed. This one carries
+        // an invented signature, so it is refused on its own terms — before the
+        // repository is scanned, and without the refusal quoting back a word of
+        // what the caller sent.
+        let err = engine.sign(&signed_event("anything at all"), true, true).unwrap_err();
         assert_eq!(err.code, ErrorCode::SignatureInvalid);
         assert!(
             !err.message.contains("anything at all"),

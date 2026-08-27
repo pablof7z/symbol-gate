@@ -235,7 +235,17 @@ Rebuilds the current surface and reports the repository's standing against its
     "policy_sha256": "635a6e…",
     "surface_sha256": "b9100b…",
     "sequence": 1,
-    "signer_hint": "SHA256:2xN0mCgS8Ol0jWq0oZ0h4l0J1vQ0m0S8w2r4A6b8C0E"
+    "signer_hint": "SHA256:2xN0mCgS8Ol0jWq0oZ0h4l0J1vQ0m0S8w2r4A6b8C0E",
+    "approved": [
+      {
+        "key": "rust::pkg:nmp/mod:relay/struct:RelayUrl",
+        "kind": "struct",
+        "name": "RelayUrl",
+        "operation": "added",
+        "shape": { "form": "type_decl" },
+        "summary": "A validated relay endpoint."
+      }
+    ]
   },
   "surface_digest": "9f2c1a…",
   "policy_digest": "635a6e…",
@@ -413,7 +423,17 @@ fails with `invalid_argument`.
     "surface_sha256": "9f2c1a…",
     "previous_surface_sha256": "b9100b…",
     "sequence": 2,
-    "signer_hint": "SHA256:2xN0mCgS8Ol0jWq0oZ0h4l0J1vQ0m0S8w2r4A6b8C0E"
+    "signer_hint": "SHA256:2xN0mCgS8Ol0jWq0oZ0h4l0J1vQ0m0S8w2r4A6b8C0E",
+    "approved": [
+      {
+        "key": "rust::pkg:nmp/mod:relay/struct:RelayUrl",
+        "kind": "struct",
+        "name": "RelayUrl",
+        "operation": "changed",
+        "shape": { "form": "type_decl" },
+        "summary": "A validated relay endpoint."
+      }
+    ]
   },
   "surface_digest": "9f2c1a…",
   "sequence": 2,

@@ -157,15 +157,23 @@ export function rescan(): Promise<MutationResult> {
 }
 
 /**
- * `POST /sign` — ask the local process to invoke the external signer.
+ * `POST /sign` — hand the local process the event the reviewer already signed.
  *
- * The server always rescans first and returns `stale` without signing if the
- * item set moved. `accept_baseline` must be `true` when the session's `mode` is
- * `"baseline"`; that is the single grandfathering confirmation.
+ * One round trip. The signature was made in the browser by the reviewer's
+ * NIP-07 extension over material the page composed, so this posts the finished
+ * event and the local process decides whether that material is what the
+ * repository contains.
  *
- * Every outcome — including refusal and signer failure — arrives as a
- * `SignResult`, not as a thrown error, because each one is a state the reviewer
- * must read rather than a fault.
+ * The server always rescans first. If the reviewed work moved underneath, the
+ * answer is a 409 `session_stale` — a thrown `ApiError`, like any other stale
+ * write — and nothing is stored. `accept_baseline` must be `true` when the
+ * session's `mode` is `"baseline"`; that is the single grandfathering
+ * confirmation.
+ *
+ * Every other outcome — a refusal on readiness, an untrusted key, an invalid
+ * signature, and above all a mismatch between the signed material and the
+ * repository — arrives as a `SignResult`, not as a thrown error, because each
+ * one is a state the reviewer must read rather than a transport fault.
  */
 export function sign(input: SignRequest): Promise<SignResult> {
   return request<SignResult>("POST", path("/sign"), { body: input });

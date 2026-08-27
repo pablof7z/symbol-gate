@@ -14,15 +14,20 @@
  *   "3 pending" is a dashboard, and the tree already says which rows are
  *   undecided.
  * - **It adds no confirmation to an ordinary change.** The explicit `Sign`
- *   action plus the external signer's own interaction *is* the ceremony.
+ *   action plus the extension's own prompt — which now shows the reviewed
+ *   material itself, not a digest of it — *is* the ceremony.
  *   Another `Are you sure?` in front of it trains a reviewer to dismiss
  *   dialogs, which is worse than not having one at all.
  * - **It never assumes its own displayed state is sufficient.** The store
  *   submits the exact revision the session is displaying and the core rescans
- *   and revalidates before it invokes anything; a `stale` result is the core
+ *   and revalidates before it stores anything; a 409 `session_stale` is the core
  *   catching what the browser could not.
  * - **It renders no signer material.** Only `SignResult`'s sanitized one-line
  *   `message` and its metadata reach the DOM, and nothing here logs a response.
+ * - **It presents a mismatch as a finding, never as a retry.** When the material
+ *   the reviewer signed is not the material the repository holds, that is the
+ *   thing this application exists to catch, and it is named with the symbols
+ *   responsible rather than smoothed into "try again".
  *
  * There are exactly two exceptions to "no confirmation", and each corresponds
  * to something consequential that the reviewer could otherwise sign without
@@ -87,8 +92,8 @@ export const BASELINE_CONFIRMATION =
 export const POLICY_CONFIRMATION =
   "The policy has changed since the last signature, and signing binds the new policy. A policy edit can matter even when no symbol changed.";
 
-/** What the shell says while the external signer is working. */
-export const SIGNING_STATUS = "Waiting for the external signer.";
+/** What the shell says while the reviewer's extension has the event. */
+export const SIGNING_STATUS = "Waiting for your signing extension.";
 
 /** Props for {@link SignButton}. */
 export interface SignButtonProps {
@@ -196,14 +201,15 @@ export function SignButton({ store = sessionStore, onOutcome }: SignButtonProps)
           duration: TOAST_DURATION_MS,
         });
         return;
-      case "stale":
-        // The final rescan found different work. No signature was requested,
-        // and the store has already replaced the session with the new one, so
-        // the replacement items are open again.
+      case "mismatch":
+        // Not a retry, and never phrased as one. The signature is genuine; what
+        // the reviewer read and approved is not what the repository holds,
+        // which is the finding this whole application exists to produce. Say so
+        // and name the symbols.
         toast({
           variant: "destructive",
-          title: "Signing stopped: the review work changed",
-          description: result.message,
+          title: "What you signed is not what this repository contains",
+          description: describeMismatch(result.message, result.symbols),
           duration: TOAST_DURATION_MS,
         });
         return;
@@ -326,6 +332,23 @@ function withReason(trigger: ReactElement, reason: string | null, inert: boolean
     </Tooltip>
   );
 }
+
+/**
+ * The mismatch line, naming the symbols responsible.
+ *
+ * A reviewer told only that "the material differs" has nowhere to go. The
+ * symbols are what they open next, so the first few are named in the toast and
+ * the rest are counted; the full list is in the result the store holds.
+ */
+function describeMismatch(message: string, symbols: string[]): string {
+  if (symbols.length === 0) return message;
+  const named = symbols.slice(0, MISMATCH_SYMBOLS_SHOWN).join(", ");
+  const rest = symbols.length - MISMATCH_SYMBOLS_SHOWN;
+  return rest > 0 ? `${message} ${named}, and ${String(rest)} more.` : `${message} ${named}.`;
+}
+
+/** How many differing symbols the toast names before it starts counting. */
+const MISMATCH_SYMBOLS_SHOWN = 3;
 
 /**
  * The success line.

@@ -218,8 +218,6 @@ export interface Shape {
   payload?: string;
   /** Normalized default value text, absent when the language declares none. */
   default_value?: string;
-  /** Declared parameter count, absent for non-callables. */
-  arity?: number;
   /** Sorted declaration modifiers. Always present, possibly empty. */
   modifiers: string[];
   /** Sorted declared bounds or extends clauses. Always present, possibly empty. */
@@ -455,6 +453,8 @@ export interface SessionView {
   revision: number;
   /** Digest of the current canonical surface. */
   surface_digest: string;
+  /** Where the next signature sits in this repository's approval history. */
+  approval: ApprovalState;
   /** The policy in force, and whether it moved since the last signature. */
   policy: PolicyState;
   /** Why the session is or is not ready to sign. */
@@ -463,6 +463,25 @@ export interface SessionView {
   nodes: TreeNode[];
   /** One entry per unit of review work. */
   items: ReviewItemView[];
+}
+
+/**
+ * Where the next signature sits in this repository's approval history.
+ *
+ * The page composes the statement it signs, so it needs every field that
+ * statement carries. Almost all of them are already in the session — the
+ * repository id, the surface digest, the policy digest, the mode, and every
+ * node — but these two come from stored approval evidence, which the browser
+ * has never seen and must not be asked to guess. Sending them trusts the
+ * browser with nothing: what it signs is checked against a fresh scan on the
+ * way back in, so a client that invents a sequence has forged a statement the
+ * repository refuses.
+ */
+export interface ApprovalState {
+  /** The sequence the next approval will claim. 1 for a baseline. */
+  next_sequence: number;
+  /** Digest of the surface the last signature approved; null for a baseline. */
+  previous_surface_digest: string | null;
 }
 
 /** Why the webapp cannot show a tree at all. */
@@ -581,9 +600,9 @@ export interface MutationResult {
 }
 
 /**
- * The outcome of `POST /sign/complete`.
+ * The outcome of `POST /sign`.
  *
- * On every state but `signed`, and when the reviewer declines the extension
+ * On every state but `signed`, and when the reviewer abandons the extension
  * prompt, each review decision survives untouched and no evidence is claimed.
  */
 export type SignResult =
@@ -613,11 +632,19 @@ export type SignResult =
       message: string;
     }
   | {
-      state: "stale";
-      /** The session revision after the pre-sign rescan. */
-      revision: number;
-      /** One sanitized line explaining that the work changed underfoot. */
+      /**
+       * What was signed is not what the repository contains.
+       *
+       * The finding this design exists to produce. The signature is genuine and
+       * the key may well be trusted; the material differs, which means the
+       * reviewer read and approved something other than what is here. Never
+       * presented as a retry.
+       */
+      state: "mismatch";
+      /** One sanitized line saying what differs. */
       message: string;
+      /** The canonical keys of the symbols that differ, sorted. */
+      symbols: string[];
     }
   | {
       /**
@@ -633,11 +660,50 @@ export type SignResult =
       message: string;
     }
   | {
-      /** The event did not verify, or was not the one this session issued. */
+      /** The event is not a Symbol Gate approval, or its signature is wrong. */
       state: "signature_invalid";
       /** One sanitized line. Never raw signer output and never a path. */
       message: string;
     };
+
+/**
+ * A NIP-01 event awaiting the reviewer's signature.
+ *
+ * Kind 29999 plus the `["symbol-gate", "v1"]` tag are the cross-protocol-reuse
+ * defense: a Nostr note the reviewer signed for any other purpose must never
+ * verify as an approval. Both are enforced on signing and on verification.
+ */
+export interface UnsignedEvent {
+  /** Always 29999. */
+  kind: number;
+  /** Seconds since the Unix epoch. Envelope metadata; never in a digest. */
+  created_at: number;
+  /** `[["d", <repository_id>], ["symbol-gate", "v1"]]`. */
+  tags: string[][];
+  /**
+   * The approval statement, in indented canonical JSON.
+   *
+   * The reviewed material itself: one entry per approved symbol, with its key,
+   * name, kind, declaration shape, and description. Not a digest of it.
+   */
+  content: string;
+}
+
+/**
+ * A signed NIP-01 event, exactly as the extension returned it.
+ *
+ * Sent back verbatim. The event id is the SHA-256 of the NIP-01 serialization
+ * of exactly these values, so one re-serialization of `content` breaks the
+ * signature by design.
+ */
+export interface SignedEvent extends UnsignedEvent {
+  /** Lowercase hex event id, recomputed by the server rather than trusted. */
+  id: string;
+  /** Lowercase hex x-only public key of the signer. */
+  pubkey: string;
+  /** Lowercase hex BIP-340 Schnorr signature. */
+  sig: string;
+}
 
 /** One reusable feedback message the reviewer saved. */
 export interface Preset {
@@ -738,10 +804,18 @@ export interface PresetsSave {
   presets: Preset[];
 }
 
-/** The body of `POST /sign`. */
+/**
+ * The body of `POST /sign`.
+ *
+ * One round trip. The page composes the statement, the extension signs it, and
+ * the whole signed event travels here; the local process checks that material
+ * against a scan of the repository taken after the signature arrived.
+ */
 export interface SignRequest {
   /** The session revision the reviewer believes is current. */
   session_revision: number;
+  /** The signed event exactly as the extension returned it. */
+  event: SignedEvent;
   /**
    * The baseline grandfathering confirmation.
    *

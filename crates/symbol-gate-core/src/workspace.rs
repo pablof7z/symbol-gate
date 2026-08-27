@@ -71,24 +71,25 @@ pub struct PolicyChange {
     pub approved_sequence: u64,
 }
 
-/// Everything a signature needs, checked and ready for a signer.
+/// Everything a signature must cover, derived from one fresh scan.
 ///
-/// Held by the caller between issuing the event and receiving it back. It
-/// carries the bytes that were checked so completion cannot store a different
-/// surface than the one that was reviewed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PreparedSignature {
-    /// The unsigned event to hand to the signer, verbatim.
+/// Never held across a round trip. Both signing paths derive it immediately
+/// before they use it, so what a signature is checked against is always a
+/// statement this process built from source it has just read — not a promise it
+/// made earlier and has been remembering since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SignSubject {
+    /// The unsigned event a synchronous signer is handed, verbatim.
     ///
     /// Nothing about it may be reshaped: the signature covers the event id,
     /// which is computed from every field, so one re-serialization voids it.
-    pub event: crate::nostr::UnsignedEvent,
+    event: crate::nostr::UnsignedEvent,
     /// The statement the event carries.
-    pub statement: ApprovalStatement,
-    /// Canonical statement bytes, stored on completion.
-    pub statement_bytes: Vec<u8>,
-    /// Canonical surface bytes that were reviewed, stored on completion.
-    pub surface_bytes: Vec<u8>,
+    statement: ApprovalStatement,
+    /// Canonical statement bytes, stored once a signature covers them.
+    statement_bytes: Vec<u8>,
+    /// Canonical surface bytes that were reviewed, stored beside the statement.
+    surface_bytes: Vec<u8>,
 }
 
 /// The result of a successful signature.
@@ -642,6 +643,10 @@ impl Workspace {
 
     /// Rescan, recheck readiness, sign the exact statement, and store evidence.
     ///
+    /// For a signer this process can call and wait on: an external command, a
+    /// bunker, a hardware key. The browser's path is [`Workspace::sign_event`],
+    /// which cannot call a signer at all because the signer is a person.
+    ///
     /// Refuses to sign a stale session: the freshly derived item set must match
     /// what was reviewed, every item must be approved, and no item may carry
     /// unresolved feedback or a missing required summary.
@@ -657,22 +662,123 @@ impl Workspace {
     /// and compares are one and the same — a signature can never come to cover
     /// something other than what was displayed.
     pub fn sign(&self, signer: &dyn Signer, options: &SignOptions) -> Result<SignOutcome> {
-        let prepared = self.prepare_sign(options)?;
-        let event = signer.sign(&prepared.event)?;
-        self.complete_sign(&prepared, &event)
+        let subject = self.signable(options)?;
+        let event = signer.sign(&subject.event)?;
+        // This signer was handed the event, so anything but the exact bytes back
+        // is the signer having signed something else.
+        if event.content != subject.event.content
+            || event.kind != subject.event.kind
+            || event.tags != subject.event.tags
+            || event.created_at != subject.event.created_at
+        {
+            return Err(Error::new(
+                ErrorCode::SignerFailed,
+                "the signed event differs from the one handed to the signer, so its signature \
+                 does not cover the approval that was reviewed",
+            ));
+        }
+        let signer_key = event.check_self_consistent().map_err(|err| {
+            Error::new(
+                ErrorCode::SignerFailed,
+                format!("the returned event does not verify: {}", err.message),
+            )
+        })?;
+        self.store_approval(&subject, &event, &signer_key)
     }
 
-    /// Run every check signing requires and return the event to be signed.
+    /// Accept an event signed somewhere this process cannot call.
     ///
-    /// Split from [`Workspace::sign`] for a signer that cannot be called
-    /// synchronously — a NIP-07 browser extension is a round trip through a
-    /// person, not a function call. The checks are identical and happen here, so
-    /// no client can reach [`Workspace::complete_sign`] without passing them.
+    /// The reviewer's key lives in their browser extension, so there is nobody
+    /// to hand an event to and wait on. The event arrives already signed, and
+    /// the question is not "did the signer return what I gave it" — nothing was
+    /// given — but **is what this person signed the material this repository
+    /// actually contains**.
     ///
-    /// The returned value is the only thing that may be handed back. It carries
-    /// the surface and statement bytes that were checked, so completion stores
-    /// what was reviewed rather than whatever source says at that later moment.
-    pub fn prepare_sign(&self, options: &SignOptions) -> Result<PreparedSignature> {
+    /// So the order is: check the event is a real Symbol Gate approval carrying
+    /// a real signature; rescan and run every gate signing requires; build the
+    /// statement this repository would sign *now*; and compare the two. A
+    /// difference is not a protocol accident to smooth over. It means the
+    /// material a person read and committed their key to is not the material in
+    /// the repository, which is the exact substitution this tool exists to
+    /// catch, so it is reported as a mismatch naming the symbols that differ.
+    ///
+    /// Nothing is remembered between the reviewer opening their signer and the
+    /// event coming back. There is no issued-event table to consult, because
+    /// there is nothing an attacker could beat by replaying an old entry from
+    /// it: the statement is checked against a scan taken after the signature
+    /// arrived, and content that does not describe the repository as it stands
+    /// is refused whether this process once offered it or not.
+    pub fn sign_event(
+        &self,
+        event: &crate::nostr::Event,
+        options: &SignOptions,
+    ) -> Result<SignOutcome> {
+        // Cheapest and most fundamental first: an event that is not a Symbol
+        // Gate approval, or whose signature does not verify, is refused before
+        // a single extractor runs.
+        let signer_key = event.check_self_consistent()?;
+        if event.tag("d") != Some(self.policy.repository_id.as_str()) {
+            return Err(Error::new(
+                ErrorCode::RepositoryMismatch,
+                format!(
+                    "the signed event names repository {:?}, but this repository is {:?}; an \
+                     approval for one repository is not an approval for another",
+                    event.tag("d").unwrap_or_default(),
+                    self.policy.repository_id
+                ),
+            ));
+        }
+
+        let subject = self.signable(options)?;
+        let signed = ApprovalStatement::parse(event.content.as_bytes())?;
+        subject.statement.check_signed(&signed)?;
+
+        // Field equality above implies byte equality, because a statement is
+        // wholly determined by its fields and both sides canonicalize the same
+        // way. Asserting it is what lets the stored bytes be the signed ones.
+        if event.content.as_bytes() != subject.statement_bytes.as_slice() {
+            return Err(Error::new(
+                ErrorCode::SurfaceMismatch,
+                "the signed statement matches this repository field for field but not byte for \
+                 byte; the signature covers bytes, so it cannot be stored as evidence for these",
+            ));
+        }
+
+        self.store_approval(&subject, event, &signer_key)
+    }
+
+    /// Write the three evidence files and report what was written.
+    ///
+    /// The signature has already been checked by both callers; this only
+    /// stores. Storing is not approving — nothing here consults a trusted key,
+    /// because `verify` decides authorization against a key named from outside
+    /// the repository.
+    fn store_approval(
+        &self,
+        subject: &SignSubject,
+        event: &crate::nostr::Event,
+        signer: &crate::nostr::PublicKey,
+    ) -> Result<SignOutcome> {
+        ApprovedState::store(
+            &self.paths,
+            &subject.surface_bytes,
+            &subject.statement_bytes,
+            &event.to_json()?,
+        )?;
+
+        Ok(SignOutcome {
+            surface_digest: subject.statement.surface_sha256.clone(),
+            sequence: subject.statement.sequence,
+            signer_fingerprint: Some(signer.to_npub()),
+            statement: subject.statement.clone(),
+        })
+    }
+
+    /// Run every check signing requires and build the statement it produces.
+    ///
+    /// Both signing paths go through here, so neither can reach stored evidence
+    /// without having passed the same gates in the same order.
+    fn signable(&self, options: &SignOptions) -> Result<SignSubject> {
         // 1. What was reviewed, captured before the refresh overwrites it — and,
         //    just as importantly, before any extractor runs and could rewrite
         //    it. This one pre-scan read serves both the staleness gate below and
@@ -761,7 +867,8 @@ impl Workspace {
             }
         }
 
-        // 7. The statement binds this exact policy and this exact surface.
+        // 7. The statement records the material every approved item put in
+        //    front of the reviewer, and binds this exact policy and surface.
         let hint = options.signer_hint.clone();
         let statement = crate::approval::build_statement(
             &self.policy.repository_id,
@@ -769,6 +876,7 @@ impl Workspace {
             &scan.surface_digest,
             approved.as_ref().map(|state| &state.statement),
             hint.as_deref(),
+            crate::approval::approved_material(&session),
         );
 
         // 8. Sign the canonical bytes, and store those same bytes.
@@ -784,61 +892,11 @@ impl Workspace {
             &statement_json,
             created_at_now(),
         );
-        Ok(PreparedSignature {
+        Ok(SignSubject {
             event: unsigned,
             statement,
             statement_bytes,
             surface_bytes: scan.surface_bytes,
-        })
-    }
-
-    /// Store approval evidence for an event signed elsewhere.
-    ///
-    /// Accepts only a signature over the exact event `prepare_sign` issued: the
-    /// content, tags, kind, and timestamp must all match, so a signer cannot
-    /// have been shown one statement and have signed another. The event's own
-    /// id is recomputed and its signature checked before anything is written,
-    /// which means stored evidence that later fails verification is always a
-    /// tampering finding rather than a signing accident.
-    ///
-    /// This does not check the signer against a trusted key. Storing is not
-    /// approving: `verify` decides whether the key that signed is authorized,
-    /// against a key named from outside the repository.
-    pub fn complete_sign(
-        &self,
-        prepared: &PreparedSignature,
-        event: &crate::nostr::Event,
-    ) -> Result<SignOutcome> {
-        if event.content != prepared.event.content
-            || event.kind != prepared.event.kind
-            || event.tags != prepared.event.tags
-            || event.created_at != prepared.event.created_at
-        {
-            return Err(Error::new(
-                ErrorCode::SignerFailed,
-                "the signed event differs from the one that was prepared, so its signature does \
-                 not cover the approval that was reviewed",
-            ));
-        }
-        let signer = event.check_self_consistent().map_err(|err| {
-            Error::new(
-                ErrorCode::SignerFailed,
-                format!("the returned event does not verify: {}", err.message),
-            )
-        })?;
-
-        ApprovedState::store(
-            &self.paths,
-            &prepared.surface_bytes,
-            &prepared.statement_bytes,
-            &event.to_json()?,
-        )?;
-
-        Ok(SignOutcome {
-            surface_digest: prepared.statement.surface_sha256.clone(),
-            sequence: prepared.statement.sequence,
-            signer_fingerprint: Some(signer.to_npub()),
-            statement: prepared.statement.clone(),
         })
     }
 
@@ -1428,67 +1486,100 @@ mod tests {
         assert_eq!(cleared.item(&flagged).expect("item").decision, Decision::Pending);
     }
 
+    /// The whole point of signing the material: a statement that describes a
+    /// declaration the repository does not contain is refused, and the refusal
+    /// names the symbol rather than saying the bytes differ.
     #[test]
-    fn completing_with_a_different_statement_is_refused() {
-        // The attack the two-phase split exists to prevent: a signer is shown
-        // one statement and returns a signature over another.
+    fn signing_material_the_repository_does_not_contain_is_refused() {
         let fixture = Fixture::new();
         let (signer, _) = signer_or_skip!(fixture);
         let workspace = fixture.workspace();
         workspace.refresh_session().expect("session derives");
         approve_all(&workspace);
 
-        let prepared = workspace
-            .prepare_sign(&SignOptions { allow_baseline: true, ..SignOptions::default() })
-            .expect("prepares");
+        let options = SignOptions { allow_baseline: true, ..SignOptions::default() };
+        let subject = workspace.signable(&options).expect("derives what must be signed");
 
-        let mut forged = prepared.event.clone();
-        forged.content = forged.content.replace("baseline", "change");
-        let event = signer.as_ref().sign(&forged).expect("signs the forged event");
+        // A reviewer shown one summary and a repository holding another. Only
+        // the content moves; the signature over it is entirely genuine.
+        let mut statement = subject.statement.clone();
+        let target = statement.approved.first().expect("a reviewed symbol").key.clone();
+        statement.approved[0].summary = Some("Something the reviewer was never shown.".into());
+        let forged = crate::nostr::UnsignedEvent::approval(
+            &fixture.policy().repository_id,
+            &String::from_utf8(statement.signing_bytes().unwrap()).unwrap(),
+            subject.event.created_at,
+        );
+        let event = signer.as_ref().sign(&forged).expect("signs the forged statement");
 
-        let err = workspace.complete_sign(&prepared, &event).unwrap_err();
-        assert_eq!(err.code, ErrorCode::SignerFailed);
-        assert!(err.message.contains("differs from the one that was prepared"), "{}", err.message);
-        // Nothing was written: a refused completion leaves no evidence behind.
+        let err = workspace.sign_event(&event, &options).unwrap_err();
+        assert_eq!(err.code, ErrorCode::SurfaceMismatch);
+        assert!(err.message.contains("summary differ"), "{}", err.message);
+        assert!(err.message.contains(target.as_str()), "{}", err.message);
+        // Nothing was written: a refused signature leaves no evidence behind.
         assert!(workspace.approved().unwrap().is_none());
     }
 
     #[test]
-    fn completing_with_an_unverifiable_event_is_refused() {
+    fn signing_an_event_whose_signature_does_not_verify_is_refused() {
         let fixture = Fixture::new();
         let (signer, _) = signer_or_skip!(fixture);
         let workspace = fixture.workspace();
         workspace.refresh_session().expect("session derives");
         approve_all(&workspace);
 
-        let prepared = workspace
-            .prepare_sign(&SignOptions { allow_baseline: true, ..SignOptions::default() })
-            .expect("prepares");
-        let mut event = signer.as_ref().sign(&prepared.event).expect("signs");
+        let options = SignOptions { allow_baseline: true, ..SignOptions::default() };
+        let subject = workspace.signable(&options).expect("derives");
+        let mut event = signer.as_ref().sign(&subject.event).expect("signs");
         let mut sig = event.sig.clone().into_bytes();
         sig[0] = if sig[0] == b'a' { b'b' } else { b'a' };
         event.sig = String::from_utf8(sig).unwrap();
 
-        let err = workspace.complete_sign(&prepared, &event).unwrap_err();
-        assert_eq!(err.code, ErrorCode::SignerFailed);
+        let err = workspace.sign_event(&event, &options).unwrap_err();
+        assert_eq!(err.code, ErrorCode::SignatureInvalid);
+        assert!(workspace.approved().unwrap().is_none());
+    }
+
+    /// An approval for another repository is not an approval for this one, and
+    /// is refused before a single extractor runs.
+    #[test]
+    fn signing_an_event_tagged_for_another_repository_is_refused() {
+        let fixture = Fixture::new();
+        let (signer, _) = signer_or_skip!(fixture);
+        let workspace = fixture.workspace();
+        workspace.refresh_session().expect("session derives");
+        approve_all(&workspace);
+
+        let options = SignOptions { allow_baseline: true, ..SignOptions::default() };
+        let subject = workspace.signable(&options).expect("derives");
+        let mut elsewhere = subject.event.clone();
+        elsewhere.tags[0] = vec!["d".to_string(), "sg-somewhere-else".to_string()];
+        let event = signer.as_ref().sign(&elsewhere).expect("signs");
+
+        let err = workspace.sign_event(&event, &options).unwrap_err();
+        assert_eq!(err.code, ErrorCode::RepositoryMismatch);
         assert!(workspace.approved().unwrap().is_none());
     }
 
     #[test]
-    fn a_prepared_signature_completes_and_verifies() {
+    fn an_event_signed_elsewhere_stores_and_verifies() {
         let fixture = Fixture::new();
         let (signer, trusted) = signer_or_skip!(fixture);
         let workspace = fixture.workspace();
         workspace.refresh_session().expect("session derives");
         approve_all(&workspace);
 
-        let prepared = workspace
-            .prepare_sign(&SignOptions { allow_baseline: true, ..SignOptions::default() })
-            .expect("prepares");
-        let event = signer.as_ref().sign(&prepared.event).expect("signs");
-        let outcome = workspace.complete_sign(&prepared, &event).expect("completes");
+        let options = SignOptions { allow_baseline: true, ..SignOptions::default() };
+        let subject = workspace.signable(&options).expect("derives");
+        assert!(
+            !subject.statement.approved.is_empty(),
+            "a signature that covers no material is the thing this replaced"
+        );
+        let event = signer.as_ref().sign(&subject.event).expect("signs");
+        let outcome = workspace.sign_event(&event, &options).expect("stores the approval");
 
         assert_eq!(outcome.sequence, 1);
+        assert_eq!(outcome.statement.approved, subject.statement.approved);
         let verified = workspace
             .verify(&trusted, &VerifyOptions::default())
             .expect("verifies against the trusted key");

@@ -10,6 +10,10 @@
     "mode": "change",
     "revision": 3,
     "surface_digest": "3d1dd29dd36c32d8e8187288c6d0ddbf8a183c2fd297db1179215d930a6864c1",
+    "approval": {
+      "next_sequence": 2,
+      "previous_surface_digest": "bf40b1a1e445418ebe9a82408defdbc92782813d6342f528210a101e85cce794"
+    },
     "policy": {
       "digest": "105a1487dac875b36b98e3aff1a6694b1183e9e4a6365a7a2c811c8eb1b02f1d",
       "changed_since_signed": true,

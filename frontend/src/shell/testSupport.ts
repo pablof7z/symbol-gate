@@ -14,14 +14,17 @@
 
 import type { EventStreamHandlers, EventStreamSubscription } from "@/api/events";
 import type { ReviewApiClient } from "@/api/client";
+import type { SignerOutcome } from "@/api/nostr";
 import type {
   MutationResult,
   NoteView,
   Preset,
   SessionResponse,
+  SignedEvent,
   SignRequest,
   SignResult,
   SymbolView,
+  UnsignedEvent,
 } from "@/api/types";
 
 /** Everything the fake recorded, in call order. */
@@ -43,6 +46,14 @@ export interface FakeReviewApi extends ReviewApiClient {
   setSession(response: SessionResponse): void;
   /** Replace what the next `POST /sign` returns, or make it hang. */
   setSignResult(next: SignResult | Promise<SignResult>): void;
+  /**
+   * Make the next `POST /sign` reject, as a 409 `session_stale` does.
+   *
+   * A stale sign is not a `SignResult`: the source moved under the reviewer, so
+   * the answer is the same error envelope every other stale write gets and the
+   * page re-reads. Scripting it needs a rejection, not a value.
+   */
+  setSignFailure(error: unknown): void;
   /** Total calls of every kind. Zero is the assertion for "issued no request". */
   totalCalls(): number;
 }
@@ -62,6 +73,7 @@ export function createFakeReviewApi(session: SessionResponse): FakeReviewApi {
     state: "signature_invalid",
     message: "No signing result was scripted for this test.",
   };
+  let signFailure: unknown = null;
 
   const unmodelled = (endpoint: string): Promise<never> => {
     calls.other.push(endpoint);
@@ -75,6 +87,10 @@ export function createFakeReviewApi(session: SessionResponse): FakeReviewApi {
     },
     setSignResult(next) {
       signResult = next;
+      signFailure = null;
+    },
+    setSignFailure(error) {
+      signFailure = error;
     },
     totalCalls() {
       return calls.getSession + calls.sign.length + calls.approve.length + calls.other.length;
@@ -86,6 +102,7 @@ export function createFakeReviewApi(session: SessionResponse): FakeReviewApi {
     },
     sign(input: SignRequest) {
       calls.sign.push({ ...input });
+      if (signFailure !== null) return Promise.reject(signFailure);
       return Promise.resolve(signResult);
     },
     approveItem(target) {
@@ -102,6 +119,49 @@ export function createFakeReviewApi(session: SessionResponse): FakeReviewApi {
     setLabels: () => unmodelled("POST /labels/set") as Promise<MutationResult>,
     savePresets: () => unmodelled("POST /presets/save") as Promise<Preset[]>,
     rescan: () => unmodelled("POST /rescan") as Promise<MutationResult>,
+  };
+}
+
+/**
+ * A stand-in for the reviewer's NIP-07 extension.
+ *
+ * Records the events it was asked to sign — which is the assertion that matters
+ * now that the page composes them — and returns whatever outcome a test
+ * scripts. It holds no key and computes no signature: whether a signature is
+ * valid is the local process's judgement, and the contract suite is where that
+ * is exercised against real BIP-340.
+ */
+export interface FakeSigner {
+  /** Every event handed to the extension, in call order. */
+  readonly events: UnsignedEvent[];
+  /** Replace what the extension does next. */
+  setOutcome(next: SignerOutcome | Promise<SignerOutcome>): void;
+  /** The `sign` function to hand `createSessionStore`. */
+  sign(event: UnsignedEvent): Promise<SignerOutcome>;
+}
+
+/** Build an extension stand-in that signs whatever it is given. */
+export function createFakeSigner(): FakeSigner {
+  const events: UnsignedEvent[] = [];
+  let outcome: SignerOutcome | Promise<SignerOutcome> | null = null;
+
+  return {
+    events,
+    setOutcome(next) {
+      outcome = next;
+    },
+    sign(event) {
+      events.push(event);
+      if (outcome !== null) return Promise.resolve(outcome);
+      // The default is a plausible signature over exactly what was handed over.
+      const signed: SignedEvent = {
+        ...event,
+        id: "a".repeat(64),
+        pubkey: "b".repeat(64),
+        sig: "c".repeat(128),
+      };
+      return Promise.resolve({ kind: "signed", event: signed });
+    },
   };
 }
 

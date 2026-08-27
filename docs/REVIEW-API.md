@@ -82,7 +82,7 @@ Web-layer codes:
 | `incompatible_version` | 400 | `X-Symbol-Gate-Api` is not `1` |
 | `bad_request` | 400 | malformed JSON, missing field, wrong method |
 | `not_found` | 404 | unknown route, or unknown symbol key |
-| `payload_too_large` | 413 | request body over the limit |
+| `payload_too_large` | 413 | request body over the limit (64 KiB, 1 MiB for a note, 64 MiB for `/sign`) |
 | `internal` | 500 | unexpected failure |
 
 Core codes pass through unchanged, using `symbol_gate_core::ErrorCode`'s snake_case
@@ -131,8 +131,16 @@ parameter_decl macro_decl unclassified`.
 
 ```ts
 { form: ShapeForm, declared_type?: string, return_type?: string, payload?: string,
-  default_value?: string, arity?: number, modifiers: string[], bounds: string[] }
+  default_value?: string, modifiers: string[], bounds: string[] }
 ```
+
+`modifiers` and `bounds` are **always present** on the wire, possibly empty, so a
+renderer never has to test for them. The canonical form omits an empty list, so a
+page composing an approval statement drops them again — see
+[`ApprovalStatement`](#approvalstatement). A callable deliberately carries no
+parameter count: a field derived from a declaration's children would make adding
+one parameter produce two review items, the parameter and the callable, which is
+exactly the redundant parent approval the child-independent design prevents.
 
 ### `TypeReference`
 
@@ -319,11 +327,32 @@ It is shown only on demand, in the disabled `Sign` button's tooltip.
   mode: "baseline" | "change",
   revision: number,
   surface_digest: string,
+  approval: ApprovalState,
   policy: PolicyState,
   readiness: Readiness,
   nodes: TreeNode[],
   items: ReviewItemView[] }
 ```
+
+### `ApprovalState`
+
+```ts
+{ next_sequence: number, previous_surface_digest: string | null }
+```
+
+Where the next signature sits in this repository's approval history. The browser
+composes the statement it signs, so it needs every field that statement carries —
+and almost all of them are already here: the repository id, the surface digest,
+the policy digest, the mode, and every node. These two are not derivable from a
+session at all. They come from stored approval evidence, which the browser has
+never seen and must never be asked to guess.
+
+`next_sequence` is 1 for a baseline and one past the stored statement otherwise.
+`previous_surface_digest` is `null` for a baseline.
+
+Sending them trusts the browser with nothing. What the browser signs is checked
+against a fresh scan on the way back in, so a client that invents a sequence has
+forged a statement the repository refuses.
 
 ### `PolicyState`
 
@@ -455,7 +484,7 @@ Every mutation returns the authoritative replacement state.
 the client must refetch `GET /session`. Otherwise `item` carries the single
 authoritative row that changed.
 
-### Signing is two-phase, and the browser signs
+### The reviewer signs the reviewed material, not a digest of it
 
 Approval evidence is a **Nostr signature produced through NIP-07**. It is the only
 signature scheme; there is no other, and no fallback.
@@ -463,21 +492,120 @@ signature scheme; there is no other, and no fallback.
 The reviewer's key lives in their NIP-07 browser extension. The page calls
 `window.nostr.signEvent()`; the extension holds the private key and returns a
 signed event. **The private key never enters page JavaScript, the frontend
-bundle, an API payload, or the repository** — which is the same guarantee as
-before, reached a different way.
+bundle, an API payload, or the repository.**
 
-That makes signing two round trips instead of one:
+**The signed event's `content` is the reviewed material itself, verbatim.** For
+every symbol approved in the sitting: its canonical key, name, kind, declaration
+shape, and description, exactly as the page rendered them. Nothing a reviewer
+reads is represented in the signed bytes by a digest a person could not check.
 
-1. `POST /sign/prepare` — the server rescans, revalidates readiness, and returns
-   the **exact unsigned event** to sign. It signs nothing itself.
-2. The page calls `window.nostr.signEvent(unsigned_event)`.
-3. `POST /sign/complete` — the server verifies the returned event's signature,
-   checks the signing pubkey is trusted, checks the event's content is byte-identical
-   to what it issued, and only then stores the approval.
+This is the whole point, so it is worth stating what it replaces. Earlier
+revisions of this document had the reviewer sign a repository id, two
+64-character digests, and a sequence number, and admitted outright that nobody
+could look at `surface_sha256: a3f2…` and tell whether it meant what they had
+just reviewed. That is blind signing, and the justification for it — that the
+meaningful check happens on the page — moved the trust onto the renderer the
+signature exists to hold to account. If the page rendered one thing and the
+digest covered another, the signature attested to the lie and nothing downstream
+could tell.
 
-The server **must not** accept a `/sign/complete` whose content it did not issue
-in a `/sign/prepare` for the same session revision. A browser that can choose the
-bytes being signed can approve a surface nobody reviewed.
+The digests have not gone. `surface_sha256` and `policy_sha256` are still in the
+statement and still bind the *whole* surface, including every symbol no review
+item touched. What changed is that the material is now in the signed bytes beside
+them, and the local process proves the two describe the same declarations.
+
+**One signature per sitting**, covering every symbol approved in it. Per-symbol
+prompts are not a design option at the scale this tool is for: a first approval
+over a real repository is thousands of items. The content is still the real
+material for every one of them.
+
+**Size is not a reason to substitute a digest.** Hundreds of kilobytes of JSON is
+acceptable; blind signing is not.
+
+### Signing is one round trip
+
+1. The page composes the [`ApprovalStatement`](#approvalstatement) from the
+   session it is already holding — the same `nodes` array the tree draws from, so
+   what gets signed and what was on screen have one source rather than two.
+2. It calls `window.nostr.signEvent(unsignedEvent)`.
+3. `POST /sign` — the local process rescans, revalidates readiness, and then
+   **checks the signed material against its own surface**.
+
+There is no `/sign/prepare`, and no issued-event table. Nothing is remembered
+between the reviewer opening their extension and the event coming back, because
+there is nothing an attacker could beat by replaying an entry from it: the
+statement is checked against a scan taken *after* the signature arrived, and
+content that does not describe the repository as it stands is refused whether
+this process once offered it or not.
+
+If the reviewed item set moved during the pre-sign rescan, the answer is
+**409 `session_stale`** and nothing is stored — the same refusal, with the same
+remedy, that a stale approve gets. The page re-reads.
+
+### A mismatch is the finding, not an error
+
+If the material the reviewer signed differs from what the repository contains,
+that is precisely the substitution this tool exists to catch. It is reported as
+`state: "mismatch"`, **naming the symbols that differ**, and it is never
+presented as something to retry. The signature may be perfectly genuine and the
+key perfectly trusted; what is wrong is that someone read one thing and the
+repository holds another.
+
+### `ApprovalStatement`
+
+The event's `content`, in **indented canonical JSON**:
+
+```ts
+{ format_version: 1,
+  repository_id: string,
+  approval_kind: "baseline" | "change",
+  policy_sha256: string,
+  surface_sha256: string,
+  previous_surface_sha256?: string,   // absent for a baseline
+  sequence: number,
+  signer_hint?: string,               // absent from anything the browser composes
+  approved: ApprovedSymbol[] }        // sorted by key, strictly ascending
+```
+
+```ts
+// ApprovedSymbol
+{ key: string, name: string, kind: SymbolKind, operation: DiffOp,
+  shape: Shape, summary?: string }
+```
+
+`operation` is `added`, `changed`, or `removed`. A removal is approved material
+too: the reviewer decided a declaration should stop existing, and the record of
+what they agreed to delete is that declaration as it last stood.
+
+`shape` is the **canonical** spelling, not the wire spelling: an empty
+`modifiers` or `bounds` is omitted rather than written as `[]`, and an absent
+description is omitted rather than written as `null`. Those are the only two
+transformations between what the page renders and what it signs, and both are
+about whether an empty value is written at all.
+
+`signer_hint` carries no authority and the browser never sets one. A hint a
+browser could choose would be attacker-chosen text stored in the repository for
+no gain: the key that signed identifies itself in the event.
+
+#### The serialization
+
+Byte-stable and readable, both required. The same approval set must produce
+identical bytes on every machine, because the local process re-derives the
+statement and compares; and a person must be able to read one, because reading it
+is what the whole design is for.
+
+It is `symbol_gate_core::canonical`'s JCS profile with two-space indentation and
+LF line breaks: members sorted by UTF-16 code unit, integers only, `"` `\` and
+the C0 controls escaped as `JSON.stringify` escapes them, non-ASCII literal,
+`[]` and `{}` for anything empty. Indentation is a pure function of nesting
+depth, so the indented form is exactly as deterministic as the minified one.
+
+This is **the only** canonical artifact that is indented. The surface, the policy
+projection, and the review session are all hashed rather than read, and stay
+minified. Both halves are implemented independently — Rust in
+`symbol_gate_core::canonical::to_canonical_indented_bytes`, TypeScript in
+`frontend/src/api/canonical.ts` — and pinned to each other by a golden fixture in
+each. A divergence of one space is a signature the local process refuses.
 
 ### `UnsignedEvent`
 
@@ -487,34 +615,22 @@ A NIP-01 event awaiting a signature:
 { kind: 29999,
   created_at: number,
   tags: string[][],     // [["d", "<repository_id>"], ["symbol-gate", "v1"]]
-  content: string }     // the canonical ApprovalStatement JSON, verbatim
+  content: string }     // the ApprovalStatement JSON, verbatim
 ```
 
 Kind **29999** plus the `["symbol-gate", "v1"]` tag are the cross-protocol-reuse
 defense: a Nostr note the reviewer signed for any other purpose must never verify
-as an approval. Both are enforced on signing and on verification.
+as an approval. Both are enforced on signing and on verification. The `d` tag is
+checked against the local repository id, so an approval for one repository is
+never an approval for another.
+
+`created_at` is envelope metadata. It never enters a digest, is not part of the
+statement, and the local process does not constrain it.
 
 The page passes this object to `window.nostr.signEvent()` **unmodified** — it must
-not add, drop, reorder, or reserialize a field. The event id is
-`sha256` of the NIP-01 serialization of exactly these values, so a single
-re-serialization of `content` breaks the signature by design, and the server
-refuses content it did not issue.
-
-### The pre-sign confirmation is the last human checkpoint
-
-The extension prompt shows `content`, which is a repository id, two 64-character
-digests, and a sequence number. **Nobody can look at `surface_sha256: a3f2…` and
-tell whether it means what they just reviewed.** The extension dialog is
-therefore not a review step, and nothing may be built as though it were.
-
-The meaningful check happens on the page, immediately before `signEvent()` is
-called. That screen states in human terms what is about to be approved — the
-counts, a sample of the symbols, and whether the policy changed — and it is the
-same screen the baseline and policy-change confirmations live on.
-
-This is also why carried approvals must render distinctly. Signing is one click
-further from the review than it was, so "you approved this" versus "this was
-already approved when you got here" is carrying more weight.
+not add, drop, reorder, or reserialize a field. The event id is `sha256` of the
+NIP-01 serialization of exactly these values, so a single re-serialization of
+`content` breaks the signature by design.
 
 ### `SignedEvent`
 
@@ -525,13 +641,9 @@ What the extension returns, sent back verbatim:
   tags: string[][], content: string, sig: string }
 ```
 
-### `PrepareResult`
-
-```ts
-{ state: "ready", unsigned_event: UnsignedEvent, session_revision: number }
-| { state: "blocked", readiness: Readiness, message: string }
-| { state: "stale", revision: number, message: string }
-```
+Every field is caller-supplied and none of it is believed. The local process
+recomputes the id from the event's own fields, verifies the Schnorr signature,
+and only then looks at the content.
 
 ### `SignResult`
 
@@ -539,10 +651,17 @@ What the extension returns, sent back verbatim:
 { state: "signed", surface_digest: string, sequence: number,
   signer_pubkey: string, revision: number }
 | { state: "blocked", readiness: Readiness, message: string }
-| { state: "stale", revision: number, message: string }
+| { state: "mismatch", message: string, symbols: string[] }
 | { state: "signer_untrusted", message: string }
 | { state: "signature_invalid", message: string }
 ```
+
+There is no `stale` state: a session that moved is a 409 `session_stale` error
+envelope, exactly as it is on every other revisioned route.
+
+`symbols` on a `mismatch` is the sorted canonical keys of the declarations that
+differ. A reviewer told only that "the material differs" has nowhere to go; the
+symbols are what they open next.
 
 `signer_pubkey` is the signing key as an `npub1…` — public information, and the
 only key identity the browser ever handles.
@@ -562,8 +681,16 @@ trusted keys, which come from user-local configuration or a CLI path — **never
 from anywhere under the repository, and never from the browser.** A key named by
 repository contents has no authority.
 
-On every non-`signed` state, and on the reviewer declining the extension prompt,
+On every non-`signed` state, and on the reviewer abandoning the extension prompt,
 **every review decision survives untouched** and no approval evidence is claimed.
+
+### Carried approvals still must render distinctly
+
+Unchanged, and if anything load-bearing: the statement records what *the session
+says* was approved, and a session poisoned during an earlier run is the
+legitimate prior session at the next. "You approved this" versus "this was
+already approved when you got here" is what the reviewer checks the statement
+against. See [Carried approvals must be visually distinct](#carried-approvals-must-be-visually-distinct).
 
 ### NIP-07 failure states the frontend owns
 
@@ -571,14 +698,19 @@ These never reach the server, so they are the page's to render:
 
 - **No extension.** `window.nostr` is undefined. Say plainly that signing needs a
   NIP-07 extension; do not offer another scheme, because there is not one.
-- **The reviewer declines the prompt.** Not an error — the ordinary way to
-  abandon a signature. Return to the review surface with every decision intact
-  and no alarm.
-- **The extension throws or never resolves.** A concrete message, decisions
-  intact, and the reviewer can try again.
+- **No signature.** The reviewer abandoned the prompt, or the extension threw, or
+  it never resolved. Carry the extension's own words, leave every decision
+  intact, and phrase it as the ordinary way to abandon a signature rather than as
+  an alarm.
+
+Two states, not three, and the reason is honesty: NIP-07 gives an extension no
+way to say "the person declined" as distinct from "something went wrong", and
+every extension spells its rejection differently. Guessing at message text in
+order to show the reviewer a distinction we cannot actually make would be a
+worse answer than not making it.
 
 The page must never hold, log, or render a private key, and must never ask for
-one. NIP-07 exposes `getPublicKey()` and `signEvent()`; nothing else is used.
+one. NIP-07 exposes `getPublicKey()` and `signEvent()`; only the second is used.
 
 ## Endpoints
 
@@ -599,8 +731,7 @@ and `Cache-Control: no-store`.
 | GET | `/presets` | — | `{presets: {id, text}[]}` |
 | POST | `/presets/save` | `{presets: {id, text}[]}` | `{presets: {id, text}[]}` |
 | POST | `/rescan` | `{}` | `MutationResult` (`session_replaced: true`) |
-| POST | `/sign/prepare` | `{session_revision, accept_baseline, accept_policy_change}` | `PrepareResult` |
-| POST | `/sign/complete` | `{session_revision, event}` | `SignResult` |
+| POST | `/sign` | `{session_revision, event, accept_baseline, accept_policy_change}` | `SignResult` (409 `session_stale`) |
 | GET | `/events` | — | `text/event-stream` |
 
 Notes:
@@ -613,11 +744,19 @@ Notes:
   calls.
 - `/labels/set` regenerates the surface, so the response never claims the old
   revision is still current.
-- `/sign/prepare` **always** rescans before issuing an unsigned event. If the
-  rescan changes the item set, it returns `stale` and issues nothing.
-- `/sign/complete` verifies the returned event's signature, that the signing
-  pubkey is trusted, and that the content is byte-identical to what
-  `/sign/prepare` issued for this session revision. Any mismatch stores nothing.
+- `/sign` **always** rescans before storing anything. If the rescan changes the
+  item set, it answers 409 `session_stale` and stores nothing: the reviewer
+  signed material derived from work that no longer exists, and the page re-reads.
+- `/sign` then verifies the event's kind, marker tag, `d` tag, recomputed id, and
+  Schnorr signature; and finally checks the signed material against the statement
+  this repository builds from that fresh scan. A difference is `mismatch`,
+  naming the symbols, and stores nothing.
+- `/sign` accepts a body up to **64 MiB**, because the signed material scales
+  with the repository: measured on the 41,153-symbol performance fixture, an
+  approved entry is about 333 bytes, so a baseline over it is roughly 13 MiB.
+  The limit exists so a runaway body is refused, never as a reason to sign a
+  digest instead — a limit that made the material too big to send would be a
+  limit that made blind signing mandatory.
 - `accept_baseline` must be `true` when `mode === "baseline"`; otherwise `/sign`
   returns `blocked`. This is the single baseline grandfathering confirmation.
 - `accept_policy_change` must be `true` when `policy.changed_since_signed` is

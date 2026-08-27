@@ -46,9 +46,8 @@ use crate::state::{CachedSnapshot, EventCategory, ServerState};
 use crate::wire::{
     sanitize_message, AncestorView, ErrorResponse, FeedbackMutation, ItemMutation, LabelMutation,
     MutationResult, NoteView, NotesSave, Preset, PresetsResponse, PresetsSave, Readiness,
-    PrepareResult, RescanRequest, SessionMode, SessionResponse,
-    SignCompleteRequest, SignRequest, SignResult, SymbolKey, SymbolSource, SymbolView,
-    UnsignedEventView, WebErrorCode,
+    RescanRequest, SessionMode, SessionResponse, SignRequest, SignResult, SymbolKey, SymbolSource,
+    SymbolView, WebErrorCode,
 };
 use crate::{API_VERSION, SCHEMA_VERSION};
 
@@ -68,6 +67,22 @@ pub const MAX_JSON_BODY: usize = 64 * 1024;
 /// Separate and larger because a note is prose a human wrote and may
 /// legitimately be long, where every other body is a handful of identifiers.
 pub const MAX_NOTE_BODY: usize = 1024 * 1024;
+
+/// Largest body `POST /sign` accepts, in bytes.
+///
+/// The signed event carries the reviewed material verbatim — one entry per
+/// approved symbol — so it is the one body whose size scales with the
+/// repository. Measured against `fixtures/large-surface.json.gz`: 2,980
+/// approved entries serialize to 970 KiB, about 333 bytes each. A *baseline*
+/// approves every symbol, so that fixture's 41,153 would be roughly 13 MiB, and
+/// a limit of 16 MiB would leave a large repository's first approval a few
+/// percent from being refused.
+///
+/// Deliberately not a reason to sign a digest instead. A limit that made the
+/// material too big to send would be a limit that made blind signing mandatory,
+/// which is the thing this endpoint exists to stop, so it is set well clear of
+/// any repository anyone has measured rather than snugly above one.
+pub const MAX_SIGN_BODY: usize = 64 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Entry point
@@ -115,8 +130,7 @@ fn dispatch(state: &ServerState, request: &Request, route: Route) -> Outcome {
         Route::Presets => respond(get_presets(state)),
         Route::PresetsSave => respond(post_presets(state, request)),
         Route::Rescan => respond(post_rescan(state, request)),
-        Route::SignPrepare => respond(post_sign(state, request)),
-        Route::SignComplete => respond(post_sign_complete(state, request)),
+        Route::Sign => respond(post_sign(state, request)),
         Route::Events => open_events(state),
     }
 }
@@ -157,10 +171,8 @@ enum Route {
     PresetsSave,
     /// `POST /rescan`
     Rescan,
-    /// `POST /sign/prepare`
-    SignPrepare,
-    /// `POST /sign/complete`
-    SignComplete,
+    /// `POST /sign`
+    Sign,
     /// `GET /events`
     Events,
 }
@@ -185,8 +197,7 @@ impl Route {
             "/presets" => Some(Route::Presets),
             "/presets/save" => Some(Route::PresetsSave),
             "/rescan" => Some(Route::Rescan),
-            "/sign/prepare" => Some(Route::SignPrepare),
-            "/sign/complete" => Some(Route::SignComplete),
+            "/sign" => Some(Route::Sign),
             "/events" => Some(Route::Events),
             _ => None,
         }
@@ -208,8 +219,7 @@ impl Route {
             | Route::LabelsSet
             | Route::PresetsSave
             | Route::Rescan
-            | Route::SignPrepare
-            | Route::SignComplete => Method::Post,
+            | Route::Sign => Method::Post,
         }
     }
 
@@ -217,6 +227,7 @@ impl Route {
     fn body_limit(self) -> usize {
         match self {
             Route::NotesSave => MAX_NOTE_BODY,
+            Route::Sign => MAX_SIGN_BODY,
             _ => MAX_JSON_BODY,
         }
     }
@@ -693,6 +704,13 @@ fn parse_rescan(request: &Request) -> std::result::Result<RescanRequest, Respons
 
 /// `POST /sign` — the one signing request, with a mandatory rescan.
 ///
+/// The reviewer has already signed by the time this arrives. Their extension
+/// showed them the approval statement — the actual symbols, names, kinds,
+/// declaration shapes, and descriptions they approved — and they committed a key
+/// to those exact bytes. So this route's job is not to hand anything out and
+/// check it comes back; it is to decide whether what they signed is what this
+/// repository contains.
+///
 /// The order is the whole point, so it is stated here rather than left to be
 /// read out of the branches:
 ///
@@ -701,18 +719,13 @@ fn parse_rescan(request: &Request) -> std::result::Result<RescanRequest, Respons
 ///    snapshot the reviewer actually looked at, because that is the snapshot
 ///    they were consenting about;
 /// 3. only then is the surface rescanned;
-/// 4. if the rescan moved the item set, the answer is `stale` and the signer is
-///    never invoked;
-/// 5. if readiness refuses, the answer is `blocked` and the signer is never
-///    invoked;
-/// 6. only then does the engine run the signer.
-///
-/// Steps 2, 4, and 5 all return before [`crate::engine::Engine::sign`] is
-/// entered, so a fake engine's signer counter is still zero on every one of
-/// them. That is the property worth having: a refusal that reached the signer
-/// and then discarded its output would already have prompted for a passphrase.
+/// 4. if the rescan moved the item set, the answer is `session_stale` and the
+///    engine is never asked to store anything — the reviewer signed material
+///    derived from work that no longer exists, and the page must re-read;
+/// 5. if readiness refuses, the answer is `blocked`;
+/// 6. only then does the engine check the signature and the material, and store.
 fn post_sign(state: &ServerState, request: &Request) -> Response {
-    let body: SignRequest = match parse_body(request, Route::SignPrepare.body_limit()) {
+    let body: SignRequest = match parse_body(request, Route::Sign.body_limit()) {
         Ok(body) => body,
         Err(response) => return response,
     };
@@ -758,7 +771,7 @@ fn post_sign(state: &ServerState, request: &Request) -> Response {
     }
 
     // Everything from here on is an attempt, and every exit reports its end.
-    publish_signing(state, "started", "rescanning before signing");
+    publish_signing(state, "started", "rescanning before storing the approval");
 
     let reviewed = digest_set(&ready.snapshot.session);
     let rescanned = match state.mutate(EventCategory::Rescan, |engine| engine.rescan()) {
@@ -781,16 +794,15 @@ fn post_sign(state: &ServerState, request: &Request) -> Response {
     };
 
     if digest_set(&fresh.snapshot.session) != reviewed {
-        let revision = rescanned.revision();
         publish_signing(state, "failed", "the reviewed work changed during the pre-sign rescan");
-        return encode(
-            Status::Ok,
-            &SignResult::stale(
-                revision,
-                "the source changed since it was reviewed; the session has been refreshed, \
-                 review it again before signing",
-            ),
-        );
+        // The same 409 a stale approve gets, for the same reason: the client's
+        // view is out of date and the page has to re-read. Nothing was stored,
+        // and every decision the rescan could carry over has been carried over.
+        return core_error(&Error::new(
+            ErrorCode::SessionStale,
+            "the source changed since it was reviewed; the session has been refreshed, review \
+             it again before signing",
+        ));
     }
 
     let readiness = readiness_of(&fresh.snapshot.session);
@@ -803,38 +815,12 @@ fn post_sign(state: &ServerState, request: &Request) -> Response {
         return encode(Status::Ok, &SignResult::blocked(readiness, &message));
     }
 
-    // Issue the event and stop. The signature itself is made by the reviewer's
-    // NIP-07 extension, in the browser, so this process states what must be
-    // signed and checks what comes back — it never holds a key.
-    match state.engine().prepare_sign(body.accept_baseline, body.accept_policy_change) {
-        Ok(event) => {
-            publish_signing(state, "started", "waiting for the reviewer to sign");
-            encode(
-                Status::Ok,
-                &PrepareResult::ready(UnsignedEventView::from_engine(&event), rescanned.revision()),
-            )
-        }
-        Err(err) => {
-            publish_signing(state, "failed", &err.message);
-            encode(Status::Ok, &prepare_failure(&err, &readiness, rescanned.revision()))
-        }
-    }
-}
-
-/// `POST /sign/complete` — verify the signed event and store the approval.
-///
-/// The reviewer's browser supplied this event, so nothing about it is believed
-/// until the engine has checked it: the signature, the recomputed event id, the
-/// signing key against the trusted set, and — before any of those — that this
-/// process is the one that asked for these exact bytes. A browser that could
-/// choose what it signed could approve a surface nobody reviewed.
-fn post_sign_complete(state: &ServerState, request: &Request) -> Response {
-    let body: SignCompleteRequest = match parse_body(request, MAX_JSON_BODY) {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
-
-    match state.engine().complete_sign(&body.event.into_engine()) {
+    // The event was signed by a person this process never spoke to, over
+    // material this process never issued. The engine checks the signature, the
+    // repository tag, and then the material itself against a scan taken after
+    // the signature arrived.
+    let event = body.event.into_engine();
+    match state.engine().sign(&event, body.accept_baseline, body.accept_policy_change) {
         Ok(outcome) => {
             // The approval moved the signed surface, so the cached session now
             // describes work that no longer exists.
@@ -849,39 +835,57 @@ fn post_sign_complete(state: &ServerState, request: &Request) -> Response {
         }
         Err(err) => {
             publish_signing(state, "failed", &err.message);
-            encode(Status::Ok, &complete_failure(&err))
+            encode(Status::Ok, &sign_failure(&err, &readiness))
         }
     }
 }
 
-/// Render a failure out of `prepare_sign` as a preparation outcome.
+/// Render a failure out of the engine's signing as a signing outcome.
 ///
-/// A readiness refusal the engine reached after this module's own check is
-/// still a readiness refusal, not a transport error.
-fn prepare_failure(err: &Error, readiness: &Readiness, revision: u64) -> PrepareResult {
+/// Four outcomes, and the distinctions between them are the ones a reviewer
+/// needs in order to know what to do:
+///
+/// - **`mismatch`** — the signature is fine and the material is not this
+///   repository's. This is the finding the product exists to produce, so it
+///   names the symbols rather than telling the reviewer to try again.
+/// - **`signer_untrusted`** — the cryptography is fine and the key is wrong.
+/// - **`signature_invalid`** — the cryptography is wrong.
+/// - **`blocked`** — the engine's own readiness gates, reached after this
+///   module's; still a readiness refusal, not a transport error.
+///
+/// A reviewer who cannot tell these apart cannot tell "add this key" from
+/// "something has rewritten your repository".
+fn sign_failure(err: &Error, readiness: &Readiness) -> SignResult {
     match err.code {
         ErrorCode::NotReadyToSign
         | ErrorCode::SummaryMissing
         | ErrorCode::NoBaseline
-        | ErrorCode::InvalidArgument => PrepareResult::blocked(readiness.clone(), &err.message),
-        _ => PrepareResult::stale(revision, &err.message),
-    }
-}
-
-/// Render a failure out of `complete_sign` as a signing outcome.
-///
-/// An untrusted key and an invalid signature are separate states deliberately:
-/// the cryptography being fine while the key is wrong is a different problem
-/// for the reviewer than the cryptography being wrong, and a reviewer who
-/// cannot tell them apart cannot tell "add this key" from "something is wrong".
-/// Every one of these leaves each review decision untouched.
-fn complete_failure(err: &Error) -> SignResult {
-    match err.code {
+        | ErrorCode::InvalidArgument => SignResult::blocked(readiness.clone(), &err.message),
+        ErrorCode::SurfaceMismatch
+        | ErrorCode::RepositoryMismatch
+        | ErrorCode::ApprovalEvidenceInvalid => SignResult::mismatch(&err.message, symbols(err)),
         ErrorCode::SignerUntrusted => SignResult::signer_untrusted(&err.message),
         _ => SignResult::signature_invalid(&err.message),
     }
 }
 
+/// The canonical keys an error names, sorted and deduplicated.
+///
+/// A mismatch is only actionable if the reviewer can go and look at the symbols
+/// responsible, and the message is one bounded line that cannot carry them all.
+fn symbols(err: &Error) -> Vec<String> {
+    let mut keys: Vec<String> = err
+        .details
+        .iter()
+        .filter_map(|detail| match detail {
+            ErrorDetail::Symbol(key) => Some(key.clone()),
+            _ => None,
+        })
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
 
 /// The set of item digests a session is currently reviewing.
 fn digest_set(session: &ReviewSession) -> std::collections::BTreeSet<String> {
@@ -1183,8 +1187,7 @@ mod tests {
             ("/presets", Method::Get, Route::Presets),
             ("/presets/save", Method::Post, Route::PresetsSave),
             ("/rescan", Method::Post, Route::Rescan),
-            ("/sign/prepare", Method::Post, Route::SignPrepare),
-            ("/sign/complete", Method::Post, Route::SignComplete),
+            ("/sign", Method::Post, Route::Sign),
             ("/events", Method::Get, Route::Events),
         ];
         for (tail, method, expected) in table {
@@ -1246,7 +1249,7 @@ mod tests {
             Resolution::MethodNotAllowed(Method::Post)
         );
         assert_eq!(
-            resolve("/api/v1/sign/prepare", Method::Options),
+            resolve("/api/v1/sign", Method::Options),
             Resolution::MethodNotAllowed(Method::Post)
         );
     }

@@ -15,3 +15,7 @@ hex.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# The browser signs, so every test of the signing route has to be able to
+# produce a real BIP-340 signature. Dev-only on purpose: the shipping web crate
+# must have no way to make a signature, only to check one.
+k256.workspace = true

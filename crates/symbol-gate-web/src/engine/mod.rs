@@ -52,6 +52,13 @@ pub struct EngineSnapshot {
     pub approved: Option<Surface>,
     /// How the extraction policy stands against the last signature.
     pub policy: PolicyStatus,
+    /// The approval sequence the next signature will claim.
+    ///
+    /// 1 before a baseline exists, and one past the stored statement's after
+    /// that. The browser needs it because the browser composes the statement it
+    /// signs, and a sequence is one of the few things in that statement that
+    /// cannot be read off the session: it comes from stored evidence.
+    pub next_sequence: u64,
 }
 
 /// How the current extraction policy compares to the one last signed.
@@ -107,24 +114,6 @@ pub struct EngineNote {
     pub body: String,
 }
 
-/// A Nostr event awaiting a NIP-07 signature.
-///
-/// Handed to the browser verbatim and passed to `window.nostr.signEvent()`
-/// unmodified. The event id the extension computes covers exactly these values,
-/// so a field the page adds, drops, reorders, or reserializes produces a
-/// signature over something other than what this process issued.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnsignedEvent {
-    /// The Nostr event kind.
-    pub kind: u32,
-    /// Seconds since the Unix epoch, chosen by this process.
-    pub created_at: u64,
-    /// Indexable tags.
-    pub tags: Vec<Vec<String>>,
-    /// The canonical approval statement.
-    pub content: String,
-}
-
 /// A signed Nostr event as a NIP-07 extension returned it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedEvent {
@@ -138,7 +127,12 @@ pub struct SignedEvent {
     pub created_at: u64,
     /// Indexable tags.
     pub tags: Vec<Vec<String>>,
-    /// The canonical approval statement.
+    /// The approval statement, in indented canonical JSON, exactly as signed.
+    ///
+    /// This is the reviewed material: one entry per approved symbol, with its
+    /// key, name, kind, declaration shape, and description. It is what the
+    /// reviewer read in their extension's prompt, and it is checked against a
+    /// fresh scan of the repository before any of it is stored.
     pub content: String,
     /// Lowercase hex Schnorr signature.
     pub sig: String,
@@ -224,38 +218,36 @@ pub trait Engine: Send + Sync {
     /// policy, the review session, or the signed surface.
     fn save_presets(&self, presets: &[FeedbackPreset]) -> Result<Vec<FeedbackPreset>>;
 
-    /// Rescan, revalidate readiness, and invoke the configured external signer.
+    /// Check a signed event against a fresh scan, and store the approval it
+    /// evidences.
     ///
-    /// Rescan, revalidate readiness, and produce the exact event to be signed.
+    /// Signs nothing. The signature was made by the reviewer's NIP-07 extension
+    /// over material this process never handed them, so the question here is not
+    /// "did the signer return what I sent" — nothing was sent — but **is what
+    /// this person signed the material this repository actually contains**.
     ///
-    /// Signs nothing: approval evidence is a Nostr signature made by the
-    /// reviewer's NIP-07 extension, so the signing act happens in the browser
-    /// and this process only states what must be signed and later checks what
-    /// came back.
+    /// Fails closed on every way that can be false: an event that is not a
+    /// Symbol Gate approval, a signature that does not verify, an id that does
+    /// not match the event's own fields, a `d` tag naming another repository, a
+    /// session that is not ready, and — the one this design exists for — signed
+    /// material that differs from a scan taken after the signature arrived. That
+    /// last case names the symbols that differ, because it is the substitution
+    /// this tool is for catching, not a protocol accident.
     ///
     /// `allow_baseline` must be true to adopt a repository's first surface.
     /// `allow_policy_change` must be true to bind a policy digest that moved
     /// since the last signature. The two are deliberately asymmetric: a baseline
     /// can happen only once, so allowing it when one already exists is an error,
     /// whereas a policy change recurs and the flag is a confirmation.
-    fn prepare_sign(
-        &self,
-        allow_baseline: bool,
-        allow_policy_change: bool,
-    ) -> Result<UnsignedEvent>;
-
-    /// Verify a signed event and store the approval it evidences.
-    ///
-    /// Fails closed on every way the event could be wrong: an invalid Schnorr
-    /// signature, an id that does not match the event's own fields, a signing
-    /// key outside the trusted set, or content that is not byte-identical to
-    /// what [`Engine::prepare_sign`] issued. A browser that could choose the
-    /// bytes being signed could approve a surface nobody reviewed, so the
-    /// content check is not optional.
     ///
     /// Trusted keys come from user-local configuration or an explicit path,
     /// never from the repository and never from the browser.
-    fn complete_sign(&self, event: &SignedEvent) -> Result<EngineSignOutcome>;
+    fn sign(
+        &self,
+        event: &SignedEvent,
+        allow_baseline: bool,
+        allow_policy_change: bool,
+    ) -> Result<EngineSignOutcome>;
 }
 
 /// One reusable feedback message the reviewer saved.

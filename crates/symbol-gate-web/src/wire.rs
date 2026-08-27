@@ -23,7 +23,7 @@ use symbol_gate_core::symbol::{CanonicalNode, Origin};
 
 use symbol_gate_core::symbol::DocLink;
 use crate::engine::{
-    EngineNote, EngineSignOutcome, FeedbackPreset, RepositoryIdentity, SignedEvent, UnsignedEvent,
+    EngineNote, EngineSignOutcome, FeedbackPreset, RepositoryIdentity, SignedEvent,
 };
 use crate::{API_VERSION, SCHEMA_VERSION};
 
@@ -447,6 +447,9 @@ pub struct SessionView {
     pub revision: u64,
     /// Digest of the current canonical surface.
     pub surface_digest: String,
+    /// What the next approval statement must say about its own place in the
+    /// repository's approval history.
+    pub approval: ApprovalState,
     /// The policy in force, and whether it moved since the last signature.
     pub policy: PolicyState,
     /// Why the session is or is not ready to sign.
@@ -455,6 +458,25 @@ pub struct SessionView {
     pub nodes: Vec<TreeNode>,
     /// One entry per unit of review work.
     pub items: Vec<ReviewItemView>,
+}
+
+/// Where the next signature sits in this repository's approval history.
+///
+/// The browser composes the statement it signs, so it needs every field that
+/// statement carries. Almost all of them are already on the wire — the
+/// repository id, the surface digest, the policy digest, the mode, and every
+/// node — but these two are not derivable from a session at all: they come from
+/// stored approval evidence, which the browser has never seen and must never be
+/// asked to guess. Sending them is not trusting the browser with anything: what
+/// the browser signs is checked against a fresh scan on the way back in, so a
+/// client that invents a sequence has forged a statement this repository
+/// refuses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalState {
+    /// The sequence the next approval will claim. 1 for a baseline.
+    pub next_sequence: u64,
+    /// Digest of the surface the last signature approved, absent for a baseline.
+    pub previous_surface_digest: Option<String>,
 }
 
 /// The extraction policy in force, and whether it moved since the signature.
@@ -777,12 +799,17 @@ pub enum SignResult {
         /// One sanitized line naming the blocker.
         message: String,
     },
-    /// The pre-sign rescan changed the item set; every decision survives.
-    Stale {
-        /// The session revision after the rescan.
-        revision: u64,
-        /// One sanitized line explaining that the work changed underfoot.
+    /// What was signed is not what this repository contains.
+    ///
+    /// The finding this whole design exists to produce. The signature is
+    /// genuine and the key may well be trusted; the material differs, which
+    /// means the reviewer read and approved something other than what is in the
+    /// repository. It is never smoothed over into a retry.
+    Mismatch {
+        /// One sanitized line saying what differs.
         message: String,
+        /// The canonical keys of the symbols that differ, sorted.
+        symbols: Vec<String>,
     },
     /// The signature verified, but its key is not trusted.
     ///
@@ -819,9 +846,9 @@ impl SignResult {
         SignResult::Blocked { readiness, message: sanitize_message(message) }
     }
 
-    /// A refusal because the pre-sign rescan moved the work.
-    pub fn stale(revision: u64, message: &str) -> SignResult {
-        SignResult::Stale { revision, message: sanitize_message(message) }
+    /// A refusal because the signed material is not the repository's.
+    pub fn mismatch(message: &str, symbols: Vec<String>) -> SignResult {
+        SignResult::Mismatch { message: sanitize_message(message), symbols }
     }
 
     /// A signature that verified under a key nobody trusts.
@@ -835,49 +862,11 @@ impl SignResult {
     }
 }
 
-/// A Nostr event awaiting the reviewer's NIP-07 signature.
-///
-/// Handed to the page and passed to `window.nostr.signEvent()` **unmodified**.
-/// The event id is the SHA-256 of the NIP-01 serialization of exactly these
-/// values, so a field the page adds, drops, reorders, or re-serializes produces
-/// a signature over something this process never issued — and `complete_sign`
-/// refuses exactly that.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnsignedEventView {
-    /// The Nostr event kind. Always 29999 for a Symbol Gate approval.
-    ///
-    /// The kind and the `["symbol-gate", "v1"]` tag together are what stop a
-    /// note the reviewer signed for some other purpose from ever verifying as
-    /// an approval.
-    pub kind: u32,
-    /// Seconds since the Unix epoch, chosen by this process.
-    pub created_at: u64,
-    /// Indexable tags: `[["d", <repository_id>], ["symbol-gate", "v1"]]`.
-    pub tags: Vec<Vec<String>>,
-    /// The canonical approval statement, verbatim.
-    pub content: String,
-}
-
-impl UnsignedEventView {
-    /// Project the engine's event onto the wire.
-    ///
-    /// A field-by-field copy, deliberately: the browser must receive precisely
-    /// what the engine will later compare against.
-    pub fn from_engine(event: &UnsignedEvent) -> UnsignedEventView {
-        UnsignedEventView {
-            kind: event.kind,
-            created_at: event.created_at,
-            tags: event.tags.clone(),
-            content: event.content.clone(),
-        }
-    }
-}
-
 /// A signed Nostr event as a NIP-07 extension returned it.
 ///
 /// Every field is caller-supplied and none of it is believed: the engine
-/// recomputes the id, verifies the signature, checks the key against the
-/// trusted set, and refuses an event this process did not issue.
+/// recomputes the id, verifies the signature, and checks the material in
+/// `content` against a scan of the repository taken after the event arrived.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedEventView {
     /// Lowercase hex event id, recomputed rather than trusted.
@@ -888,9 +877,13 @@ pub struct SignedEventView {
     pub kind: u32,
     /// Seconds since the Unix epoch.
     pub created_at: u64,
-    /// Indexable tags.
+    /// Indexable tags: `[["d", <repository_id>], ["symbol-gate", "v1"]]`.
     pub tags: Vec<Vec<String>>,
-    /// The canonical approval statement.
+    /// The approval statement, in indented canonical JSON, exactly as signed.
+    ///
+    /// The reviewed material itself — one entry per approved symbol, carrying
+    /// its key, name, kind, declaration shape, and description — not a digest
+    /// of it. This is the string the reviewer read in their extension's prompt.
     pub content: String,
     /// Lowercase hex BIP-340 Schnorr signature.
     pub sig: String,
@@ -909,63 +902,6 @@ impl SignedEventView {
             sig: self.sig,
         }
     }
-}
-
-/// What `POST /sign/prepare` produced.
-///
-/// Signing is two round trips because the signature is made in the browser by
-/// the reviewer's NIP-07 extension. This is the first: it states what must be
-/// signed, and signs nothing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum PrepareResult {
-    /// The session is ready and this is the exact event to sign.
-    Ready {
-        /// The event to hand `window.nostr.signEvent()` unmodified.
-        unsigned_event: UnsignedEventView,
-        /// The session revision the event was built from.
-        session_revision: u64,
-    },
-    /// Readiness or a missing confirmation refused the attempt.
-    Blocked {
-        /// Why the session is not ready.
-        readiness: Readiness,
-        /// One sanitized line naming the blocker.
-        message: String,
-    },
-    /// The pre-sign rescan changed the work; every decision survives.
-    Stale {
-        /// The session revision after the rescan.
-        revision: u64,
-        /// One sanitized line explaining that the work changed underfoot.
-        message: String,
-    },
-}
-
-impl PrepareResult {
-    /// An event ready for the reviewer's extension.
-    pub fn ready(unsigned_event: UnsignedEventView, session_revision: u64) -> PrepareResult {
-        PrepareResult::Ready { unsigned_event, session_revision }
-    }
-
-    /// A refusal on readiness or a missing confirmation.
-    pub fn blocked(readiness: Readiness, message: &str) -> PrepareResult {
-        PrepareResult::Blocked { readiness, message: sanitize_message(message) }
-    }
-
-    /// A refusal because the pre-sign rescan moved the work.
-    pub fn stale(revision: u64, message: &str) -> PrepareResult {
-        PrepareResult::Stale { revision, message: sanitize_message(message) }
-    }
-}
-
-/// The body of `POST /sign/complete`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SignCompleteRequest {
-    /// The session revision the reviewer believes is current.
-    pub session_revision: u64,
-    /// The signed event exactly as the extension returned it.
-    pub event: SignedEventView,
 }
 
 /// One reusable feedback message the reviewer saved.
@@ -1268,10 +1204,16 @@ pub struct PresetsSave {
 }
 
 /// The body of `POST /sign`.
+///
+/// One round trip. The browser composes the statement from the session it is
+/// already holding, has the reviewer's extension sign it, and posts the signed
+/// event here; this process checks that material against a fresh scan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignRequest {
     /// The session revision the reviewer believes is current.
     pub session_revision: u64,
+    /// The signed event exactly as the extension returned it.
+    pub event: SignedEventView,
     /// The baseline grandfathering confirmation.
     pub accept_baseline: bool,
     /// The policy-change confirmation.
@@ -1859,6 +1801,10 @@ mod tests {
             mode: SessionMode::Change,
             revision: 7,
             surface_digest: "aaa".into(),
+            approval: ApprovalState {
+                next_sequence: 4,
+                previous_surface_digest: Some("999".into()),
+            },
             policy: PolicyState {
                 digest: "bbb".into(),
                 changed_since_signed: false,
@@ -1871,7 +1817,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&SessionResponse::ready(session)).unwrap(),
-            r#"{"state":"ready","schema_version":1,"api_version":1,"session":{"repository":{"id":"repo-1","display_name":"nmp"},"mode":"change","revision":7,"surface_digest":"aaa","policy":{"digest":"bbb","changed_since_signed":false,"changed_fields":[],"review":{"excluded_kinds":["parameter","enum_variant"],"exclude_non_public":true}},"readiness":{"ready":true,"pending":[],"feedback_requested":[],"incomplete":[],"blocking_reason":null},"nodes":[],"items":[]}}"#
+            r#"{"state":"ready","schema_version":1,"api_version":1,"session":{"repository":{"id":"repo-1","display_name":"nmp"},"mode":"change","revision":7,"surface_digest":"aaa","approval":{"next_sequence":4,"previous_surface_digest":"999"},"policy":{"digest":"bbb","changed_since_signed":false,"changed_fields":[],"review":{"excluded_kinds":["parameter","enum_variant"],"exclude_non_public":true}},"readiness":{"ready":true,"pending":[],"feedback_requested":[],"incomplete":[],"blocking_reason":null},"nodes":[],"items":[]}}"#
         );
     }
 
@@ -1949,8 +1895,12 @@ mod tests {
             r#"{"state":"signed","surface_digest":"aaa","sequence":3,"signer_pubkey":"npub1fake","revision":11}"#
         );
         assert_eq!(
-            serde_json::to_string(&SignResult::stale(12, "the work changed")).unwrap(),
-            r#"{"state":"stale","revision":12,"message":"the work changed"}"#
+            serde_json::to_string(&SignResult::mismatch(
+                "what was signed is not what this repository contains",
+                vec!["rust::mod:auth/fn:check".to_string()],
+            ))
+            .unwrap(),
+            r#"{"state":"mismatch","message":"what was signed is not what this repository contains","symbols":["rust::mod:auth/fn:check"]}"#
         );
         assert_eq!(
             serde_json::to_string(&SignResult::signature_invalid("the event did not verify"))
@@ -2042,13 +1992,16 @@ mod tests {
             serde_json::from_str(r#"{"presets":[{"id":"p1","text":"t"}]}"#).unwrap();
         assert_eq!(presets.presets.len(), 1);
 
-        let sign: SignRequest =
-            serde_json::from_str(
-                r#"{"session_revision":4,"accept_baseline":true,"accept_policy_change":false}"#,
-            )
-            .unwrap();
+        let sign: SignRequest = serde_json::from_str(
+            r#"{"session_revision":4,"event":{"id":"aa","pubkey":"bb","kind":29999,
+               "created_at":1735689600,"tags":[["d","sg-1"]],"content":"{}","sig":"cc"},
+               "accept_baseline":true,"accept_policy_change":false}"#,
+        )
+        .unwrap();
         assert!(sign.accept_baseline);
         assert!(!sign.accept_policy_change);
+        assert_eq!(sign.event.kind, 29999);
+        assert_eq!(sign.event.content, "{}");
 
         let rescan: RescanRequest = serde_json::from_str("{}").unwrap();
         assert_eq!(rescan, RescanRequest {});
@@ -2186,6 +2139,9 @@ mod tests {
             mode: SessionMode::Baseline,
             revision: 1,
             surface_digest: "a".into(),
+            // A baseline has no predecessor, so the digest is a present null
+            // rather than an absent field: "there is none" is the answer.
+            approval: ApprovalState { next_sequence: 1, previous_surface_digest: None },
             policy: PolicyState {
                 digest: "b".into(),
                 changed_since_signed: true,
@@ -2199,6 +2155,7 @@ mod tests {
         assert!(session.readiness.blocking_reason.is_none());
         let json = serde_json::to_string(&session).unwrap();
         assert!(json.contains(r#""blocking_reason":null"#), "{json}");
+        assert!(json.contains(r#""previous_surface_digest":null"#), "{json}");
     }
 
     #[test]

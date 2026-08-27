@@ -14,11 +14,12 @@
 //! user, never a test update. Update a literal here only after deciding that.
 
 use symbol_gate_core::approval::{
-    build_statement, ApprovalKind, ApprovalStatement, STATEMENT_FORMAT_VERSION,
+    build_statement, ApprovalKind, ApprovalStatement, ApprovedSymbol, STATEMENT_FORMAT_VERSION,
 };
+use symbol_gate_core::diff::DiffOp;
 use symbol_gate_core::canonical::{
     digest_of, normalize_one_line, normalize_text, sha256_hex, to_canonical_bytes,
-    to_canonical_string, NORMALIZATION_VERSION,
+    to_canonical_indented_bytes, to_canonical_string, NORMALIZATION_VERSION,
 };
 use symbol_gate_core::error::ErrorCode;
 use symbol_gate_core::policy::{
@@ -279,6 +280,14 @@ fn golden_statement() -> ApprovalStatement {
         previous_surface_sha256: Some(FIXTURE_PREVIOUS_DIGEST.into()),
         sequence: 7,
         signer_hint: Some("symbol-gate 0.1.0".into()),
+        approved: vec![ApprovedSymbol {
+            key: SymbolKey::new("rust::mod:core::struct:Widget"),
+            name: "Widget".into(),
+            kind: SymbolKind::Struct,
+            operation: DiffOp::Changed,
+            shape: Shape { form: ShapeForm::TypeDecl, ..Shape::default() },
+            summary: Some("A widget.".into()),
+        }],
     }
 }
 
@@ -310,11 +319,40 @@ const GOLDEN_POLICY_DIGEST: &str =
     "b24eef81ea9d6893431edf0f5c152444c56e677bbcf52f752b3ac77954c6eaca";
 
 /// The exact bytes a private key signs. Same warning again.
-const GOLDEN_STATEMENT_JSON: &str = r##"{"approval_kind":"change","format_version":1,"policy_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","previous_surface_sha256":"1111111111111111111111111111111111111111111111111111111111111111","repository_id":"sg-0123456789abcdef0123456789abcdef","sequence":7,"signer_hint":"symbol-gate 0.1.0","surface_sha256":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"}"##;
+const GOLDEN_STATEMENT_JSON: &str = r##"{
+  "approval_kind": "change",
+  "approved": [
+    {
+      "key": "rust::mod:core::struct:Widget",
+      "kind": "struct",
+      "name": "Widget",
+      "operation": "changed",
+      "shape": {
+        "form": "type_decl"
+      },
+      "summary": "A widget."
+    }
+  ],
+  "format_version": 1,
+  "policy_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "previous_surface_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "repository_id": "sg-0123456789abcdef0123456789abcdef",
+  "sequence": 7,
+  "signer_hint": "symbol-gate 0.1.0",
+  "surface_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+}"##;
 const GOLDEN_STATEMENT_DIGEST: &str =
-    "b501ddcd1653caa7326a3a1d111556780a412531aec11111bef4a2ecaed26ffe";
+    "f81805c94ab0b13d4ef8ea28ea0e116305c0c4c8ed3e7d05eb3dd6a94275c8ab";
 
-const GOLDEN_BASELINE_STATEMENT_JSON: &str = r##"{"approval_kind":"baseline","format_version":1,"policy_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","repository_id":"sg-abc","sequence":1,"surface_sha256":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"}"##;
+const GOLDEN_BASELINE_STATEMENT_JSON: &str = r##"{
+  "approval_kind": "baseline",
+  "approved": [],
+  "format_version": 1,
+  "policy_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "repository_id": "sg-abc",
+  "sequence": 1,
+  "surface_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+}"##;
 
 // ---------------------------------------------------------------------------
 // 1. Member ordering
@@ -584,13 +622,21 @@ fn golden_statement_bytes_and_digest() {
     let bytes = golden_statement().signing_bytes().unwrap();
     assert_eq!(String::from_utf8(bytes.clone()).unwrap(), GOLDEN_STATEMENT_JSON);
     assert_eq!(sha256_hex(&bytes), GOLDEN_STATEMENT_DIGEST);
-    assert_eq!(digest_of(&golden_statement()).unwrap(), GOLDEN_STATEMENT_DIGEST);
+    // The statement is signed indented, so the minified digest is a different
+    // value. Asserting they differ pins which of the two the signature covers.
+    assert_ne!(digest_of(&golden_statement()).unwrap(), GOLDEN_STATEMENT_DIGEST);
 }
 
 #[test]
 fn golden_baseline_statement_omits_its_predecessor() {
-    let baseline =
-        build_statement("sg-abc", FIXTURE_POLICY_DIGEST, FIXTURE_SURFACE_DIGEST, None, None);
+    let baseline = build_statement(
+        "sg-abc",
+        FIXTURE_POLICY_DIGEST,
+        FIXTURE_SURFACE_DIGEST,
+        None,
+        None,
+        Vec::new(),
+    );
     let bytes = baseline.signing_bytes().unwrap();
     assert_eq!(String::from_utf8(bytes).unwrap(), GOLDEN_BASELINE_STATEMENT_JSON);
     assert_eq!(baseline.approval_kind, ApprovalKind::Baseline);
@@ -605,7 +651,7 @@ fn a_statement_signs_the_bytes_it_serializes_to() {
     // signature would cover something other than what is on disk.
     let statement = golden_statement();
     let signed = statement.signing_bytes().unwrap();
-    let stored = to_canonical_bytes(&statement).unwrap();
+    let stored = to_canonical_indented_bytes(&statement).unwrap();
     assert_eq!(signed, stored);
     assert_eq!(ApprovalStatement::parse(&signed).unwrap(), statement);
 }

@@ -20,6 +20,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
+use symbol_gate_core::approval::{
+    approved_material, ApprovalKind, ApprovalStatement, STATEMENT_FORMAT_VERSION,
+};
 use symbol_gate_core::canonical::{sha256_hex, NORMALIZATION_VERSION};
 use symbol_gate_core::diff::SurfaceDiff;
 use symbol_gate_core::error::{Error, ErrorCode, ErrorDetail};
@@ -36,7 +39,7 @@ use symbol_gate_core::Result;
 use super::workspace::{decode_presets, default_presets, encode_presets, validate_presets};
 use super::{
     Engine, EngineNote, EngineSignOutcome, EngineSnapshot, FeedbackPreset, PolicyStatus,
-    RepositoryIdentity, SignedEvent, UnsignedEvent,
+    RepositoryIdentity, SignedEvent,
 };
 
 /// The repository root every fake note path is relative to.
@@ -215,11 +218,6 @@ struct FakeState {
     block: Option<Error>,
     /// A signer failure the next `complete_sign` reports instead of storing.
     next_sign_failure: Option<Error>,
-    /// The event `prepare_sign` most recently issued, if any.
-    ///
-    /// The browser is not trusted to say what it signed, so what was asked for
-    /// is remembered here and compared on the way back in.
-    issued: Option<UnsignedEvent>,
     /// Whether the policy has moved since the last signature.
     policy_changed: bool,
     /// Whether the next note write reports `NoteStale` regardless of its digest.
@@ -233,9 +231,39 @@ struct FakeState {
 }
 
 impl FakeState {
+    /// The statement this repository would sign for the current session.
+    ///
+    /// The same construction the real engine uses, over the same core helper,
+    /// so the browser has exactly one statement to reproduce whichever engine
+    /// is behind the socket.
+    fn expected_statement(&self) -> ApprovalStatement {
+        let previous = self.session.previous_surface_digest.clone().map(|digest| {
+            ApprovalStatement {
+                format_version: STATEMENT_FORMAT_VERSION,
+                repository_id: self.identity.id.clone(),
+                approval_kind: ApprovalKind::Baseline,
+                policy_sha256: FAKE_POLICY_DIGEST.to_string(),
+                surface_sha256: digest,
+                previous_surface_sha256: None,
+                sequence: self.sequence,
+                signer_hint: None,
+                approved: Vec::new(),
+            }
+        });
+        symbol_gate_core::approval::build_statement(
+            &self.identity.id,
+            FAKE_POLICY_DIGEST,
+            &self.session.current_surface_digest,
+            previous.as_ref(),
+            None,
+            approved_material(&self.session),
+        )
+    }
+
     /// The current consistent view.
     fn snapshot(&self) -> EngineSnapshot {
         EngineSnapshot {
+            next_sequence: self.sequence.saturating_add(1),
             policy: PolicyStatus {
                 digest: FAKE_POLICY_DIGEST.to_string(),
                 changed_since_signed: self.policy_changed,
@@ -343,6 +371,20 @@ impl FakeEngine {
     /// Take the lock, recovering from a panicked holder rather than poisoning.
     fn lock(&self) -> MutexGuard<'_, FakeState> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The exact statement bytes this engine expects the browser to sign.
+    ///
+    /// Not something a real engine offers: the whole point of the design is
+    /// that the browser composes this itself from the session it holds. It
+    /// exists so a test can stand in for the browser without reimplementing the
+    /// composition, and so the contract suite can check its own composition
+    /// against the one the engine will compare with.
+    pub fn statement_to_sign(&self) -> String {
+        String::from_utf8(
+            self.lock().expected_statement().signing_bytes().expect("a statement canonicalizes"),
+        )
+        .expect("canonical JSON is UTF-8")
     }
 
     /// Apply one decision the way the core does: on a clone, committed only on success.
@@ -647,19 +689,40 @@ impl Engine for FakeEngine {
         Ok(presets.to_vec())
     }
 
-    fn prepare_sign(
+    fn sign(
         &self,
+        event: &SignedEvent,
         allow_baseline: bool,
         allow_policy_change: bool,
-    ) -> Result<UnsignedEvent> {
+    ) -> Result<EngineSignOutcome> {
         let mut state = self.lock();
         state.check_block()?;
         state.sign_calls += 1;
 
-        // Preparing always rescans first, and refuses a session whose item set
-        // the rescan moved. Order matters: a stale session must be caught before
-        // an event is issued, because the reviewer is about to be shown an
-        // extension prompt for whatever this returns.
+        // The event's own soundness first, before any work is done on its
+        // behalf: a forgery must never cost a rescan, and must never reach the
+        // material comparison at all.
+        let parsed = symbol_gate_core::nostr::Event {
+            id: event.id.clone(),
+            pubkey: event.pubkey.clone(),
+            created_at: event.created_at,
+            kind: event.kind,
+            tags: event.tags.clone(),
+            content: event.content.clone(),
+            sig: event.sig.clone(),
+        };
+        parsed.check_self_consistent()?;
+        if parsed.tag("d") != Some(state.identity.id.as_str()) {
+            return Err(Error::new(
+                ErrorCode::RepositoryMismatch,
+                "the signed event names another repository; an approval for one repository is \
+                 not an approval for another",
+            ));
+        }
+
+        // Signing always rescans, and refuses a session whose item set the
+        // rescan moved: the reviewer signed material derived from the older
+        // one, so nothing they signed describes the work that is here now.
         let reviewed: BTreeSet<String> = state.session.item_digests().into_iter().collect();
         state.rescan()?;
         let current: BTreeSet<String> = state.session.item_digests().into_iter().collect();
@@ -700,47 +763,14 @@ impl Engine for FakeEngine {
             ));
         }
 
-        let event = UnsignedEvent {
-            kind: FAKE_EVENT_KIND,
-            created_at: FAKE_CREATED_AT,
-            tags: vec![
-                vec!["d".to_string(), state.identity.id.clone()],
-                vec!["symbol-gate".to_string(), "v1".to_string()],
-            ],
-            content: state.session.current_surface_digest.clone(),
-        };
-        state.issued = Some(event.clone());
-        Ok(event)
-    }
+        // What was signed against what this repository holds, right now. A
+        // difference names the symbols responsible.
+        let signed = ApprovalStatement::parse(event.content.as_bytes())?;
+        state.expected_statement().check_signed(&signed)?;
 
-    fn complete_sign(&self, event: &SignedEvent) -> Result<EngineSignOutcome> {
-        let mut state = self.lock();
-        state.check_block()?;
-
-        // Refused before anything is verified: an event this process never
-        // issued must not reach a verifier that would happily confirm a valid
-        // signature over the wrong statement. Consumed on success, so one issued
-        // event authorizes exactly one approval.
-        let issued = state.issued.take().ok_or_else(|| {
-            Error::new(
-                ErrorCode::SignatureInvalid,
-                "no signing request is outstanding; start signing again",
-            )
-        })?;
-        let matches = issued.kind == event.kind
-            && issued.created_at == event.created_at
-            && issued.tags == event.tags
-            && issued.content == event.content;
-        if !matches {
-            return Err(Error::new(
-                ErrorCode::SignatureInvalid,
-                "the signed event is not the one this review session issued; nothing was stored",
-            ));
-        }
-
-        // Only now would a signature be verified and stored, so only now may an
-        // injected failure fire. Nothing above has been committed, so every
-        // decision survives.
+        // Only now would evidence be written, so only now may an injected
+        // failure fire. Nothing above has been committed, so every decision
+        // survives.
         if let Some(failure) = state.next_sign_failure.take() {
             return Err(failure);
         }
@@ -869,13 +899,11 @@ impl FakeEngineBuilder {
             .expect("fake fixture surfaces must derive a session");
         FakeEngine {
             state: Mutex::new(FakeState {
-                issued: None,
                 policy_changed: false,
                 identity: RepositoryIdentity {
                     id: self.repository_id,
                     display_name: self.display_name,
                 },
-                approved: self.approved,
                 current: self.current,
                 session,
                 notes: self.notes,
@@ -885,9 +913,14 @@ impl FakeEngineBuilder {
                 block: None,
                 next_sign_failure: None,
                 next_note_write_stale: false,
-                sequence: 0,
+                // A repository with a signed surface has had one approval, so
+                // the next is a change at sequence 2. Starting both cases at 0
+                // would make a fixture that offers a `change` claim sequence 1,
+                // which no real repository can.
+                sequence: u64::from(self.approved.is_some()),
                 sign_calls: 0,
                 last_sign_outcome: None,
+                approved: self.approved,
             }),
         }
     }
@@ -1487,22 +1520,46 @@ mod tests {
         }
     }
 
-    /// Drive both signing phases, as the browser and its extension would.
-    ///
-    /// The signature is not real: `FakeEngine` checks that the event is the one
-    /// it issued and nothing more, which is the property these tests are about.
-    /// Real BIP-340 verification belongs to the core and is tested there.
-    fn sign_round_trip(engine: &FakeEngine, allow_baseline: bool) -> Result<EngineSignOutcome> {
-        let unsigned = engine.prepare_sign(allow_baseline, false)?;
-        engine.complete_sign(&SignedEvent {
-            id: "0".repeat(64),
-            pubkey: "npub1fake".to_string(),
+    /// A deterministic Nostr key, so the suite needs no external tool and no
+    /// randomness.
+    fn test_key() -> k256::schnorr::SigningKey {
+        let mut bytes = [7u8; 32];
+        bytes[0] = 0x01;
+        k256::schnorr::SigningKey::from_bytes(&bytes.into()).expect("valid scalar")
+    }
+
+    /// Sign one statement the way a NIP-07 extension would.
+    fn sign_statement(engine: &FakeEngine, content: &str) -> SignedEvent {
+        let key = test_key();
+        let pubkey = hex::encode(key.verifying_key().to_bytes());
+        let unsigned = symbol_gate_core::nostr::UnsignedEvent::approval(
+            &engine.lock().identity.id,
+            content,
+            FAKE_CREATED_AT,
+        );
+        let id = unsigned.id_for(&pubkey);
+        let sig = key.sign_raw(&hex::decode(&id).unwrap(), &[0u8; 32]).unwrap();
+        SignedEvent {
+            id,
+            pubkey,
             kind: unsigned.kind,
             created_at: unsigned.created_at,
             tags: unsigned.tags,
-            content: unsigned.content,
-            sig: "0".repeat(128),
-        })
+            content: content.to_string(),
+            sig: hex::encode(sig.to_bytes()),
+        }
+    }
+
+    /// Do the browser's whole half of signing: compose the statement, sign it,
+    /// and post it.
+    ///
+    /// The signature is real. What is fake is only where the material comes
+    /// from — this reads it out of the engine rather than off a rendered page,
+    /// which is the one thing a test cannot do for itself.
+    fn sign_round_trip(engine: &FakeEngine, allow_baseline: bool) -> Result<EngineSignOutcome> {
+        let content = engine.statement_to_sign();
+        let event = sign_statement(engine, &content);
+        engine.sign(&event, allow_baseline, false)
     }
 
     #[test]
@@ -1520,8 +1577,9 @@ mod tests {
 
         // The injection is one-shot: the retry signs.
         let outcome = sign_round_trip(&engine, false).unwrap();
-        assert_eq!(outcome.sequence, 1);
-        assert_eq!(outcome.signer_pubkey, "npub1fake");
+        // A change repository has a signed baseline behind it, so this is #2.
+        assert_eq!(outcome.sequence, 2);
+        assert_eq!(outcome.signer_pubkey.len(), 64, "the signing key identifies itself");
         assert_eq!(engine.sign_calls(), 2);
         // The signed surface is now current, so there is nothing left to review,
         // and the revision moved past everything a client was holding.

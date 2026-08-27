@@ -200,11 +200,8 @@ impl symbol_gate_web::engine::Engine for SharedEngine {
     fn save_presets(&self, presets: &[symbol_gate_web::engine::FeedbackPreset]) -> symbol_gate_core::Result<Vec<symbol_gate_web::engine::FeedbackPreset>> {
         self.0.save_presets(presets)
     }
-    fn prepare_sign(&self, baseline: bool, policy: bool) -> symbol_gate_core::Result<symbol_gate_web::engine::UnsignedEvent> {
-        self.0.prepare_sign(baseline, policy)
-    }
-    fn complete_sign(&self, event: &symbol_gate_web::engine::SignedEvent) -> symbol_gate_core::Result<symbol_gate_web::engine::EngineSignOutcome> {
-        self.0.complete_sign(event)
+    fn sign(&self, event: &symbol_gate_web::engine::SignedEvent, baseline: bool, policy: bool) -> symbol_gate_core::Result<symbol_gate_web::engine::EngineSignOutcome> {
+        self.0.sign(event, baseline, policy)
     }
 }
 
@@ -473,42 +470,238 @@ fn a_blocked_engine_serves_a_blocking_screen_and_refuses_every_mutation() {
 // ---------------------------------------------------------------------------
 // Signing
 // ---------------------------------------------------------------------------
+//
+// Signing is one round trip and the browser composes what it signs. So these
+// tests do what the browser does: read `GET /session`, build the approval
+// statement out of it, sign that with a real key, and post it. Nothing is
+// borrowed from the server about *what* to sign — that is the whole property
+// under test, because a statement the server dictated would be a statement the
+// reviewer could not check.
+
+/// A deterministic Nostr key, so the suite needs no external tool.
+fn test_key() -> k256::schnorr::SigningKey {
+    let mut bytes = [11u8; 32];
+    bytes[0] = 0x01;
+    k256::schnorr::SigningKey::from_bytes(&bytes.into()).expect("valid scalar")
+}
+
+/// Build the approval statement from a `GET /session` body, as the page does.
+///
+/// Every value here comes off the wire. The material is read out of `nodes`,
+/// which is what the page renders from, so what gets signed is what a reviewer
+/// looking at that page was shown.
+fn statement_from_session(session: &serde_json::Value) -> String {
+    let view = &session["session"];
+    let nodes = view["nodes"].as_array().expect("nodes");
+
+    let mut approved: Vec<serde_json::Value> = view["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter(|item| item["decision"] == "approved")
+        .map(|item| {
+            let key = item["symbol_key"].as_str().expect("symbol_key");
+            let node = nodes
+                .iter()
+                .find(|node| node["key"] == key)
+                .unwrap_or_else(|| panic!("no row for reviewable item {key}"));
+            let mut entry = serde_json::json!({
+                "key": key,
+                "name": node["name"],
+                "kind": node["kind"],
+                "operation": item["operation"],
+                "shape": statement_shape(&node["shape"]),
+            });
+            if !node["summary"].is_null() {
+                entry["summary"] = node["summary"].clone();
+            }
+            entry
+        })
+        .collect();
+    approved.sort_by(|a, b| a["key"].as_str().unwrap().cmp(b["key"].as_str().unwrap()));
+
+    let mut statement = serde_json::json!({
+        "format_version": 1,
+        "repository_id": view["repository"]["id"],
+        "approval_kind": view["mode"],
+        "policy_sha256": view["policy"]["digest"],
+        "surface_sha256": view["surface_digest"],
+        "sequence": view["approval"]["next_sequence"],
+        "approved": approved,
+    });
+    let previous = &view["approval"]["previous_surface_digest"];
+    if !previous.is_null() {
+        statement["previous_surface_sha256"] = previous.clone();
+    }
+
+    String::from_utf8(
+        symbol_gate_core::canonical::to_canonical_indented_bytes(&statement)
+            .expect("a statement canonicalizes"),
+    )
+    .expect("canonical JSON is UTF-8")
+}
+
+/// The canonical spelling of a wire shape.
+///
+/// The wire makes `modifiers` and `bounds` always-present arrays for the
+/// renderer's convenience; the canonical form omits them when empty, so that an
+/// empty list cannot alter a digest. The page has to undo that convenience
+/// before it signs.
+fn statement_shape(shape: &serde_json::Value) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    out.insert("form".into(), shape["form"].clone());
+    for field in ["declared_type", "return_type", "payload", "default_value"] {
+        if !shape[field].is_null() {
+            out.insert(field.into(), shape[field].clone());
+        }
+    }
+    for field in ["modifiers", "bounds"] {
+        let values = shape[field].as_array().cloned().unwrap_or_default();
+        if !values.is_empty() {
+            out.insert(field.into(), serde_json::Value::Array(values));
+        }
+    }
+    serde_json::Value::Object(out)
+}
+
+/// Sign one statement the way a NIP-07 extension would, and render the request.
+fn sign_request(repository_id: &str, revision: u64, content: &str, baseline: bool) -> String {
+    let key = test_key();
+    let pubkey = hex::encode(key.verifying_key().to_bytes());
+    let unsigned =
+        symbol_gate_core::nostr::UnsignedEvent::approval(repository_id, content, 1_735_689_600);
+    let id = unsigned.id_for(&pubkey);
+    let sig = key
+        .sign_raw(&hex::decode(&id).expect("hex id"), &[0u8; 32])
+        .expect("signs");
+    let event = serde_json::json!({
+        "id": id,
+        "pubkey": pubkey,
+        "kind": unsigned.kind,
+        "created_at": unsigned.created_at,
+        "tags": unsigned.tags,
+        "content": content,
+        "sig": hex::encode(sig.to_bytes()),
+    });
+    serde_json::json!({
+        "session_revision": revision,
+        "event": event,
+        "accept_baseline": baseline,
+        "accept_policy_change": false,
+    })
+    .to_string()
+}
+
+/// The session must carry everything the statement needs, or the page cannot
+/// compose one and signing goes back to trusting whatever the server hands out.
+#[test]
+fn the_session_carries_everything_needed_to_compose_the_statement() {
+    let harness = Harness::start(FakeEngine::change_repository());
+    harness.engine.approve_all().expect("approves");
+
+    let composed = statement_from_session(&harness.session());
+    assert_eq!(
+        composed,
+        harness.engine.statement_to_sign(),
+        "the wire session does not determine the statement the engine expects"
+    );
+    // And it is readable: the symbols are in it by name and description, not
+    // as a digest a person cannot check.
+    assert!(composed.contains("\"name\": \"Session\""), "{composed}");
+    assert!(composed.contains("\"summary\": \"The reviewer's session, rewritten.\""), "{composed}");
+}
 
 #[test]
-fn signing_a_pending_session_is_refused_and_issues_no_event() {
+fn a_signed_session_stores_the_approval() {
     let harness = Harness::start(FakeEngine::change_repository());
-    let revision = harness.session()["session"]["revision"].as_u64().expect("revision");
+    harness.engine.approve_all().expect("approves");
 
-    let response = harness.post(
-        "/api/v1/sign/prepare",
-        &format!(
-            r#"{{"session_revision":{revision},"accept_baseline":false,"accept_policy_change":false}}"#
-        ),
-    );
+    let session = harness.session();
+    let revision = session["session"]["revision"].as_u64().expect("revision");
+    let repository = session["session"]["repository"]["id"].as_str().expect("id").to_string();
+    let body = sign_request(&repository, revision, &statement_from_session(&session), false);
+
+    let response = harness.post("/api/v1/sign", &body);
+    assert_eq!(response.status, 200, "{}", response.body);
+    let parsed: serde_json::Value = serde_json::from_str(&response.body).expect("json");
+    assert_eq!(parsed["state"], "signed", "{}", response.body);
+    assert!(harness.engine.last_sign_outcome().is_some(), "nothing was stored");
+}
+
+#[test]
+fn signing_a_pending_session_is_refused_and_stores_nothing() {
+    let harness = Harness::start(FakeEngine::change_repository());
+    let session = harness.session();
+    let revision = session["session"]["revision"].as_u64().expect("revision");
+    let repository = session["session"]["repository"]["id"].as_str().expect("id").to_string();
+
+    // A statement over no approved symbols at all: the reviewer signed nothing,
+    // which is exactly what an undecided session has to offer.
+    let body = sign_request(&repository, revision, &statement_from_session(&session), false);
+    let response = harness.post("/api/v1/sign", &body);
     assert_eq!(response.status, 200, "{}", response.body);
     let parsed: serde_json::Value = serde_json::from_str(&response.body).expect("json");
     assert_eq!(parsed["state"], "blocked", "{}", response.body);
-    assert!(parsed["unsigned_event"].is_null(), "an event was issued for a pending session");
+    assert!(harness.engine.last_sign_outcome().is_none(), "a pending session was stored");
 }
 
-/// The property that makes browser-side signing safe: the server signs nothing
-/// it did not ask for. A browser that could choose the bytes being signed could
-/// approve a surface nobody reviewed.
+/// The finding this whole design exists to produce.
+///
+/// The signature is genuine and the key is whatever the reviewer's is; only the
+/// material differs from what the repository holds. That is not a protocol
+/// error to retry — it is someone having read one thing and the repository
+/// containing another — so it comes back named.
 #[test]
-fn completing_with_an_event_the_server_never_issued_is_refused() {
+fn signing_material_the_repository_does_not_contain_is_reported_as_a_mismatch() {
     let harness = Harness::start(FakeEngine::change_repository());
+    harness.engine.approve_all().expect("approves");
+
+    let session = harness.session();
+    let revision = session["session"]["revision"].as_u64().expect("revision");
+    let repository = session["session"]["repository"]["id"].as_str().expect("id").to_string();
+
+    // One summary substituted between what was displayed and what is declared.
+    let mut statement: serde_json::Value =
+        serde_json::from_str(&statement_from_session(&session)).expect("statement json");
+    statement["approved"][0]["summary"] =
+        serde_json::json!("Something the repository never said.");
+    let substituted = String::from_utf8(
+        symbol_gate_core::canonical::to_canonical_indented_bytes(&statement).expect("canonical"),
+    )
+    .expect("utf-8");
+
+    let response =
+        harness.post("/api/v1/sign", &sign_request(&repository, revision, &substituted, false));
+    assert_eq!(response.status, 200, "{}", response.body);
+    let parsed: serde_json::Value = serde_json::from_str(&response.body).expect("json");
+    assert_eq!(parsed["state"], "mismatch", "{}", response.body);
+    assert!(
+        !parsed["symbols"].as_array().expect("symbols").is_empty(),
+        "a mismatch that names no symbol tells the reviewer nothing: {}",
+        response.body
+    );
+    assert!(harness.engine.last_sign_outcome().is_none(), "a mismatch was stored");
+}
+
+/// An event whose signature does not verify is refused as a signature problem,
+/// never as a mismatch: the reviewer needs to know which of the two it is.
+#[test]
+fn an_event_with_an_invented_signature_is_refused() {
+    let harness = Harness::start(FakeEngine::change_repository());
+    harness.engine.approve_all().expect("approves");
     let revision = harness.session()["session"]["revision"].as_u64().expect("revision");
 
     let forged = format!(
-        r#"{{"session_revision":{revision},"event":{{"id":"{id}","pubkey":"{pk}","kind":29999,"created_at":1735689600,"tags":[["d","forged"]],"content":"whatever I like","sig":"{sig}"}}}}"#,
+        r#"{{"session_revision":{revision},"accept_baseline":false,"accept_policy_change":false,"event":{{"id":"{id}","pubkey":"{pk}","kind":29999,"created_at":1735689600,"tags":[["d","forged"],["symbol-gate","v1"]],"content":"whatever I like","sig":"{sig}"}}}}"#,
         id = "0".repeat(64),
         pk = "1".repeat(64),
         sig = "2".repeat(128),
     );
-    let response = harness.post("/api/v1/sign/complete", &forged);
+    let response = harness.post("/api/v1/sign", &forged);
     assert_eq!(response.status, 200, "{}", response.body);
     let parsed: serde_json::Value = serde_json::from_str(&response.body).expect("json");
     assert_eq!(parsed["state"], "signature_invalid", "{}", response.body);
+    assert!(harness.engine.last_sign_outcome().is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -539,8 +732,10 @@ fn no_response_body_carries_an_absolute_path() {
         harness.post("/api/v1/items/approve", &item_body),
         harness.post("/api/v1/rescan", "{}"),
         harness.post(
-            "/api/v1/sign/prepare",
-            r#"{"session_revision":1,"accept_baseline":false,"accept_policy_change":false}"#,
+            "/api/v1/sign",
+            r#"{"session_revision":1,"accept_baseline":false,"accept_policy_change":false,
+                "event":{"id":"aa","pubkey":"bb","kind":29999,"created_at":1,
+                         "tags":[["d","x"]],"content":"{}","sig":"cc"}}"#,
         ),
     ];
 

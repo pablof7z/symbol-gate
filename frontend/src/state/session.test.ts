@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ReviewApiClient } from "@/api/client";
-import { IncompatibleVersionError, StaleWriteError } from "@/api/errors";
+import { ApiError, IncompatibleVersionError, StaleWriteError } from "@/api/errors";
 import type {
   ConnectionState,
   EventStreamHandlers,
@@ -18,7 +18,10 @@ import type {
   SessionResponse,
   SessionView,
   Shape,
+  SignedEvent,
+  SignRequest,
   TreeNode,
+  UnsignedEvent,
 } from "@/api/types";
 
 import {
@@ -95,6 +98,7 @@ function session(overrides: Partial<SessionView> = {}): SessionView {
     mode: "change",
     revision: 4,
     surface_digest: "sha256:surface",
+    approval: { next_sequence: 2, previous_surface_digest: "sha256:previous" },
     policy: POLICY,
     readiness: readiness(),
     nodes: [],
@@ -200,10 +204,26 @@ let api: Api;
 let stream: Stream;
 let store: SessionStore;
 
+/**
+ * A stand-in for the reviewer's NIP-07 extension.
+ *
+ * The page composes the event and someone with a key signs it. There is no
+ * `window.nostr` under test, and there must not be a way to reach one from
+ * here: the injection point takes an event and returns a signature, never a
+ * key.
+ */
+const signedEvent = (event: UnsignedEvent): SignedEvent => ({
+  ...event,
+  id: "a".repeat(64),
+  pubkey: "b".repeat(64),
+  sig: "c".repeat(128),
+});
+
 function build(): SessionStore {
   return createSessionStore({
     api: api as unknown as ReviewApiClient,
     subscribe: stream.subscribe,
+    sign: (event) => Promise.resolve({ kind: "signed", event: signedEvent(event) }),
   });
 }
 
@@ -735,18 +755,74 @@ describe("signing", () => {
     });
 
     await store.sign();
-    expect(api.sign).toHaveBeenCalledWith({
-      session_revision: 11,
-      accept_baseline: false,
-      accept_policy_change: false,
-    });
+    expect(api.sign).toHaveBeenCalledWith(
+      expect.objectContaining({
+        session_revision: 11,
+        accept_baseline: false,
+        accept_policy_change: false,
+      }),
+    );
 
     await store.sign({ acceptBaseline: true, acceptPolicyChange: true });
-    expect(api.sign).toHaveBeenLastCalledWith({
-      session_revision: 11,
-      accept_baseline: true,
-      accept_policy_change: true,
+    expect(api.sign).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        session_revision: 11,
+        accept_baseline: true,
+        accept_policy_change: true,
+      }),
+    );
+  });
+
+  /**
+   * The property the whole redesign turns on: what travels to the server is the
+   * material the reviewer read, not a digest of it.
+   */
+  it("signs the reviewed material itself, not a digest of it", async () => {
+    api.sign.mockResolvedValue({
+      state: "signature_invalid",
+      message: "the event did not verify",
     });
+
+    await store.sign();
+
+    const request = api.sign.mock.calls[0]?.[0] as SignRequest;
+    expect(request.event.kind).toBe(29999);
+    expect(request.event.tags).toContainEqual(["symbol-gate", "v1"]);
+
+    const statement = JSON.parse(request.event.content) as {
+      approved: { key: string; name: string; summary?: string }[];
+      surface_sha256: string;
+      sequence: number;
+    };
+    // The approved symbol is in the signed bytes by name and description.
+    expect(statement.approved).toHaveLength(1);
+    expect(statement.approved[0]?.key).toBe("a");
+    expect(statement.approved[0]?.name).toBeTypeOf("string");
+    expect(statement.sequence).toBe(2);
+    expect(statement.surface_sha256).toBe("sha256:surface");
+    // And it is legible: the content is indented, not one minified line.
+    expect(request.event.content).toContain("\n  \"approved\": [");
+  });
+
+  /** No extension, no signature, and nothing sent. */
+  it("stops before the network when there is no signer", async () => {
+    api.sign.mockClear();
+    const alone = createSessionStore({
+      api: api as unknown as ReviewApiClient,
+      subscribe: stream.subscribe,
+      sign: () => Promise.resolve({ kind: "unavailable" }),
+    });
+    alone.start();
+    await vi.waitFor(() => {
+      expect(alone.getState().loading).toBe(false);
+    });
+
+    const outcome = await alone.sign();
+
+    expect(outcome.kind).toBe("failed");
+    expect(api.sign).not.toHaveBeenCalled();
+    expect(alone.getState().signing).toMatchObject({ kind: "failed" });
+    alone.stop();
   });
 
   it("records each outcome and refetches, because /sign always rescans", async () => {
@@ -788,16 +864,42 @@ describe("signing", () => {
     });
   });
 
-  it("records a stale sign result without touching decisions", async () => {
+  /**
+   * The finding, kept as a finding.
+   *
+   * A signature that is genuine over material the repository does not contain
+   * is what this application exists to catch, so the symbols responsible are
+   * kept rather than collapsed into a generic failure.
+   */
+  it("keeps a mismatch and the symbols responsible", async () => {
     api.sign.mockResolvedValue({
-      state: "stale",
-      revision: 13,
-      message: "The work changed during the final rescan.",
+      state: "mismatch",
+      message: "what was signed is not what this repository contains",
+      symbols: ["a"],
     });
 
     await store.sign();
 
-    expect(store.getState().signing).toMatchObject({ kind: "stale", revision: 13 });
+    expect(store.getState().signing).toEqual({
+      kind: "mismatch",
+      message: "what was signed is not what this repository contains",
+      symbols: ["a"],
+    });
+    const phase = store.getState().phase;
+    expect(phase.kind === "ready" && phase.session.items[0]?.decision).toBe("approved");
+  });
+
+  it("refetches after a stale sign without touching decisions", async () => {
+    api.sign.mockRejectedValue(
+      new ApiError("session_stale", "The work changed during the final rescan."),
+    );
+
+    const outcome = await store.sign();
+
+    expect(outcome.kind).toBe("failed");
+    expect(store.getState().signing).toMatchObject({ kind: "failed" });
+    // The page re-read, exactly as a stale approve makes it.
+    expect(api.getSession).toHaveBeenCalledTimes(2);
     const phase = store.getState().phase;
     expect(phase.kind === "ready" && phase.session.items[0]?.decision).toBe("approved");
   });

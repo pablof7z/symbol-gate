@@ -567,15 +567,11 @@ function symbolFacts(
     );
   }
 
-  // In the projection every named parameter is its own row, so the count is
-  // already on screen.
-  if (!inProjection && shape.arity !== undefined && !changedFields.has("shape.arity")) {
-    rows.push(
-      <FactRow key="arity" label="parameter count">
-        <span className="font-mono">{String(shape.arity)}</span>
-      </FactRow>,
-    );
-  }
+  // A callable carries no parameter count. Any parent field derived from its
+  // children would make adding one parameter produce two review items — the
+  // parameter and the callable — which is the redundant parent approval the
+  // child-independent design exists to prevent. The parameter rows are the
+  // record, and in the projection every one of them is already on screen.
 
   return rows;
 }

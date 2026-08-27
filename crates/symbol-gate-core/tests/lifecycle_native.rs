@@ -347,6 +347,7 @@ fn sign_and_store(
         &scan.surface_digest,
         previous,
         None,
+        Vec::new(),
     );
     let bytes = statement.signing_bytes().expect("statement bytes");
     let json = String::from_utf8(bytes.clone()).expect("canonical JSON is UTF-8");
@@ -474,6 +475,7 @@ fn baseline_session_is_every_symbol_and_nothing_is_approved_yet() {
         &scan.surface_digest,
         None,
         None,
+        Vec::new(),
     );
     assert_eq!(statement.approval_kind, ApprovalKind::Baseline);
     assert_eq!(statement.sequence, 1);

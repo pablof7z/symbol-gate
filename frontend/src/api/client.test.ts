@@ -9,6 +9,7 @@ import {
 } from "./errors";
 
 import * as client from "./client";
+import type { SignedEvent } from "./types";
 
 interface FakeResponse {
   ok: boolean;
@@ -29,6 +30,22 @@ function errorResponse(status: number, code: string, message = "something happen
     { schema_version: 1, api_version: 1, error: { code, message, details: [] } },
     status,
   );
+}
+
+/** A signed event with the right shape; nothing here checks a signature. */
+function signedEvent(): SignedEvent {
+  return {
+    id: "a".repeat(64),
+    pubkey: "b".repeat(64),
+    kind: 29999,
+    created_at: 1_735_689_600,
+    tags: [
+      ["d", "sg-1"],
+      ["symbol-gate", "v1"],
+    ],
+    content: '{\n  "format_version": 1\n}',
+    sig: "c".repeat(128),
+  };
 }
 
 const OK_MUTATION = {
@@ -141,6 +158,7 @@ describe("request shape", () => {
         );
         return client.sign({
           session_revision: 3,
+          event: signedEvent(),
           accept_baseline: false,
           accept_policy_change: false,
         });
@@ -368,7 +386,12 @@ describe("retry policy", () => {
       () => client.savePresets([]),
       () => client.rescan(),
       () =>
-        client.sign({ session_revision: 1, accept_baseline: true, accept_policy_change: false }),
+        client.sign({
+          session_revision: 1,
+          event: signedEvent(),
+          accept_baseline: true,
+          accept_policy_change: false,
+        }),
     ];
 
     for (const run of mutations) {

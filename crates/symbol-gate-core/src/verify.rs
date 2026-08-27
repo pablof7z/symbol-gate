@@ -901,6 +901,11 @@ mod tests {
                 &scan.surface_digest,
                 None,
                 None,
+                // The attacker in finding E2 reviews nothing, so their statement
+                // records nothing as reviewed. An empty list is consistent with
+                // any surface, which is exactly why the surface digest is still
+                // the thing `verify` compares.
+                Vec::new(),
             );
             let statement_bytes = statement.signing_bytes().expect("statement canonicalizes");
             let unsigned = crate::nostr::UnsignedEvent::approval(

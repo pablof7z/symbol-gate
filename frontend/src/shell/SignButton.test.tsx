@@ -17,6 +17,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 
+import { ApiError } from "@/api/errors";
 import type { SessionResponse, SessionView, SignResult } from "@/api/types";
 import type { SessionStore } from "@/state/session";
 import { createSessionStore } from "@/state/session";
@@ -36,8 +37,13 @@ import {
   SignButton,
 } from "./SignButton";
 import { Toaster } from "./Toaster";
-import { createFakeEventStream, createFakeReviewApi, installPopperEnvironment } from "./testSupport";
-import type { FakeReviewApi } from "./testSupport";
+import {
+  createFakeEventStream,
+  createFakeReviewApi,
+  createFakeSigner,
+  installPopperEnvironment,
+} from "./testSupport";
+import type { FakeReviewApi, FakeSigner } from "./testSupport";
 
 const READY = readyToSign as SessionResponse;
 const NOT_READY = rustNip29 as SessionResponse;
@@ -70,21 +76,27 @@ interface Harness {
   store: SessionStore;
   api: FakeReviewApi;
   stream: ReturnType<typeof createFakeEventStream>;
+  signer: FakeSigner;
 }
 
 /** A started store in the `ready` phase, holding `response`. */
 async function mountStore(response: SessionResponse): Promise<Harness> {
   const api = createFakeReviewApi(response);
   const stream = createFakeEventStream();
+  // Every signing test needs a stand-in for the reviewer's extension: jsdom has
+  // no `window.nostr`, and without one every attempt would stop at "no
+  // extension" before it reached anything this file is about.
+  const signer = createFakeSigner();
   const store = createSessionStore({
     api,
     subscribe: stream.subscribe,
+    sign: signer.sign,
   });
   store.start();
   await waitFor(() => {
     expect(store.getState().phase.kind).not.toBe("loading");
   });
-  return { store, api, stream };
+  return { store, api, stream, signer };
 }
 
 function sessionOf(store: SessionStore): SessionView {
@@ -239,7 +251,7 @@ describe("SignButton", () => {
     const user = userEvent.setup();
     const { store, api } = await mountStore(READY);
     const revision = sessionOf(store).revision;
-    api.setSignResult({ state: "stale", revision: revision + 1, message: "The source moved." });
+    api.setSignFailure(new ApiError("session_stale", "The source moved."));
 
     render(<SignButton store={store} />);
     await user.click(signButton());
@@ -393,13 +405,15 @@ describe("SignButton", () => {
     const { store, api } = await mountStore(READY);
     const signedRevision = sessionOf(store).revision;
 
-    // The rescan produced different work: the replacement session is the one
-    // that still has undecided items.
-    api.setSignResult({
-      state: "stale",
-      revision: signedRevision + 1,
-      message: "The source changed while the session was being validated.",
-    });
+    // The rescan produced different work. That is the same 409 a stale approve
+    // gets — the client's view is out of date and the page must re-read — so it
+    // arrives as a rejected request rather than as a `SignResult`.
+    api.setSignFailure(
+      new ApiError(
+        "session_stale",
+        "The source changed while the session was being validated.",
+      ),
+    );
     api.setSession(NOT_READY);
 
     render(
@@ -411,7 +425,9 @@ describe("SignButton", () => {
     await user.click(signButton());
 
     await waitFor(() => {
-      expect(screen.getByText(/Signing stopped/)).toBeInTheDocument();
+      expect(
+        screen.getByText(/The source changed while the session was being validated./),
+      ).toBeInTheDocument();
     });
     // Exactly one signing request, made against the revision that was shown.
     expect(api.calls.sign).toHaveLength(1);

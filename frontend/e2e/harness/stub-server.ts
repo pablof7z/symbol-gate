@@ -485,16 +485,21 @@ class StubImpl implements StubServer {
   private sign(body: unknown, response: ServerResponse, record: RecordedRequest): void {
     const input = body as {
       session_revision: number;
+      event: { content: string };
       accept_baseline: boolean;
       accept_policy_change: boolean;
     };
 
+    // A stale sign is the same 409 a stale approve gets: the client's view is
+    // out of date and the page has to re-read.
     if (input.session_revision !== this.session.revision) {
-      this.sendJson(response, 200, {
-        state: "stale",
-        revision: this.session.revision,
-        message: "The review session moved before signing could start.",
-      } satisfies SignResult);
+      record.refusedWith = "session_stale";
+      this.sendError(
+        response,
+        409,
+        "session_stale",
+        "The review session moved before signing could start.",
+      );
       return;
     }
 
@@ -514,11 +519,12 @@ class StubImpl implements StubServer {
       const after = new Set(this.session.items.map((item) => item.digest));
       if (!sameSet(before, after)) {
         record.refusedWith = "session_stale";
-        this.sendJson(response, 200, {
-          state: "stale",
-          revision: this.session.revision,
-          message: "The source changed during the final rescan, so nothing was signed.",
-        } satisfies SignResult);
+        this.sendError(
+          response,
+          409,
+          "session_stale",
+          "The source changed during the final rescan, so nothing was signed.",
+        );
         this.announceSession("rescan");
         return;
       }
@@ -532,27 +538,51 @@ class StubImpl implements StubServer {
     const forced = this.#signOutcome;
     this.#signOutcome = null;
 
-    this.pushEvent("signing", { state: "started", message: "Invoking the configured signer." });
+    this.pushEvent("signing", { state: "started", message: "Checking the signed material." });
 
-    if (forced !== null && forced.state === "signer_failed") {
+    if (forced !== null && forced.state === "signature_invalid") {
       this.sendJson(response, 200, {
-        state: "signer_failed",
+        state: "signature_invalid",
         message: forced.message,
       } satisfies SignResult);
       this.pushEvent("signing", { state: "failed", message: forced.message });
       return;
     }
-    if (forced !== null && forced.state === "stale") {
+    if (forced !== null && forced.state === "signer_untrusted") {
       this.sendJson(response, 200, {
-        state: "stale",
-        revision: this.session.revision,
+        state: "signer_untrusted",
         message: forced.message,
       } satisfies SignResult);
+      this.pushEvent("signing", { state: "failed", message: forced.message });
+      return;
+    }
+    if (forced !== null && forced.state === "mismatch") {
+      this.sendJson(response, 200, {
+        state: "mismatch",
+        message: forced.message,
+        symbols: this.session.items.slice(0, 1).map((item) => item.symbol_key),
+      } satisfies SignResult);
+      this.pushEvent("signing", { state: "failed", message: forced.message });
       return;
     }
     if (forced !== null && forced.state === "blocked") {
       this.sendJson(response, 200, this.signBlocked(forced.message));
       return;
+    }
+
+    // What the reviewer signed must be the material this session holds. The
+    // stub checks the one thing it can: that the statement names the approved
+    // symbols by key rather than standing in for them with a digest.
+    for (const item of this.session.items) {
+      if (!input.event.content.includes(item.symbol_key)) {
+        this.sendJson(response, 200, {
+          state: "mismatch",
+          message: "The signed statement does not describe this repository's symbols.",
+          symbols: [item.symbol_key],
+        } satisfies SignResult);
+        this.pushEvent("signing", { state: "failed", message: "The signed material differs." });
+        return;
+      }
     }
 
     const surfaceDigest = this.session.view.surface_digest;
@@ -569,7 +599,7 @@ class StubImpl implements StubServer {
       state: "signed",
       surface_digest: surfaceDigest,
       sequence,
-      signer_hint: "offline signer",
+      signer_pubkey: "npub1stub",
       revision: this.session.revision,
     } satisfies SignResult);
     this.pushEvent("signing", { state: "succeeded", message: "The surface was signed." });
@@ -678,6 +708,8 @@ class StubImpl implements StubServer {
       source: node.presence === "removed" ? "approved" : "current",
       in_projection: true,
       item_id: node.item_id,
+      extended_documentation: node.extended_documentation,
+      doc_links: node.doc_links,
     };
   }
 
@@ -849,6 +881,7 @@ function emptySession(): SessionView {
     mode: "change",
     revision: 1,
     surface_digest: "",
+    approval: { next_sequence: 1, previous_surface_digest: null },
     policy: { digest: "", changed_since_signed: false, changed_fields: [] },
     readiness: {
       ready: false,

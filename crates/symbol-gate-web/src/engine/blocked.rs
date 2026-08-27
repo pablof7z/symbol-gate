@@ -22,7 +22,7 @@ use symbol_gate_core::{Error, Result};
 
 use super::{
     Engine, EngineNote, EngineSignOutcome, EngineSnapshot, FeedbackPreset, RepositoryIdentity,
-    SignedEvent, UnsignedEvent,
+    SignedEvent,
 };
 
 /// An [`Engine`] that reports one opening failure and refuses everything else.
@@ -118,15 +118,12 @@ impl Engine for BlockedEngine {
         self.blocked()
     }
 
-    fn prepare_sign(
+    fn sign(
         &self,
+        _event: &SignedEvent,
         _allow_baseline: bool,
         _allow_policy_change: bool,
-    ) -> Result<UnsignedEvent> {
-        self.blocked()
-    }
-
-    fn complete_sign(&self, _event: &SignedEvent) -> Result<EngineSignOutcome> {
+    ) -> Result<EngineSignOutcome> {
         self.blocked()
     }
 }
@@ -135,6 +132,19 @@ impl Engine for BlockedEngine {
 mod tests {
     use super::*;
     use symbol_gate_core::ErrorCode;
+
+    /// Any well-formed signed event: a blocked repository never looks at one.
+    fn signed_event() -> SignedEvent {
+        SignedEvent {
+            id: "0".repeat(64),
+            pubkey: "1".repeat(64),
+            kind: 29999,
+            created_at: 1_735_689_600,
+            tags: vec![vec!["d".into(), "sg-fake".into()]],
+            content: "{}".into(),
+            sig: "2".repeat(128),
+        }
+    }
 
     fn blocked() -> BlockedEngine {
         BlockedEngine::new(
@@ -170,7 +180,7 @@ mod tests {
             engine.write_note(&key, "body", None).unwrap_err(),
             engine.presets().unwrap_err(),
             engine.save_presets(&[]).unwrap_err(),
-            engine.prepare_sign(true, true).unwrap_err(),
+            engine.sign(&signed_event(), true, true).unwrap_err(),
         ] {
             assert_eq!(err.code, ErrorCode::PolicyInvalid);
             assert_eq!(err.message, "policy declares no extractors");

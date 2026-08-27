@@ -226,8 +226,37 @@ fn doc_block_is_closing_fence(line: &str, open_len: usize, open_ch: char) -> boo
 pub fn to_canonical_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     let raw = serde_json::to_value(value)?;
     let mut out = String::new();
-    write_canonical(&raw, &mut out)?;
+    write_canonical(&raw, &mut out, None, 0)?;
     Ok(out.into_bytes())
+}
+
+/// Spaces one nesting level adds to indented canonical JSON.
+const INDENT_WIDTH: usize = 2;
+
+/// Serialize a value to canonical JSON bytes a person can read.
+///
+/// Byte-for-byte the same rules as [`to_canonical_bytes`] — members sorted by
+/// UTF-16 code unit, integers only, the same string escaping — with two-space
+/// indentation and LF line breaks added. Indentation is a pure function of
+/// nesting depth, so the same value still produces the same bytes on every
+/// machine and the result is exactly as signable as the minified form.
+///
+/// Used for the approval statement, and only for it. The statement is the
+/// document a reviewer reads in their signer's prompt before committing a key
+/// to it, so it is the one canonical artifact whose legibility is part of what
+/// it is for. Everything that is hashed rather than read — the surface, the
+/// policy projection, the review session — stays minified, where whitespace
+/// would be bytes nobody ever looks at.
+pub fn to_canonical_indented_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    let raw = serde_json::to_value(value)?;
+    let mut out = String::new();
+    write_canonical(&raw, &mut out, Some(INDENT_WIDTH), 0)?;
+    Ok(out.into_bytes())
+}
+
+/// Serialize a value to an indented canonical JSON string.
+pub fn to_canonical_indented_string<T: Serialize>(value: &T) -> Result<String> {
+    Ok(String::from_utf8(to_canonical_indented_bytes(value)?).expect("canonical JSON is UTF-8"))
 }
 
 /// Serialize a value to a canonical JSON string.
@@ -254,7 +283,40 @@ pub fn digest_of<T: Serialize>(value: &T) -> Result<String> {
     Ok(canonicalize_and_digest(value)?.1)
 }
 
-fn write_canonical(value: &serde_json::Value, out: &mut String) -> Result<()> {
+/// Write one canonical JSON value.
+///
+/// `indent` is `None` for the minified form and `Some(width)` for the indented
+/// one; `depth` is the current nesting level. The two forms differ only in
+/// insignificant whitespace, so member order, number rendering, and string
+/// escaping are decided in exactly one place and cannot drift apart.
+fn write_canonical(
+    value: &serde_json::Value,
+    out: &mut String,
+    indent: Option<usize>,
+    depth: usize,
+) -> Result<()> {
+    // An empty array or object is `[]` / `{}` in both forms: a line break around
+    // nothing is whitespace with no content to separate.
+    let open = |out: &mut String, empty: bool| {
+        if let (Some(width), false) = (indent, empty) {
+            out.push('\n');
+            out.push_str(&" ".repeat(width * (depth + 1)));
+        }
+    };
+    let separate = |out: &mut String| {
+        out.push(',');
+        if let Some(width) = indent {
+            out.push('\n');
+            out.push_str(&" ".repeat(width * (depth + 1)));
+        }
+    };
+    let close = |out: &mut String, empty: bool| {
+        if let (Some(width), false) = (indent, empty) {
+            out.push('\n');
+            out.push_str(&" ".repeat(width * depth));
+        }
+    };
+
     match value {
         serde_json::Value::Null => out.push_str("null"),
         serde_json::Value::Bool(true) => out.push_str("true"),
@@ -274,26 +336,33 @@ fn write_canonical(value: &serde_json::Value, out: &mut String) -> Result<()> {
         serde_json::Value::String(s) => write_canonical_string(s, out),
         serde_json::Value::Array(items) => {
             out.push('[');
+            open(out, items.is_empty());
             for (i, item) in items.iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    separate(out);
                 }
-                write_canonical(item, out)?;
+                write_canonical(item, out, indent, depth + 1)?;
             }
+            close(out, items.is_empty());
             out.push(']');
         }
         serde_json::Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
             keys.sort_by(|a, b| utf16_cmp(a, b));
             out.push('{');
+            open(out, keys.is_empty());
             for (i, key) in keys.iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    separate(out);
                 }
                 write_canonical_string(key, out);
                 out.push(':');
-                write_canonical(&map[*key], out)?;
+                if indent.is_some() {
+                    out.push(' ');
+                }
+                write_canonical(&map[*key], out, indent, depth + 1)?;
             }
+            close(out, keys.is_empty());
             out.push('}');
         }
     }
@@ -341,6 +410,49 @@ mod tests {
     fn object_keys_sort_by_utf16() {
         let value = serde_json::json!({ "b": 1, "a": 2, "\u{00e9}": 3, "Z": 4 });
         assert_eq!(to_canonical_string(&value).unwrap(), r#"{"Z":4,"a":2,"b":1,"é":3}"#);
+    }
+
+    /// The indented form is the minified form plus whitespace, and nothing else.
+    #[test]
+    fn indented_canonical_json_sorts_and_escapes_identically() {
+        let value = serde_json::json!({
+            "b": [1, 2],
+            "a": { "z": "x\ty", "\u{00e9}": null },
+            "empty_object": {},
+            "empty_array": [],
+        });
+        assert_eq!(
+            to_canonical_indented_string(&value).unwrap(),
+            concat!(
+                "{\n",
+                "  \"a\": {\n",
+                "    \"z\": \"x\\ty\",\n",
+                "    \"\u{00e9}\": null\n",
+                "  },\n",
+                "  \"b\": [\n",
+                "    1,\n",
+                "    2\n",
+                "  ],\n",
+                "  \"empty_array\": [],\n",
+                "  \"empty_object\": {}\n",
+                "}"
+            )
+        );
+        // Same document, same members, same order — only whitespace differs.
+        let minified: serde_json::Value =
+            serde_json::from_str(&to_canonical_indented_string(&value).unwrap()).unwrap();
+        assert_eq!(to_canonical_string(&minified).unwrap(), to_canonical_string(&value).unwrap());
+    }
+
+    /// A scalar has no nesting, so the two forms coincide.
+    #[test]
+    fn indented_scalars_are_unchanged() {
+        for value in [serde_json::json!(1), serde_json::json!("a"), serde_json::json!(null)] {
+            assert_eq!(
+                to_canonical_indented_string(&value).unwrap(),
+                to_canonical_string(&value).unwrap()
+            );
+        }
     }
 
     #[test]

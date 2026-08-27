@@ -320,6 +320,7 @@ impl Repo {
             &result.surface_digest,
             previous.as_ref(),
             Some("adversarial-test"),
+            Vec::new(),
         );
         let bytes = statement.signing_bytes().expect("canonical statement");
         let event = sign_statement(keys, &policy.repository_id, &bytes);
@@ -998,6 +999,7 @@ fn case_14_a_self_consistent_unsigned_approval_tree_is_refused() {
         &result.surface_digest,
         None,
         Some("attacker"),
+        Vec::new(),
     );
     let bytes = statement.signing_bytes().unwrap();
     let event = sign_statement(&lab.attacker, "sg-forged-tree", &bytes);

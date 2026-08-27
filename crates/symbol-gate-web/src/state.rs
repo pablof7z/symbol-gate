@@ -391,6 +391,14 @@ fn session_view(
         mode: snapshot.session.approval_kind.into(),
         revision: snapshot.session.revision,
         surface_digest: snapshot.session.current_surface_digest.clone(),
+        // Where the next signature sits in the approval history. The browser
+        // composes the statement it signs, and these two values are the only
+        // parts of that statement that come from stored approval evidence
+        // rather than from the session itself.
+        approval: wire::ApprovalState {
+            next_sequence: snapshot.next_sequence,
+            previous_surface_digest: snapshot.session.previous_surface_digest.clone(),
+        },
         policy: policy_state(snapshot),
         readiness: wire::Readiness::from_core(&snapshot.session.readiness()),
         nodes,

@@ -28,6 +28,7 @@ import type {
   SessionResponse,
   SessionView,
   Shape,
+  SignedEvent,
   SignRequest,
   SignResult,
   SymbolView,
@@ -82,8 +83,8 @@ function _narrowSignResult(result: SignResult): string {
       return result.surface_digest;
     case "blocked":
       return result.readiness.blocking_reason ?? result.message;
-    case "stale":
-      return result.message;
+    case "mismatch":
+      return result.symbols.join(", ");
     case "signer_untrusted":
       return result.message;
     case "signature_invalid":
@@ -160,7 +161,6 @@ const _fullShape: Shape = {
   return_type: "Result<()>",
   payload: "(u8)",
   default_value: "0",
-  arity: 2,
   modifiers: ["async"],
   bounds: ["Send"],
 };
@@ -246,6 +246,7 @@ const _session: SessionView = {
   mode: "change",
   revision: 7,
   surface_digest: "aaa",
+  approval: { next_sequence: 4, previous_surface_digest: "999" },
   policy: { digest: "bbb", changed_since_signed: false, changed_fields: [] },
   readiness: _readyReadiness,
   nodes: [_contextRow, _reviewableRow],
@@ -343,7 +344,11 @@ const _signBlocked: SignResult = {
   message: "the session is not ready to sign",
 };
 
-const _signStale: SignResult = { state: "stale", revision: 12, message: "the work changed" };
+const _signMismatch: SignResult = {
+  state: "mismatch",
+  message: "what was signed is not what this repository contains",
+  symbols: ["rust::mod:auth/fn:check"],
+};
 
 const _signerUntrusted: SignResult = {
   state: "signer_untrusted",
@@ -395,8 +400,23 @@ const _updateNote: NotesSave = { ..._createNote, base_revision: "deadbeef" };
 
 const _savePresets: PresetsSave = { presets: [{ id: "p1", text: "Name the unit." }] };
 
+/** A signed event, exactly as a NIP-07 extension returns one. */
+const _signedEvent: SignedEvent = {
+  id: "a".repeat(64),
+  pubkey: "b".repeat(64),
+  kind: 29999,
+  created_at: 1_735_689_600,
+  tags: [
+    ["d", "repo-1"],
+    ["symbol-gate", "v1"],
+  ],
+  content: '{\n  "format_version": 1\n}',
+  sig: "c".repeat(128),
+};
+
 const _sign: SignRequest = {
   session_revision: 4,
+  event: _signedEvent,
   accept_baseline: false,
   accept_policy_change: false,
 };
@@ -410,6 +430,7 @@ const _policyChanged: PolicyState = {
 
 const _signAcceptingPolicy: SignRequest = {
   session_revision: 4,
+  event: _signedEvent,
   accept_baseline: false,
   accept_policy_change: true,
 };
@@ -455,7 +476,8 @@ export type _TypeChecks = [
   typeof _replacedMutation,
   typeof _signed,
   typeof _signBlocked,
-  typeof _signStale,
+  typeof _signMismatch,
+  typeof _signedEvent,
   typeof _signerUntrusted,
   typeof _signatureInvalid,
   typeof _presets,

@@ -107,6 +107,9 @@ function sessionResponse() {
       mode: state.mode,
       revision: state.revision,
       surface_digest: state.surface_digest,
+      // The page composes the statement it signs, and these two values are the
+      // only parts of it that come from stored approval evidence.
+      approval: initial.approval ?? { next_sequence: 1, previous_surface_digest: null },
       policy: state.policy,
       readiness: computeReadiness(),
       nodes: state.nodes,
@@ -317,7 +320,7 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === "POST" && (p === "/api/v1/sign" || p === "/api/v1/sign/complete")) {
+  if (req.method === "POST" && p === "/api/v1/sign") {
     sendJson(res, 200, {
       state: "blocked",
       readiness: computeReadiness(),

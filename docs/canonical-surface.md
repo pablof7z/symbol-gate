@@ -800,28 +800,48 @@ version changes the digest and requires a new human approval.
 ### `.symbol-gate/approved/statement.json`
 
 The exact bytes the secret key signs, carried verbatim as the signing event's
-`content`. Canonical JSON, format version 1. This is
-the real baseline statement from that fixture scan, as stored — one line, no
-whitespace:
+`content`. Canonical JSON, format version 1 — and, alone among Symbol Gate's
+canonical artifacts, **indented**, because this is the one document a person
+reads before committing a key to it.
 
-```json
-{"approval_kind":"baseline","format_version":1,"policy_sha256":"ddd6b8f3ec52a6167ce46d820fb420952991b3e5e40677df9d3f33ac25066670","repository_id":"sg-5e84dd416d245ebd6ced0448452f0136","sequence":1,"signer_hint":"SHA256:sEX48SstAAhSS++ePj1n4p+TeNkMeyzYvuEg+QRurd8","surface_sha256":"f7d901067c47050def386b88c481226a314c9051f32cc92895945ee894c24e02"}
-```
+**It carries the reviewed material, not only digests of it.** One entry per
+symbol the reviewer approved, with that symbol's canonical key, name, kind,
+declaration shape, and description. A statement that said only
+`surface_sha256: a3f2…` would ask a person to sign sixty-four characters nobody
+can check by eye; the digests are still here, and still bind the whole surface,
+but what they bind is now also written out in words beside them.
 
-The next approval on that repository would be a change, indented here for reading:
+A change statement, with one approved symbol shown:
 
 ```json
 {
-  "format_version": 1,
-  "repository_id": "sg-5e84dd416d245ebd6ced0448452f0136",
   "approval_kind": "change",
+  "approved": [
+    {
+      "key": "rust::pkg:nmp/mod:relay/struct:RelayUrl",
+      "kind": "struct",
+      "name": "RelayUrl",
+      "operation": "changed",
+      "shape": {
+        "form": "type_decl"
+      },
+      "summary": "A validated relay endpoint."
+    }
+  ],
+  "format_version": 1,
   "policy_sha256": "ddd6b8f3ec52a6167ce46d820fb420952991b3e5e40677df9d3f33ac25066670",
-  "surface_sha256": "348653072eea3c22b168bf957aa948c34f0e346aa63613c13625bd8fdac11e11",
   "previous_surface_sha256": "f7d901067c47050def386b88c481226a314c9051f32cc92895945ee894c24e02",
+  "repository_id": "sg-5e84dd416d245ebd6ced0448452f0136",
   "sequence": 2,
-  "signer_hint": "SHA256:sEX48SstAAhSS++ePj1n4p+TeNkMeyzYvuEg+QRurd8"
+  "surface_sha256": "348653072eea3c22b168bf957aa948c34f0e346aa63613c13625bd8fdac11e11"
 }
 ```
+
+A baseline is the same document with `approval_kind: "baseline"`, `sequence: 1`,
+no `previous_surface_sha256`, and one `approved` entry per symbol in the
+repository — which for a repository of any size is the bulk of the file. That is
+the intended cost: hundreds of kilobytes of readable JSON is acceptable, and
+blind signing is not.
 
 | Field | Meaning |
 | --- | --- |
@@ -832,11 +852,19 @@ The next approval on that repository would be a change, indented here for readin
 | `surface_sha256` | Digest of the canonical surface being approved. |
 | `previous_surface_sha256` | Digest of the surface this one succeeds. Absent for a baseline, required for a change — a baseline carrying one, or a change missing one, is `approval_evidence_invalid`. |
 | `sequence` | Monotonic, starting at 1 for the baseline. Informational for a plain verify; `verify --min-sequence` uses it to refuse a rollback to an older, still validly signed surface. |
-| `signer_hint` | Informational signer identity. **Carries no authority.** Verification consults the trusted key set, never this field. |
+| `signer_hint` | Informational signer identity, absent unless the signing client set one. **Carries no authority.** Verification consults the trusted key set, never this field. |
+| `approved` | The reviewed material: one entry per approved symbol, sorted by canonical key, strictly ascending. Each entry is `{key, name, kind, operation, shape, summary?}`, with `operation` one of `added`, `removed`, `changed`. |
 
 Digest fields must be exactly 64 lowercase hex characters. An uppercase digest is
 rejected rather than case-folded, because a digest that compares unequal to every
 digest Symbol Gate computes would turn a mismatch into a skipped check.
+
+`approved` must agree with the surface the statement approves: an added or
+changed entry must be declared in it, field for field, and a removed entry must
+be absent from it. Loading stored evidence checks this, so the words a person
+reads and the digest `verify` compares can never come apart. A statement whose
+entries describe declarations the surface does not contain is
+`approval_evidence_invalid`, naming the symbols.
 
 The bytes on disk must be *exactly* the canonical serialization of the value they
 decode to. A signature covers bytes, not a parsed structure: a file that

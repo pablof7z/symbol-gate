@@ -37,6 +37,14 @@ import {
   type SubscribeOptions,
   type EventStreamHandlers,
 } from "@/api/events";
+import {
+  approvalEvent,
+  signApproval,
+  NO_EXTENSION_MESSAGE,
+  type SignerOutcome,
+} from "@/api/nostr";
+import { statementJson } from "@/api/statement";
+import type { UnsignedEvent } from "@/api/types";
 import type {
   BlockingView,
   MutationResult,
@@ -117,7 +125,7 @@ export type SigningStatus =
       revision: number;
     }
   | { kind: "blocked"; readiness: Readiness; message: string }
-  | { kind: "stale"; revision: number; message: string }
+  | { kind: "mismatch"; message: string; symbols: string[] }
   | { kind: "failed"; message: string };
 
 /** Everything a component can read. One immutable object per change. */
@@ -516,6 +524,15 @@ export interface SessionStore extends SessionActions {
 export interface SessionStoreOptions {
   api?: ReviewApiClient;
   subscribe?: (handlers: EventStreamHandlers, options?: SubscribeOptions) => EventStreamSubscription;
+  /**
+   * How to obtain a signature over one approval event.
+   *
+   * Defaults to the reviewer's NIP-07 extension. Injected only by tests, and
+   * deliberately shaped as "hand this event to someone who has a key" rather
+   * than "give me a key": there is no path through this store by which a
+   * private key could reach it.
+   */
+  sign?: (event: UnsignedEvent) => Promise<SignerOutcome>;
 }
 
 const INITIAL_STATE: SessionStoreState = {
@@ -535,6 +552,7 @@ const INITIAL_STATE: SessionStoreState = {
 export function createSessionStore(options: SessionStoreOptions = {}): SessionStore {
   const api = options.api ?? reviewApi;
   const openStream = options.subscribe ?? subscribeToEvents;
+  const signer = options.sign ?? ((event: UnsignedEvent) => signApproval(event));
 
   let state: SessionStoreState = INITIAL_STATE;
   const listeners = new Set<() => void>();
@@ -865,10 +883,38 @@ export function createSessionStore(options: SessionStoreOptions = {}): SessionSt
       }
 
       setState({ signing: { kind: "in_progress" } });
+
+      // Compose what the reviewer signs from the session they are looking at.
+      // Not from anything the server hands out for the purpose: a statement the
+      // page passed through unread would put the reviewer back to committing a
+      // key to bytes nobody can check.
+      let unsigned: UnsignedEvent;
+      try {
+        unsigned = approvalEvent(session.repository.id, statementJson(session));
+      } catch (cause) {
+        // A session that cannot be turned into a statement is a broken session,
+        // not a signing failure. Nothing has been signed and nothing was sent.
+        const error = toApiError(cause);
+        setState({ signing: { kind: "failed", message: error.message } });
+        recordFailure(error);
+        return { kind: "failed", error };
+      }
+
+      const outcome = await signer(unsigned);
+      if (outcome.kind !== "signed") {
+        const message =
+          outcome.kind === "unavailable" ? NO_EXTENSION_MESSAGE : outcome.message;
+        // Nothing left this browser. Every review decision is untouched, and no
+        // approval evidence is claimed.
+        setState({ signing: { kind: "failed", message } });
+        return { kind: "failed", error: new ApiError("signature_invalid", message) };
+      }
+
       let result: SignResult;
       try {
         result = await api.sign({
           session_revision: session.revision,
+          event: outcome.event,
           accept_baseline: confirmations.acceptBaseline ?? false,
           accept_policy_change: confirmations.acceptPolicyChange ?? false,
         });
@@ -876,6 +922,7 @@ export function createSessionStore(options: SessionStoreOptions = {}): SessionSt
         const error = toApiError(cause);
         setState({ signing: { kind: "failed", message: error.message } });
         recordFailure(error);
+        await refresh();
         return { kind: "failed", error };
       }
 
@@ -896,9 +943,12 @@ export function createSessionStore(options: SessionStoreOptions = {}): SessionSt
             signing: { kind: "blocked", readiness: result.readiness, message: result.message },
           });
           break;
-        case "stale":
+        // Not a retry. The signature is genuine and the material is not this
+        // repository's, which is the finding the whole design exists to
+        // produce, so it is kept with the symbols that differ.
+        case "mismatch":
           setState({
-            signing: { kind: "stale", revision: result.revision, message: result.message },
+            signing: { kind: "mismatch", message: result.message, symbols: result.symbols },
           });
           break;
         // An untrusted key and an invalid signature are both failures to

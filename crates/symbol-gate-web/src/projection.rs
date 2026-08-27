@@ -642,6 +642,7 @@ mod tests {
             // Irrelevant to projection: the tree is built from the two surfaces
             // and the session, and a policy digest is neither.
             policy: crate::engine::PolicyStatus::default(),
+            next_sequence: 1,
             session: ReviewSession {
                 schema_version: 1,
                 repository_id: "repo".into(),

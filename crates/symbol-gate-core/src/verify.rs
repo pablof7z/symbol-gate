@@ -873,14 +873,10 @@ mod tests {
             .expect("write document");
         }
 
-        /// Generate an ed25519 key pair at `dir/name`, returning (private, public).
-        ///
-        /// `None` when this machine has no usable `ssh-keygen`, which skips the
-        /// test rather than failing it.
         /// A signing key plus a trust file naming its public half at `dir`.
         ///
-        /// Unlike the OpenSSH scheme this replaces, nothing external is needed,
-        /// so these tests no longer skip on any machine.
+        /// Deterministic and in-process: nothing external is needed, so these
+        /// tests never skip.
         fn keypair(&self, dir: &Path, name: &str) -> (k256::schnorr::SigningKey, PathBuf) {
             std::fs::create_dir_all(dir).expect("key dir");
             let key = test_key(name.len() as u8 + 0x20);

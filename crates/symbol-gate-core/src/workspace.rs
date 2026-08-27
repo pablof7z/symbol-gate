@@ -1123,16 +1123,11 @@ mod tests {
                 .with_user(self.user.clone())
         }
 
-        /// A signer over this fixture's ed25519 key, plus the trusted set
-        /// holding its public half. `None` when this machine has no usable
-        /// `ssh-keygen`.
-        ///
-        /// The key is generated once and reused, so two calls within one test
-        /// produce signatures the same trusted set accepts.
         /// An in-process signer over a deterministic key, plus the trust set
         /// that accepts it.
         ///
-        /// No external tool and no randomness, so this never skips.
+        /// No external tool and no randomness, so this never skips, and two
+        /// calls within one test produce signatures the same trust set accepts.
         fn signer(&self) -> Option<(Box<dyn Signer>, TrustedKeys)> {
             use k256::schnorr::SigningKey;
 

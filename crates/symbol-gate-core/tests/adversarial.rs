@@ -92,19 +92,12 @@ struct Repo {
 /// clock could move a surface digest, two runs of the same source would disagree.
 const CREATED_AT: u64 = 1_735_689_600;
 
-/// Build a lab. Unlike the OpenSSH scheme this replaces, nothing can be missing.
+/// Build a lab. Every key is deterministic and in-process, so nothing can be missing.
 fn lab() -> Lab {
     let dir = tempfile::tempdir().expect("temp dir");
     let approver = keygen(dir.path(), "approver", 0x11);
     let attacker = keygen(dir.path(), "attacker", 0x22);
     Lab { dir, approver, attacker }
-}
-
-/// Every test opens with this. It no longer skips: there is nothing to skip on.
-macro_rules! lab_or_skip {
-    () => {
-        lab()
-    };
 }
 
 fn keygen(base: &Path, name: &str, seed: u8) -> Keys {
@@ -484,7 +477,7 @@ fn flip_signature(event: &Event) -> Event {
 
 #[test]
 fn an_untouched_signed_repository_verifies() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "clean", "sg-clean");
 
     let outcome = repo.verify(&lab.approver.trusted).expect("clean repository verifies");
@@ -504,7 +497,7 @@ fn an_untouched_signed_repository_verifies() {
 
 #[test]
 fn case_01_editing_the_approved_surface_is_detected() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "surface-edit", "sg-surface-edit");
 
     let path = repo.paths.approved_surface();
@@ -523,7 +516,7 @@ fn case_01_editing_the_approved_surface_is_detected() {
 
 #[test]
 fn case_02_reserializing_the_approved_surface_is_detected() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "surface-pretty", "sg-surface-pretty");
 
     // Semantically identical, byte-wise different. The signature covers bytes.
@@ -541,7 +534,7 @@ fn case_02_reserializing_the_approved_surface_is_detected() {
 
 #[test]
 fn case_03_editing_the_statement_surface_digest_is_detected() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "statement-digest", "sg-statement-digest");
 
     let path = repo.paths.statement();
@@ -562,14 +555,13 @@ fn case_03_editing_the_statement_surface_digest_is_detected() {
 
 /// Editing `statement.json` alone splits it from the event that signs it.
 ///
-/// Under the OpenSSH scheme the statement file *was* the signed message, so this
-/// read as `SignatureInvalid`. The event now carries the statement in its
-/// `content`, so the two files must agree, and a divergence is evidence
-/// invalidity rather than a bad signature — the event itself is untouched and
-/// verifies perfectly. This check is what makes the pair a single unit.
+/// The event carries the statement in its `content`, so the two files must
+/// agree, and a divergence is evidence invalidity rather than a bad signature —
+/// the event itself is untouched and verifies perfectly. This check is what
+/// makes the pair a single unit.
 #[test]
 fn case_03b_editing_the_statement_policy_digest_splits_it_from_the_event() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "statement-policy", "sg-statement-policy");
 
     // Unlike the surface digest, this field is not cross-checked against a
@@ -597,12 +589,17 @@ fn case_03b_editing_the_statement_policy_digest_splits_it_from_the_event() {
 
 #[test]
 fn case_04_reserializing_the_statement_is_detected() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "statement-pretty", "sg-statement-pretty");
 
+    // The statement is signed in its indented canonical form, so the compact
+    // spelling of the same value is the re-serialization to try here: same
+    // document, different bytes, and the signature covers bytes.
     let path = repo.paths.statement();
     let value: serde_json::Value = serde_json::from_slice(&repo.read(&path)).unwrap();
-    repo.write(&path, &serde_json::to_vec_pretty(&value).unwrap());
+    let compact = serde_json::to_vec(&value).unwrap();
+    assert_ne!(compact, repo.read(&path), "the re-serialization must change the bytes");
+    repo.write(&path, &compact);
 
     let error = err(repo.verify(&lab.approver.trusted));
     assert_eq!(error.code, ErrorCode::ApprovalEvidenceInvalid);
@@ -611,7 +608,7 @@ fn case_04_reserializing_the_statement_is_detected() {
 
 #[test]
 fn case_05a_a_truncated_signature_is_invalid() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "sig-truncated", "sg-sig-truncated");
 
     let path = repo.paths.signature();
@@ -625,7 +622,7 @@ fn case_05a_a_truncated_signature_is_invalid() {
 
 #[test]
 fn case_05b_a_byte_flipped_signature_is_invalid() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "sig-flipped", "sg-sig-flipped");
 
     let original = stored_event(&repo);
@@ -641,13 +638,13 @@ fn case_05b_a_byte_flipped_signature_is_invalid() {
 
 #[test]
 fn case_05c_a_valid_signature_over_other_bytes_is_invalid() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "sig-swapped", "sg-sig-swapped");
 
     // The signature is genuine and the key is trusted; only the content moved.
     // Recomputing the id from the event's own fields is what catches this.
     let mut tampered = stored_event(&repo);
-    tampered.content = tampered.content.replace("\"sequence\":1", "\"sequence\":9");
+    tampered.content = tampered.content.replace("\"sequence\": 1", "\"sequence\": 9");
     assert_ne!(tampered.content, stored_event(&repo).content, "the edit must bite");
     store_event(&repo, &tampered);
 
@@ -658,7 +655,7 @@ fn case_05c_a_valid_signature_over_other_bytes_is_invalid() {
 
 #[test]
 fn case_06_deleting_any_one_evidence_file_is_invalid_not_unapproved() {
-    let lab = lab_or_skip!();
+    let lab = lab();
 
     for (name, pick) in [
         ("surface.json", 0usize),
@@ -688,7 +685,7 @@ fn case_06_deleting_any_one_evidence_file_is_invalid_not_unapproved() {
 
 #[test]
 fn case_07_a_second_key_signing_genuinely_is_untrusted() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "wrong-signer", "sg-wrong-signer");
 
     // The statement is untouched and entirely honest; only the signer changed.
@@ -710,7 +707,7 @@ fn case_07_a_second_key_signing_genuinely_is_untrusted() {
 
 #[test]
 fn case_08_a_repository_named_key_has_no_effect() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "named-key", "sg-named-key");
     let baseline = repo.verify(&lab.approver.trusted).expect("verifies before the attack");
 
@@ -745,12 +742,12 @@ fn case_08_a_repository_named_key_has_no_effect() {
 
 #[test]
 fn case_09a_an_event_of_another_kind_is_invalid() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "kind", "sg-kind");
 
     // The trusted key, the exact statement bytes, a real BIP-340 signature, a
     // correctly computed id — signed as an ordinary Nostr note. Cross-protocol
-    // reuse is the attack the kind and marker replace the SSH namespace to stop.
+    // reuse is the attack the kind and the marker tag exist to stop.
     let statement = repo.read(&repo.paths.statement());
     let content = String::from_utf8(statement).unwrap();
     let mut unsigned = UnsignedEvent::approval("sg-kind", &content, CREATED_AT);
@@ -769,7 +766,7 @@ fn case_09a_an_event_of_another_kind_is_invalid() {
 
 #[test]
 fn case_09b_an_event_without_the_marker_tag_is_invalid() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "marker", "sg-marker");
 
     // Right kind, right key, right content, genuinely signed — but nothing marks
@@ -788,7 +785,7 @@ fn case_09b_an_event_without_the_marker_tag_is_invalid() {
     assert!(error.message.contains(MARKER_VERSION), "{}", error.message);
 }
 
-/// A forged event id, which the Nostr scheme makes possible and the SSH one did not.
+/// A forged event id, which the stored event format makes possible.
 ///
 /// The id is the only thing the signature actually covers, and it arrives as
 /// attacker-controlled data in the file. If it were trusted rather than
@@ -796,7 +793,7 @@ fn case_09b_an_event_without_the_marker_tag_is_invalid() {
 /// and the whole scheme would collapse — so this is a permanent regression test.
 #[test]
 fn case_09c_a_forged_event_id_is_invalid() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "forged-id", "sg-forged-id");
 
     let honest = stored_event(&repo);
@@ -826,7 +823,7 @@ fn case_09c_a_forged_event_id_is_invalid() {
 /// catch this, so `verify` compares the two explicitly.
 #[test]
 fn case_09d_an_event_over_another_statement_is_refused() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "other-statement", "sg-other-statement");
 
     let mut other = ApprovedState::load(&repo.paths).unwrap().unwrap().statement;
@@ -848,7 +845,7 @@ fn case_09d_an_event_over_another_statement_is_refused() {
 
 #[test]
 fn case_10_evidence_from_another_repository_is_refused() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let source = Repo::signed(&lab, "repo-a", "sg-repo-a");
     let target = Repo::signed(&lab, "repo-b", "sg-repo-b");
 
@@ -874,7 +871,7 @@ fn case_10_evidence_from_another_repository_is_refused() {
 /// defense would silently rest on the statement field alone.
 #[test]
 fn case_10b_a_mislabelled_d_tag_is_refused_on_its_own() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "d-tag", "sg-d-tag");
 
     // Everything honest except the tag: same statement, same trusted key, a real
@@ -897,7 +894,7 @@ fn case_10b_a_mislabelled_d_tag_is_refused_on_its_own() {
 
 #[test]
 fn case_11_a_rollback_to_an_older_signed_surface_needs_min_sequence() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "rollback", "sg-rollback");
     let v1 = repo.snapshot();
 
@@ -929,7 +926,7 @@ fn case_11_a_rollback_to_an_older_signed_surface_needs_min_sequence() {
 
 #[test]
 fn case_12_old_evidence_against_new_source_is_a_surface_mismatch() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "half-rollback", "sg-half-rollback");
     let v1 = repo.snapshot();
 
@@ -956,7 +953,7 @@ fn case_12_old_evidence_against_new_source_is_a_surface_mismatch() {
 
 #[test]
 fn case_13_a_forged_scan_sidecar_is_ignored() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "sidecar", "sg-sidecar");
     let signed_digest = ApprovedState::load(&repo.paths)
         .unwrap()
@@ -987,7 +984,7 @@ fn case_13_a_forged_scan_sidecar_is_ignored() {
 
 #[test]
 fn case_14_a_self_consistent_unsigned_approval_tree_is_refused() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "forged-tree", "sg-forged-tree");
 
     // Everything an honest `review sign` would produce, except the key. Surface,
@@ -1019,7 +1016,7 @@ fn case_14_a_self_consistent_unsigned_approval_tree_is_refused() {
 
 #[test]
 fn case_15_an_exclusion_added_after_signing_is_a_policy_change() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "hide-file", "sg-hide-file");
 
     // Hiding a file from scope is the cheapest way to make a change invisible.
@@ -1040,7 +1037,7 @@ fn case_15_an_exclusion_added_after_signing_is_a_policy_change() {
 
 #[test]
 fn case_16_a_changed_repository_id_is_a_repository_mismatch() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "reidentify", "sg-reidentify");
 
     let mut policy = repo.loaded_policy();
@@ -1056,7 +1053,7 @@ fn case_16_a_changed_repository_id_is_a_repository_mismatch() {
 
 #[test]
 fn case_17_a_changed_pinned_version_is_a_policy_change() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "version-bump", "sg-version-bump");
 
     let mut policy = repo.loaded_policy();
@@ -1069,7 +1066,7 @@ fn case_17_a_changed_pinned_version_is_a_policy_change() {
 
 #[test]
 fn case_18a_an_unclaimed_source_file_is_uncovered_before_extraction() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "uncovered", "sg-uncovered");
 
     // A Python file is in scope by the default source globs, and no configured
@@ -1090,7 +1087,7 @@ fn case_18a_an_unclaimed_source_file_is_uncovered_before_extraction() {
 
 #[test]
 fn case_18b_a_claimed_but_unreported_file_is_unindexed() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "unindexed", "sg-unindexed");
 
     // Claimed by the `**/*.rs` glob, but the extractor document still lists only
@@ -1104,7 +1101,7 @@ fn case_18b_a_claimed_but_unreported_file_is_unindexed() {
 
 #[test]
 fn case_19_a_shadow_extractor_cannot_be_added_after_signing() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "shadow", "sg-shadow");
 
     let mut policy = repo.loaded_policy();
@@ -1130,7 +1127,7 @@ fn case_19_a_shadow_extractor_cannot_be_added_after_signing() {
 
 #[test]
 fn case_20a_an_extractor_that_fails_is_never_an_empty_surface() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "extractor-exit", "sg-extractor-exit");
 
     repo.write_script(&format!(
@@ -1145,7 +1142,7 @@ fn case_20a_an_extractor_that_fails_is_never_an_empty_surface() {
 
 #[test]
 fn case_20b_a_malformed_extractor_document_is_never_an_empty_surface() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "extractor-garbage", "sg-extractor-garbage");
 
     repo.write_document(b"{ this is not a document");
@@ -1157,7 +1154,7 @@ fn case_20b_a_malformed_extractor_document_is_never_an_empty_surface() {
 
 #[test]
 fn case_20c_an_extractor_that_hangs_is_never_an_empty_surface() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "extractor-hang", "sg-extractor-hang");
 
     repo.write_script(&format!(
@@ -1191,7 +1188,7 @@ fn assert_extraction_failure(error: &Error) {
 
 #[test]
 fn case_21_no_trusted_key_refuses_before_running_anything() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "no-key", "sg-no-key");
 
     repo.clear_marker();
@@ -1210,7 +1207,7 @@ fn case_21_no_trusted_key_refuses_before_running_anything() {
 
 #[test]
 fn case_22_an_nsec_as_a_trusted_key_is_rejected_not_used() {
-    let lab = lab_or_skip!();
+    let lab = lab();
 
     // A plausible-looking bech32 secret key. It never has to be a real one: the
     // guard fires on the prefix, before anything tries to parse it, because the
@@ -1236,7 +1233,7 @@ fn case_22_an_nsec_as_a_trusted_key_is_rejected_not_used() {
 /// make that compromise permanent and global.
 #[test]
 fn case_22b_an_unnamed_user_trust_store_is_refused() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "unnamed-store", "sg-unnamed-store");
 
     let user = UserPaths { root: lab.dir.path().join("user-home") };
@@ -1265,7 +1262,7 @@ fn case_22b_an_unnamed_user_trust_store_is_refused() {
 /// the tree, sign whatever surface it likes, and pass every other check.
 #[test]
 fn case_22c_a_trust_source_inside_the_repository_is_refused() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "inside-repo", "sg-inside-repo");
 
     // The honest approver's own key — the file's *location* is the whole problem,
@@ -1287,7 +1284,7 @@ fn case_22c_a_trust_source_inside_the_repository_is_refused() {
 /// repository to a file inside it, which is the same attack with one extra step.
 #[test]
 fn case_22d_a_symlink_into_the_repository_is_still_inside_it() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "symlinked-trust", "sg-symlinked-trust");
 
     let inside = repo.paths.base().join("reviewer.npub");
@@ -1302,7 +1299,7 @@ fn case_22d_a_symlink_into_the_repository_is_still_inside_it() {
 
 #[test]
 fn a_trust_file_with_no_usable_keys_is_trusted_key_missing() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let path = lab.dir.path().join("comments-only");
     std::fs::write(&path, b"# nothing here\n\n").unwrap();
 
@@ -1312,7 +1309,7 @@ fn a_trust_file_with_no_usable_keys_is_trusted_key_missing() {
 
 #[test]
 fn a_trust_file_with_an_unparseable_line_is_rejected_not_skipped() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     // A trust file one line shorter than its author believes is a security hole,
     // so an unreadable key is a failure rather than a silent omission.
     let path = lab.dir.path().join("half-valid");
@@ -1422,7 +1419,7 @@ fn case_23_every_refusal_exits_non_zero_in_its_documented_band() {
 /// can author.
 #[test]
 fn a_new_symbol_claiming_generated_origin_is_never_reviewed() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "generated-hide", "sg-generated-hide");
 
     let mut backdoor = candidate(
@@ -1451,7 +1448,7 @@ fn a_new_symbol_claiming_generated_origin_is_never_reviewed() {
 /// Removing an *existing* symbol this way is still caught, as a removal.
 #[test]
 fn a_new_symbol_claiming_an_excluded_kind_is_never_reviewed() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "kind-hide", "sg-kind-hide");
 
     repo.emit_extra(
@@ -1483,7 +1480,7 @@ fn a_new_symbol_claiming_an_excluded_kind_is_never_reviewed() {
 /// declarations with nothing reported.
 #[test]
 fn a_symlinked_source_file_is_silently_outside_scope() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = Repo::signed(&lab, "symlink", "sg-symlink");
 
     let outside = lab.dir.path().join("sneaky-source.rs");
@@ -1509,7 +1506,7 @@ fn a_symlinked_source_file_is_silently_outside_scope() {
 /// (see `case_08`), which is the desirable half of the behavior.
 #[test]
 fn an_unknown_policy_field_is_accepted_and_the_real_one_defaults() {
-    let lab = lab_or_skip!();
+    let lab = lab();
     let repo = lab.repo("typo", "sg-typo");
 
     let text = String::from_utf8(repo.read(&repo.paths.policy())).unwrap();

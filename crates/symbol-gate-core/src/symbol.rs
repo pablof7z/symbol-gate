@@ -454,20 +454,6 @@ pub struct TypeReference {
     pub target: TypeRefTarget,
 }
 
-/// One fenced code block from a symbol's `# Examples` documentation section.
-///
-/// Preserved verbatim (aside from a single trailing-newline trim) so it stays
-/// valid input to `rustdoc`/`cargo test --doc`; Symbol Gate consumes examples,
-/// it never rewrites them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DocExample {
-    /// The fence info string exactly as written, e.g. `rust`, `no_run`, `ignore`.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub info_string: String,
-    /// Fenced block contents, preserved verbatim for doctest use.
-    pub code: String,
-}
-
 /// Where an intra-doc link resolves to.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -521,13 +507,11 @@ pub struct CanonicalNode {
     /// Normalized one-line source-owned summary, absent when source supplies none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    /// Normalized extended Markdown documentation beyond the summary, excluding
-    /// any `# Examples` section, absent when source supplies none.
+    /// Normalized extended Markdown documentation beyond the summary, verbatim
+    /// (any `# Examples` heading and its fenced code included), absent when
+    /// source supplies none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extended_documentation: Option<String>,
-    /// Fenced code examples from a `# Examples` doc section, in source order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub examples: Vec<DocExample>,
     /// Intra-doc links written in this symbol's own documentation, sorted and
     /// deduplicated by text and target.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -625,12 +609,6 @@ impl CanonicalNode {
             .extended_documentation
             .map(|s| crate::canonical::normalize_doc_block(&s))
             .filter(|s| !s.is_empty());
-        for example in &mut self.examples {
-            example.info_string = normalize_one_line(&example.info_string);
-            if let Some(trimmed) = example.code.strip_suffix('\n') {
-                example.code = trimmed.to_string();
-            }
-        }
         for link in &mut self.doc_links {
             link.text = normalize_one_line(&link.text);
         }
@@ -716,7 +694,6 @@ mod tests {
             visibility: Visibility::Public,
             summary: None,
             extended_documentation: None,
-            examples: Vec::new(),
             doc_links: Vec::new(),
             shape: Shape::default(),
             resolved_type_references: Vec::new(),
@@ -726,10 +703,9 @@ mod tests {
     }
 
     #[test]
-    fn extended_docs_and_examples_do_not_satisfy_the_required_summary() {
+    fn extended_docs_do_not_satisfy_the_required_summary() {
         let mut node = struct_node();
         node.extended_documentation = Some("Detail, but no summary.".into());
-        node.examples = vec![DocExample { info_string: "rust".into(), code: "f();".into() }];
         assert!(node.requires_summary());
         assert!(!node.has_required_summary());
     }
@@ -740,7 +716,6 @@ mod tests {
         node.summary = Some("A thing.".into());
         assert!(node.has_required_summary());
         assert!(node.extended_documentation.is_none());
-        assert!(node.examples.is_empty());
         assert!(node.doc_links.is_empty());
     }
 
@@ -753,22 +728,11 @@ mod tests {
     }
 
     #[test]
-    fn an_example_keeps_its_code_and_trims_one_trailing_newline() {
-        let mut node = struct_node();
-        node.examples =
-            vec![DocExample { info_string: " rust ".into(), code: "f();\n".into() }];
-        let node = node.normalized();
-        assert_eq!(node.examples[0].info_string, "rust");
-        assert_eq!(node.examples[0].code, "f();");
-    }
-
-    #[test]
     fn an_undocumented_node_serializes_no_new_doc_keys() {
         let node = struct_node().normalized();
         let value = serde_json::to_value(&node).unwrap();
         let object = value.as_object().unwrap();
         assert!(!object.contains_key("extended_documentation"), "{object:?}");
-        assert!(!object.contains_key("examples"), "{object:?}");
         assert!(!object.contains_key("doc_links"), "{object:?}");
     }
 

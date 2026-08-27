@@ -8,10 +8,12 @@
 //!
 //! # What this module does not do
 //!
-//! Authentication, the same-origin `Origin` check, and the API version check
-//! belong to [`crate::state`] and have already run by the time [`route`] is
-//! called. This module assumes an authenticated, same-origin, version-matched
-//! request and concerns itself with what that request is allowed to *mean*.
+//! The API version check belongs to [`crate::state`] and has already run by
+//! the time [`route`] is called. There is no request-level authentication or
+//! `Origin` check anywhere in this process — loopback binding is this
+//! product's entire access-control story, see `docs/REVIEW-API.md` §
+//! Transport. This module assumes a version-matched request and concerns
+//! itself with what that request is allowed to *mean*.
 //!
 //! # Two invariants worth stating plainly
 //!

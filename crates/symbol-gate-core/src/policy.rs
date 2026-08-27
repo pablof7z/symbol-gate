@@ -209,6 +209,22 @@ pub fn default_exclude_globs() -> Vec<String> {
         "**/node_modules/**",
         "**/target/**",
         "**/vendor/**",
+        // Build-tool conventions for code that is compiled but never exported.
+        // Cargo builds `tests/`, `benches/`, and `examples/` as their own
+        // targets, and nothing in them is importable, so their names are not
+        // vocabulary the crate declares.
+        //
+        // Written into the policy rather than decided inside an extractor,
+        // because the policy is signed: a repository that wants its examples
+        // reviewed edits one line, and any change to what is in scope moves the
+        // policy digest and needs a signature. An exclusion decided in a binary
+        // would silently change what gets reviewed on an upgrade, with nothing
+        // in the evidence to show it.
+        "**/benches/**",
+        "**/examples/**",
+        "**/tests/**",
+        "**/__mocks__/**",
+        "**/__tests__/**",
     ]
     .into_iter()
     .map(String::from)
@@ -517,7 +533,6 @@ mod tests {
             visibility: Visibility::Public,
             summary: None,
             extended_documentation: None,
-            examples: Vec::new(),
             doc_links: Vec::new(),
             shape: Shape::default(),
             resolved_type_references: Vec::new(),

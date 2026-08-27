@@ -6,7 +6,7 @@
  * - `stubOptions` — declarative, set per file with `test.use({ stubOptions })`.
  * - `stub` — a running protocol stub on its own loopback port, torn down after
  *   the test. One server per test, so no spec can see another's revisions.
- * - `app` — the page objects, already navigated with the token in the fragment.
+ * - `app` — the page objects, already navigated to the plain app URL.
  *
  * `startStub` is there for the specs that must build a session by hand or start
  * a second server mid-test.

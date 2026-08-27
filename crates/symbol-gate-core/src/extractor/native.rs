@@ -142,7 +142,6 @@ mod tests {
             visibility: Visibility::Public,
             summary: Some("A widget.".into()),
             extended_documentation: None,
-            examples: Vec::new(),
             doc_links: Vec::new(),
             shape: Shape { form: ShapeForm::TypeDecl, ..Shape::default() },
             resolved_type_references: Vec::new(),

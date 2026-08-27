@@ -18,17 +18,23 @@ The two halves must stay byte-compatible. When they disagree, this document wins
 
 ## Transport
 
-- Bind: `127.0.0.1`, ephemeral port unless `--port` is given.
+- Bind: `127.0.0.1`, ephemeral port unless `--port` is given. This is the
+  product's entire access-control story.
 - Same origin serves both the static bundle and `/api/v1/*`.
-- All API requests require `Authorization: Bearer <session-token>`.
-- The token is delivered once, in the URL fragment: `http://127.0.0.1:PORT/#t=<token>`.
-  The fragment is never sent to the server by the browser. The frontend reads it,
-  immediately calls `history.replaceState` to strip it, and holds it in memory only.
-  It is never written to `localStorage`, `sessionStorage`, a cookie, or a repository file.
-- Mutating requests (every `POST`) additionally require an `Origin` header exactly
-  equal to the server's own origin. A missing or foreign `Origin` is rejected with
-  `origin_rejected`.
-- The token dies with the process. There is no refresh, revoke, or persistence.
+- **There is no request-level authentication of any kind, and no `Origin`
+  check.** Any process that can reach the bound loopback port — a browser tab,
+  `curl`, another local tool — is served, including every mutating `POST`. This
+  is a deliberate product decision, not an oversight: for a strictly-local,
+  single-user tool, loopback binding was judged sufficient, and the token and
+  `Origin` machinery this document described in earlier revisions were removed
+  rather than kept optional. A reviewer who wants to expose a session beyond
+  their own machine is expected to front it with their own reverse proxy (for
+  example, a proxy that adds HTTP auth), which this application does not do.
+- The launch URL is a plain `http://127.0.0.1:PORT/` — no fragment, no query
+  parameter, nothing to strip. `symbol-gate review` prints and opens exactly
+  this URL.
+- Nothing is minted, stored, or dies with the process, because there is no
+  credential to manage.
 
 ## Content Security Policy
 
@@ -67,8 +73,6 @@ Web-layer codes:
 
 | code | HTTP | meaning |
 |---|---|---|
-| `unauthorized` | 401 | missing or wrong bearer token |
-| `origin_rejected` | 403 | mutating request with missing/foreign `Origin` |
 | `incompatible_version` | 400 | `X-Symbol-Gate-Api` is not `1` |
 | `bad_request` | 400 | malformed JSON, missing field, wrong method |
 | `not_found` | 404 | unknown route, or unknown symbol key |
@@ -509,9 +513,11 @@ Notes:
 ## Event stream
 
 `GET /api/v1/events` returns `text/event-stream`, `Cache-Control: no-store`,
-`X-Accel-Buffering: no`. The bearer token is required; because `EventSource`
-cannot set headers, this endpoint **also** accepts `?token=<token>` as a query
-parameter. That is the only place a token may appear in a URL path or query.
+`X-Accel-Buffering: no`. No credential is required, same as every other route.
+The one thing this endpoint does specially: because `EventSource` cannot set
+request headers at all, it accepts the protocol version as `?api=1` in
+addition to `X-Symbol-Gate-Api`, and the request is still accepted even if
+neither is present.
 
 Events:
 

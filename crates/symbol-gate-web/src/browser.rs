@@ -1,10 +1,10 @@
 //! Opening the platform browser at the review URL.
 //!
-//! The URL handed to this module carries the session token in its fragment, and
-//! it is handed to a process launcher. Both facts make it the one string in this
-//! crate that is validated before it is used rather than after: it is passed as
-//! a single argument, never interpolated into a shell command line, and it must
-//! be a loopback `http://127.0.0.1:` URL made only of printable ASCII.
+//! The URL handed to this module is handed to a process launcher, which makes
+//! it the one string in this crate that is validated before it is used rather
+//! than after: it is passed as a single argument, never interpolated into a
+//! shell command line, and it must be a loopback `http://127.0.0.1:` URL made
+//! only of printable ASCII.
 
 use std::process::{Command, Stdio};
 
@@ -45,8 +45,8 @@ pub fn open(url: &str) -> Result<()> {
 /// The platform's browser launcher, with any fixed arguments already applied.
 ///
 /// An unrecognized platform is a specific error rather than a guess: spawning a
-/// command that happens to exist under a familiar name is how a URL carrying a
-/// session token ends up somewhere unintended.
+/// command that happens to exist under a familiar name is how a malformed
+/// argument ends up somewhere unintended.
 #[cfg(target_os = "macos")]
 fn platform_command() -> Result<Command> {
     Ok(Command::new("open"))
@@ -115,8 +115,8 @@ mod tests {
         for url in [
             "http://127.0.0.1:8080",
             "http://127.0.0.1:8080/",
-            "http://127.0.0.1:53341/#t=Zm9vYmFyYmF6",
-            "http://127.0.0.1:53341/index.html#t=Zm9vYmFyYmF6",
+            "http://127.0.0.1:53341/#section",
+            "http://127.0.0.1:53341/index.html#section",
             "http://127.0.0.1:1?x=1",
         ] {
             assert!(validate_url(url).is_ok(), "{url:?} should be accepted");

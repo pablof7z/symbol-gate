@@ -1,14 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const TOKEN = "Tzt7k9QpX2mA-secret-session-token";
-
-vi.mock("./token", () => ({
-  getToken: () => TOKEN,
-  hasToken: () => true,
-  tokenState: () => "present",
-  isFragmentStripped: () => true,
-}));
-
 import { subscribeToEvents } from "./events";
 
 /** A stand-in for the platform `EventSource`, driven by the test. */
@@ -77,13 +68,12 @@ beforeEach(() => {
 });
 
 describe("event stream URL", () => {
-  it("is relative, same-origin, and carries the token as a query parameter", () => {
+  it("is a plain relative, same-origin path", () => {
     const { source } = subscribe({});
 
-    // The one place in the whole application where the token may appear in a
-    // URL: EventSource cannot set an Authorization header.
-    expect(source.url).toBe(`/api/v1/events?token=${encodeURIComponent(TOKEN)}`);
+    expect(source.url).toBe("/api/v1/events");
     expect(source.url).not.toMatch(/^https?:/);
+    expect(source.url).not.toContain("?");
   });
 });
 

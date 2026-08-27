@@ -84,6 +84,8 @@ fn base_node(k: SymbolKey, name: &str, kind: SymbolKind) -> CanonicalNode {
         position_within_parent: None,
         visibility: Visibility::Public,
         summary: None,
+        extended_documentation: None,
+        doc_links: Vec::new(),
         shape: Shape::default(),
         resolved_type_references: Vec::new(),
         labels: Vec::new(),

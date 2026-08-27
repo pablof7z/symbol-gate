@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ReviewApiClient } from "@/api/client";
-import { IncompatibleVersionError, StaleWriteError, UnauthorizedError } from "@/api/errors";
+import { IncompatibleVersionError, StaleWriteError } from "@/api/errors";
 import type {
   ConnectionState,
   EventStreamHandlers,
@@ -57,7 +57,6 @@ function node(overrides: Partial<TreeNode> & { key: string }): TreeNode {
     item_id: null,
     has_children: false,
     extended_documentation: null,
-    examples: [],
     doc_links: [],
     ...overrides,
   };
@@ -205,7 +204,6 @@ function build(): SessionStore {
   return createSessionStore({
     api: api as unknown as ReviewApiClient,
     subscribe: stream.subscribe,
-    hasToken: () => true,
   });
 }
 
@@ -256,33 +254,7 @@ describe("loading", () => {
     expect(store.getState().lastError).toBeNull();
   });
 
-  it("treats a missing token as fatal without contacting the server", () => {
-    const tokenless = createSessionStore({
-      api: api as never,
-      subscribe: stream.subscribe,
-      hasToken: () => false,
-    });
-    tokenless.start();
-
-    expect(tokenless.getState().phase).toEqual({
-      kind: "fatal",
-      reason: { kind: "missing_token" },
-    });
-    expect(api.getSession).not.toHaveBeenCalled();
-    expect(stream.opens).toBe(0);
-  });
-
-  it("treats 401 and incompatible_version as fatal, never as a retry", async () => {
-    api.getSession.mockRejectedValue(new UnauthorizedError("That token is not current."));
-    await started();
-    expect(store.getState().phase).toMatchObject({
-      kind: "fatal",
-      reason: { kind: "unauthorized" },
-    });
-
-    api = makeApi();
-    stream = makeStream();
-    store = build();
+  it("treats incompatible_version as fatal, never as a retry", async () => {
     api.getSession.mockRejectedValue(new IncompatibleVersionError("Version 2, expected 1."));
     await started();
     expect(store.getState().phase).toMatchObject({

@@ -181,8 +181,6 @@ export type CoreErrorCode = (typeof CORE_ERROR_CODES)[number];
 
 /** Every code the web layer classifies itself, before the core is reached. */
 export const WEB_ERROR_CODES = [
-  "unauthorized",
-  "origin_rejected",
   "incompatible_version",
   "bad_request",
   "not_found",
@@ -249,14 +247,6 @@ export interface TypeReference {
   target: TypeRefTarget;
 }
 
-/** One fenced code example from a symbol's documentation. */
-export interface DocExample {
-  /** The fence info string exactly as written, e.g. `rust`, `no_run`. */
-  info_string?: string;
-  /** Fenced block contents, preserved verbatim. */
-  code: string;
-}
-
 /** Where an intra-doc link resolves to. */
 export type DocLinkTarget =
   | { kind: "resolved"; symbol_key: string }
@@ -315,14 +305,6 @@ export interface TreeNode {
    * for the selected symbol.
    */
   extended_documentation: string | null;
-  /**
-   * Fenced code examples from the symbol's documentation, in source order.
-   *
-   * Source-owned and signed like everything else. An example is often the
-   * fastest way to judge whether a name means what it claims, which is the
-   * judgement this application exists to support.
-   */
-  examples: DocExample[];
   /** Intra-doc links from the symbol's documentation. */
   doc_links: DocLink[];
 }
@@ -528,14 +510,6 @@ export interface SymbolView {
    * for the selected symbol.
    */
   extended_documentation: string | null;
-  /**
-   * Fenced code examples from the symbol's documentation, in source order.
-   *
-   * Source-owned and signed like everything else. An example is often the
-   * fastest way to judge whether a name means what it claims, which is the
-   * judgement this application exists to support.
-   */
-  examples: DocExample[];
   /** Intra-doc links from the symbol's documentation. */
   doc_links: DocLink[];
 }

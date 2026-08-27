@@ -47,5 +47,11 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 5173,
     strictPort: true,
+    // Local preview convenience only, never part of the production bundle:
+    // forwards API calls to `dev-mock-server.mjs` (`npm run dev:mock`) so
+    // `npm run dev` has something to talk to without building the Rust server.
+    proxy: {
+      "/api/v1": "http://127.0.0.1:5174",
+    },
   },
 });

@@ -7,7 +7,7 @@
  * session store, so no part of the shell can decide anything.
  */
 
-export { BlockingState, MissingTokenState } from "./BlockingState";
+export { BlockingState } from "./BlockingState";
 export type { BlockingDetails, BlockingStateProps } from "./BlockingState";
 
 export { Header, SEARCH_TRIGGER_LABEL } from "./Header";

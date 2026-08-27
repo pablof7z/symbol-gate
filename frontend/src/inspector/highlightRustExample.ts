@@ -1,7 +1,7 @@
 /**
- * Rust syntax highlighting for fenced doc examples.
+ * Rust syntax highlighting for fenced code blocks in a symbol's documentation.
  *
- * `DocExample.code` is only ever populated by the rustdoc extractor, so Rust
+ * That documentation is only ever populated by the rustdoc extractor, so Rust
  * is the only grammar this bundles — highlight.js's core plus a single
  * language module, not the full distribution.
  */

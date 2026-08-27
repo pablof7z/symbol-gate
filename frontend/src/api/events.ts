@@ -21,7 +21,6 @@
  */
 
 import { eventStreamPath } from "./client";
-import { getToken } from "./token";
 import type { HelloEvent, NoteEvent, SessionEvent, SigningEvent } from "./types";
 
 /**
@@ -75,17 +74,14 @@ export interface SubscribeOptions {
 }
 
 /**
- * Build the event stream URL.
+ * The event stream URL.
  *
- * **This is the only place in the application where the session token appears
- * in a URL.** `EventSource` cannot set request headers, so it cannot send
- * `Authorization: Bearer`; `docs/REVIEW-API.md` § Event stream therefore has
- * this one endpoint additionally accept `?token=`. The URL stays relative and
- * same-origin, is never logged, and is never placed in an error message — see
- * `errors.ts`, which strips the query from every path it renders.
+ * A plain relative, same-origin path — there is no request-level auth to carry,
+ * so there is nothing `EventSource`'s inability to set headers would otherwise
+ * force into the query string.
  */
 function eventStreamUrl(): string {
-  return `${eventStreamPath()}?token=${encodeURIComponent(getToken())}`;
+  return eventStreamPath();
 }
 
 /**

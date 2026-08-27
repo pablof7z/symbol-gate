@@ -221,6 +221,13 @@ pub fn build_surface(
         .with_detail(ErrorDetail::Extractor(id.to_string())));
     }
 
+    // The signed policy decides scope, and it has to be enforced where symbols
+    // are, not only where files are. An indexer reports every declaration in a
+    // crate regardless of which files were inventoried, so a declaration in an
+    // excluded directory still arrives as a candidate — and one that is never
+    // file-attributed carries no module segment, so nothing upstream drops it.
+    let in_scope = ScopeFilter::new(policy)?;
+
     let mut survivors: BTreeMap<SymbolKey, SymbolCandidate> = BTreeMap::new();
     for outcome in &ordered {
         for candidate in &outcome.candidates {
@@ -234,6 +241,11 @@ pub fn build_surface(
             }
             if !policy.include_test_code && candidate.is_test {
                 continue;
+            }
+            if let Some(location) = &candidate.location {
+                if !in_scope.allows(&location.path) {
+                    continue;
+                }
             }
             survivors.insert(candidate.node.key.clone(), candidate.clone());
         }
@@ -290,6 +302,33 @@ fn nearest_surviving(parent: &SymbolKey, present: &BTreeSet<SymbolKey>) -> Optio
     std::iter::once(parent.clone())
         .chain(parent.ancestors())
         .find(|candidate| present.contains(candidate))
+}
+
+/// The signed policy's file scope, applied to a symbol's own source path.
+///
+/// One source of truth: the same `exclude` and `source_globs` the inventory
+/// uses. A repository that opts its `examples/` back in gets those symbols
+/// reviewed at both layers rather than only one.
+struct ScopeFilter {
+    exclude: globset::GlobSet,
+}
+
+impl ScopeFilter {
+    fn new(policy: &Policy) -> Result<Self> {
+        Ok(Self { exclude: crate::inventory::compile_globs(&policy.exclude)? })
+    }
+
+    /// Whether a repository-relative source path is in scope.
+    ///
+    /// Exclusions only. The policy's `roots` are deliberately not enforced here:
+    /// a crate added outside every declared root would lose its file-attributed
+    /// symbols while keeping its synthesized package node, which is a worse
+    /// surface than either including or refusing it wholesale. An unrooted crate
+    /// is an inventory question — it should be reported, not silently halved —
+    /// and that decision is not this function's to make.
+    fn allows(&self, path: &str) -> bool {
+        !self.exclude.is_match(path)
+    }
 }
 
 /// Drop everything declared inside a test container.
@@ -438,7 +477,6 @@ mod tests {
             visibility: Visibility::Public,
             summary: Some("A thing.".into()),
             extended_documentation: None,
-            examples: Vec::new(),
             doc_links: Vec::new(),
             shape: Shape::default(),
             resolved_type_references: Vec::new(),

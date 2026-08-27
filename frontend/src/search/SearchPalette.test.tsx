@@ -68,7 +68,6 @@ const OUTSIDE_SYMBOL: SymbolView = {
   in_projection: false,
   item_id: null,
   extended_documentation: null,
-  examples: [],
   doc_links: [],
 };
 

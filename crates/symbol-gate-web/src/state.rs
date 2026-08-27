@@ -3,9 +3,8 @@
 //! Everything the browser is allowed to do passes through this module. It owns
 //! three things a route handler must not own for itself:
 //!
-//! 1. **The guards.** API version, then bearer authentication, then `Origin` on
-//!    every mutation. They run before routing, in that order, so no route can
-//!    be reached by forgetting to call them and no route can weaken them.
+//! 1. **The version guard.** API version is checked before routing, so no route
+//!    can be reached by a client speaking a protocol this build does not.
 //! 2. **One consistent snapshot.** A rescan runs real extractor processes over a
 //!    repository that may hold forty thousand symbols. The snapshot, the
 //!    projection built from it, and the [`wire::SessionView`] sent to the
@@ -16,13 +15,11 @@
 //!    and never carry the change. That is what makes broadcasting them safe, and
 //!    it is why publishing can never block the mutation that caused it.
 //!
-//! # What must never leave this process
+//! # Access control
 //!
-//! The session token appears in exactly two places: the URL printed to stdout,
-//! and the constant-time comparison in [`ServerState::guard`]. Not a log line,
-//! not an error body, not an event, not a `Debug` rendering. `SessionToken`
-//! redacts itself; the manual `Debug` implementations here exist so that
-//! deriving one later cannot quietly undo that.
+//! There is none beyond the loopback bind: no request-level token, no `Origin`
+//! check. Anything that can reach the bound port is served. See `crate` docs
+//! and `docs/REVIEW-API.md` § Transport.
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -37,7 +34,6 @@ use crate::http::{
     ServerConfig, ServerHandle, Status,
 };
 use crate::projection::{self, Projection};
-use crate::token::SessionToken;
 use crate::wire::{self, WebErrorCode};
 use crate::{assets, browser, ReviewServerOptions, API_VERSION};
 
@@ -49,10 +45,7 @@ const API_VERSION_HEADER: &str = "x-symbol-gate-api";
 /// See [`ServerState::check_version`] for why that one route needs it.
 const API_VERSION_PARAM: &str = "api";
 
-/// The query parameter the event stream may present its token in.
-const TOKEN_PARAM: &str = "token";
-
-/// The one route where a token may appear in a URL.
+/// The one route that may present the API version by query rather than header.
 const EVENTS_PATH: &str = "/api/v1/events";
 
 /// The path namespace the guards apply to.
@@ -436,17 +429,13 @@ fn wire_presence(presence: projection::Presence) -> wire::Presence {
 
 /// Everything a route handler may reach.
 ///
-/// Holds the engine, the session token, the cached snapshot, and the event
-/// sink. Route handlers never touch the engine's mutators directly: they go
-/// through [`ServerState::mutate`], which is what keeps the cache, the event
-/// stream, and the signing window consistent with each other.
+/// Holds the engine, the cached snapshot, and the event sink. Route handlers
+/// never touch the engine's mutators directly: they go through
+/// [`ServerState::mutate`], which is what keeps the cache, the event stream, and
+/// the signing window consistent with each other.
 pub struct ServerState {
     /// The only path to `symbol-gate-core`.
     engine: Box<dyn Engine>,
-    /// This process's session token. Compared, never rendered.
-    token: SessionToken,
-    /// The exact origin a mutating request must present.
-    origin: String,
     /// The fan-out point for advisory change events.
     events: EventSink,
     /// The current derived view, or `None` when it must be recomputed.
@@ -481,16 +470,9 @@ pub struct ServerState {
 
 impl ServerState {
     /// Assemble the state for one review process.
-    fn new(
-        engine: Box<dyn Engine>,
-        token: SessionToken,
-        origin: String,
-        events: EventSink,
-    ) -> ServerState {
+    fn new(engine: Box<dyn Engine>, events: EventSink) -> ServerState {
         ServerState {
             engine,
-            token,
-            origin,
             events,
             cache: Mutex::new(None),
             refresh: Mutex::new(()),
@@ -501,11 +483,6 @@ impl ServerState {
     /// The engine every route reads and writes the repository through.
     pub fn engine(&self) -> &dyn Engine {
         self.engine.as_ref()
-    }
-
-    /// The exact origin string a mutating request must present.
-    pub fn origin(&self) -> &str {
-        &self.origin
     }
 
     /// The fan-out point for advisory change events.
@@ -696,27 +673,25 @@ impl ServerState {
 
     /// Reject a request that may not reach a route, or `None` to let it through.
     ///
-    /// Order is the contract: version, then authentication, then `Origin` on
-    /// mutations. Version first because a client speaking another protocol
-    /// should be told that rather than told its credentials are wrong; `Origin`
-    /// last because it only matters once the caller is known.
+    /// The only guard left is the protocol version: there is no request-level
+    /// auth and no `Origin` check, by product decision — loopback binding is
+    /// this server's entire access-control story. See `docs/REVIEW-API.md` §
+    /// Transport.
     fn guard(&self, request: &Request) -> Option<Response> {
         self.check_version(request)
-            .or_else(|| self.check_auth(request))
-            .or_else(|| self.check_origin(request))
     }
 
     /// A version other than this build's is a hard failure, never a degradation.
     ///
     /// The version normally arrives in `X-Symbol-Gate-Api`. The event stream is
     /// the one exception, and it has to be: `EventSource` cannot set request
-    /// headers at all — not `Authorization`, and not this one either — so a
-    /// strict header requirement would make the stream unreachable from the
-    /// client the contract tells the frontend to use. There it may arrive as
-    /// `?api=`, and if it arrives in neither place the request is accepted,
-    /// because the path itself names `v1` and an event carries no payload the
-    /// client could misrender: `{revision, category}` is an instruction to
-    /// refetch, and the refetch is version-checked like everything else.
+    /// headers at all, so a strict header requirement would make the stream
+    /// unreachable from the client the contract tells the frontend to use.
+    /// There it may arrive as `?api=`, and if it arrives in neither place the
+    /// request is accepted, because the path itself names `v1` and an event
+    /// carries no payload the client could misrender: `{revision, category}` is
+    /// an instruction to refetch, and the refetch is version-checked like
+    /// everything else.
     fn check_version(&self, request: &Request) -> Option<Response> {
         let presented = request.header(API_VERSION_HEADER).or_else(|| {
             is_event_stream(request).then(|| request.query_param(API_VERSION_PARAM)).flatten()
@@ -730,45 +705,6 @@ impl ServerState {
                     "this review server speaks review API version {API_VERSION}; reload the \
                      page to pick up the matching application"
                 ),
-            )),
-        }
-    }
-
-    /// Every API request needs this process's token, compared in constant time.
-    ///
-    /// The event stream may present it as `?token=` because `EventSource` cannot
-    /// send an `Authorization` header. That is the only place a token may appear
-    /// in a URL, and it is checked exactly as strictly as the header form.
-    fn check_auth(&self, request: &Request) -> Option<Response> {
-        let presented = request.bearer_token().or_else(|| {
-            is_event_stream(request).then(|| request.query_param(TOKEN_PARAM)).flatten()
-        });
-        match presented {
-            Some(token) if self.token.matches(token) => None,
-            // The response says nothing about what was presented: a rejection
-            // that echoed the credential would write it into whatever logged it.
-            _ => Some(web_error(
-                WebErrorCode::Unauthorized,
-                "this request carried no valid session token for this review process",
-            )),
-        }
-    }
-
-    /// A mutation must come from this exact origin.
-    ///
-    /// Whole-string equality. A prefix match would accept
-    /// `http://127.0.0.1:8080.attacker.example`, and a missing header is
-    /// rejected rather than trusted: a request that declines to say where it
-    /// came from has not earned the benefit of the doubt.
-    fn check_origin(&self, request: &Request) -> Option<Response> {
-        if !request.method.is_mutating() {
-            return None;
-        }
-        match request.header("origin") {
-            Some(origin) if origin == self.origin => None,
-            _ => Some(web_error(
-                WebErrorCode::OriginRejected,
-                "a mutating request must come from this review session's own origin",
             )),
         }
     }
@@ -823,15 +759,13 @@ impl fmt::Debug for SigningGuard<'_> {
 }
 
 impl fmt::Debug for ServerState {
-    /// Redacts the token and everything derived from the repository.
+    /// Redacts everything derived from the repository.
     ///
     /// Written by hand so that deriving `Debug` later — which would print the
     /// engine, the cache, and every summary in the session — is a deliberate
     /// act rather than an accident.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerState")
-            .field("origin", &self.origin)
-            .field("token", &self.token)
             .field("streams", &self.events.subscriber_count())
             .finish_non_exhaustive()
     }
@@ -846,7 +780,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Whether this request is the one route that may authenticate by query.
+/// Whether this request is the one route that may state its API version by
+/// query rather than header.
 fn is_event_stream(request: &Request) -> bool {
     request.method == Method::Get && request.path == EVENTS_PATH
 }
@@ -917,10 +852,10 @@ fn harden(mut response: Response) -> Response {
 
 /// Serve one static asset, or answer that there is none.
 ///
-/// No token is required: the shell has to load before any JavaScript exists to
-/// present one. The bundle is the application, not review work — it holds no
-/// symbol, no decision, and no repository content — and the token still guards
-/// every byte of the API the shell then calls.
+/// The bundle is the application, not review work — it holds no symbol, no
+/// decision, and no repository content — so it is served the same way as
+/// every API byte the shell then calls: to anything that can reach the bound
+/// loopback port.
 fn static_response(request: &Request) -> Response {
     if !matches!(request.method, Method::Get | Method::Head) {
         return Response::new(Status::MethodNotAllowed).header("Allow", "GET, HEAD");
@@ -967,19 +902,17 @@ impl Handler for ReviewHandler {
 // The bound server
 // ---------------------------------------------------------------------------
 
-/// A bound review server with its engine, token, and event sink.
+/// A bound review server with its engine and event sink.
 pub struct ReviewServer {
     server: Server,
     state: Arc<ServerState>,
-    /// The review URL, token fragment included.
-    ///
-    /// The one string in this process that holds the token in renderable form.
-    /// Private, never logged, and absent from `Debug`.
+    /// The plain review URL: this build's origin, followed by `/`. No token,
+    /// no fragment, no query — nothing here is a secret.
     url: String,
 }
 
 impl ReviewServer {
-    /// Bind the loopback listener and mint this process's session token.
+    /// Bind the loopback listener.
     ///
     /// Prints the review URL to stdout and, unless disabled, opens the platform
     /// browser at it.
@@ -989,28 +922,23 @@ impl ReviewServer {
 
     /// Bind, optionally announcing the session.
     ///
-    /// Tests bind without announcing: printing a session token to a captured
-    /// test log is exactly the leak the rest of this module exists to prevent.
+    /// Tests bind without announcing: a captured test log naming a running
+    /// server's URL is noise nobody asked for, and headless test runs must
+    /// never try to open a platform browser.
     fn bind_inner(
         engine: Box<dyn Engine>,
         options: &ReviewServerOptions,
         announce: bool,
     ) -> Result<ReviewServer> {
-        let token = SessionToken::generate()?;
         let config = ServerConfig { port: options.port, ..ServerConfig::default() };
         let max_streams = config.max_streams;
         let server = Server::bind(config)?;
         // Read back from the listener rather than from the options: with an
-        // ephemeral port the kernel chose, and the origin every mutation is
-        // compared against must be the port that is actually bound.
-        let origin = server.origin();
-        let url = format!("{origin}/#t={}", token.as_str());
-        let state = Arc::new(ServerState::new(
-            engine,
-            token,
-            origin,
-            EventSink::with_max_streams(max_streams),
-        ));
+        // ephemeral port the kernel chose, the URL must name the port that is
+        // actually bound.
+        let url = format!("{}/", server.origin());
+        let state =
+            Arc::new(ServerState::new(engine, EventSink::with_max_streams(max_streams)));
 
         if announce {
             // stdout, alone on its line and with nothing beside it: this is how
@@ -1020,8 +948,7 @@ impl ReviewServer {
                 if let Err(error) = browser::open(&url) {
                     // Never fatal. A reviewer who opens the printed URL by hand
                     // gets exactly the same session, so failing here would
-                    // discard a working review over a missing launcher. The
-                    // note goes to stderr, sanitized, and without the URL.
+                    // discard a working review over a missing launcher.
                     eprintln!(
                         "could not open a browser automatically: {}",
                         wire::sanitize_message(&error.message)
@@ -1033,30 +960,21 @@ impl ReviewServer {
         Ok(ReviewServer { server, state, url })
     }
 
-    /// Bind without printing or opening anything, and hand back the token.
+    /// Bind without printing or opening anything.
     ///
     /// For the contract suite, which has to drive the complete HTTP surface
-    /// from outside the process — the guards, the routes, and the redaction are
-    /// only worth what an end-to-end request proves about them.
+    /// from outside the process — the routes and the redaction are only worth
+    /// what an end-to-end request proves about them.
     ///
     /// `#[doc(hidden)]` rather than `#[cfg(test)]`: an integration test in
     /// `tests/` links this crate as an ordinary dependency, where `cfg(test)`
-    /// is false. Returning the token is exactly what production must never do,
-    /// which is why this is the one function that does it and why it says so.
+    /// is false.
     #[doc(hidden)]
     pub fn bind_for_test(
         engine: Box<dyn Engine>,
         options: &ReviewServerOptions,
-    ) -> Result<(ReviewServer, String)> {
-        let server = ReviewServer::bind_inner(engine, options, false)?;
-        let token = server
-            .url
-            .rsplit_once("#t=")
-            .map(|(_, token)| token.to_string())
-            .ok_or_else(|| {
-                Error::new(ErrorCode::Io, "the review URL carried no session token")
-            })?;
-        Ok((server, token))
+    ) -> Result<ReviewServer> {
+        ReviewServer::bind_inner(engine, options, false)
     }
 
     /// The address actually bound, including the resolved ephemeral port.
@@ -1064,9 +982,9 @@ impl ReviewServer {
         self.server.local_addr()
     }
 
-    /// The origin a mutating request must present.
-    pub fn origin(&self) -> &str {
-        self.state.origin()
+    /// The review URL: this build's origin, with no auth of any kind.
+    pub fn url(&self) -> &str {
+        &self.url
     }
 
     /// A handle that stops this server from another thread.
@@ -1078,23 +996,17 @@ impl ReviewServer {
     }
 
     /// Serve until the process is interrupted.
-    ///
-    /// The token and every stream it authorized die with the values dropped
-    /// here: nothing was written to disk, to the environment, or to a cookie,
-    /// so there is nothing left to invalidate.
     pub fn run(self) -> Result<()> {
-        let ReviewServer { server, state, url } = self;
-        drop(url);
+        let ReviewServer { server, state, .. } = self;
         server.run(Box::new(ReviewHandler { state }))
     }
 }
 
 impl fmt::Debug for ReviewServer {
-    /// Redacts the review URL, which carries the token in its fragment.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReviewServer")
             .field("local_addr", &self.server.local_addr())
-            .field("url", &"<redacted>")
+            .field("url", &self.url)
             .finish_non_exhaustive()
     }
 }

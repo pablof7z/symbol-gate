@@ -62,8 +62,13 @@
 //! `position_within_parent` is taken from that same parsed parameter list — the
 //! declared slot index — not from occurrence order, so it is stable against the
 //! indexer reordering its output. Value parameters and generic parameters have
-//! separate ordinal spaces, and a receiver (`self` / `this`) occupies slot 0 of
-//! the value space when the language declares one.
+//! separate ordinal spaces. A receiver (`self` / `this`) is the first entry of
+//! the value space when the language declares one, but it carries no
+//! vocabulary of its own — it names the instance the callable is invoked on,
+//! not something a caller supplies — so it is excluded from that space
+//! entirely rather than occupying slot 0: it becomes neither a reviewable
+//! symbol nor a signed one, and the language's real parameters number
+//! contiguously from 0.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -241,7 +246,7 @@ impl ParsedSymbol {
     /// (`impl MyTrait for String`), the collapsed parent names a type that has
     /// no node in the surface. That is handled by the ordinary parent rule: the
     /// method keeps its key and reports no `parent_key`.
-    pub fn with_impl_collapsed(&self) -> Option<ParsedSymbol> {
+    pub fn with_impl_collapsed(&self, types: &TypePaths) -> Option<ParsedSymbol> {
         let Some(at) = self.descriptors.iter().position(is_impl_marker) else {
             return Some(self.clone());
         };
@@ -249,8 +254,15 @@ impl ParsedSymbol {
             d.suffix == DescriptorSuffix::TypeParameter
         })?;
 
+        // An impl names the type with its arguments applied — `Category<T>` —
+        // while the declaration is `Category`. Keeping the arguments would name
+        // a type that is not declared anywhere, so the member would orphan.
+        // A type whose name is not a plain identifier after this (`&[PublicKey]`,
+        // a foreign type) is left as written: it genuinely has no node here, and
+        // the ordinary parent rule reports no parent rather than inventing one.
+        let bare = implemented.name.split('<').next().unwrap_or(&implemented.name).trim();
         let mut collapsed = Descriptor {
-            name: implemented.name.clone(),
+            name: bare.to_string(),
             suffix: DescriptorSuffix::Type,
             disambiguator: None,
         };
@@ -265,7 +277,19 @@ impl ParsedSymbol {
         }
         collapsed.disambiguator = None;
 
-        let mut descriptors: Vec<Descriptor> = self.descriptors[..at].to_vec();
+        // The impl block's own path is not the type's. `impl Publication` may
+        // sit in `delivery.rs` while `Publication` is declared at the crate
+        // root, and substituting the type's name into the impl's path then
+        // names a node that does not exist — leaving the method a root of the
+        // tree, judged without the type that gives it meaning.
+        let mut descriptors: Vec<Descriptor> = match types.path_of(
+            &self.package_name,
+            &collapsed.name,
+            &self.descriptors[..at],
+        ) {
+            Some(prefix) => prefix,
+            None => self.descriptors[..at].to_vec(),
+        };
         descriptors.push(collapsed);
 
         let mut tail = self.descriptors[rest..].to_vec();
@@ -283,6 +307,59 @@ impl ParsedSymbol {
         descriptors.extend(tail);
 
         Some(ParsedSymbol { descriptors, ..self.clone() })
+    }
+}
+
+/// Where each type is actually declared, by package and name.
+///
+/// Built from the index's own type definitions so an impl block can be
+/// collapsed onto the type's real path rather than its own.
+#[derive(Debug, Default)]
+pub struct TypePaths {
+    /// (package, type name) -> the descriptors preceding that type, when unique.
+    by_name: BTreeMap<(String, String), Option<Vec<Descriptor>>>,
+}
+
+impl TypePaths {
+    /// Record every type definition the index reports.
+    fn record(&mut self, parsed: &ParsedSymbol) {
+        let Some((last, prefix)) = parsed.descriptors.split_last() else {
+            return;
+        };
+        if last.suffix != DescriptorSuffix::Type || is_impl_marker(last) {
+            return;
+        }
+        let key = (parsed.package_name.clone(), last.name.clone());
+        match self.by_name.entry(key) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(Some(prefix.to_vec()));
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                // Two types share a name in one package. Which one an impl means
+                // is not decidable from the name, and guessing would attach a
+                // method to the wrong type, so neither is used.
+                if slot.get().as_deref() != Some(prefix) {
+                    slot.insert(None);
+                }
+            }
+        }
+    }
+
+    /// The descriptors preceding a type, or `None` when it is unknown or ambiguous.
+    fn path_of(
+        &self,
+        package: &str,
+        name: &str,
+        fallback: &[Descriptor],
+    ) -> Option<Vec<Descriptor>> {
+        // A generic impl carries its arguments in the name (`Category<T>`);
+        // the declaration does not.
+        let bare = name.split('<').next().unwrap_or(name).trim();
+        let found = self
+            .by_name
+            .get(&(package.to_string(), bare.to_string()))?
+            .clone()?;
+        (found.as_slice() != fallback).then_some(found)
     }
 }
 
@@ -415,7 +492,19 @@ pub fn convert_index_at(
         widen_nameless_spans(definitions);
     }
 
+    // Every type's real declaration path, so an impl block collapses onto the
+    // type rather than onto wherever the impl happens to be written.
+    let mut type_paths = TypePaths::default();
+    for symbol in infos.keys() {
+        if let Ok(parsed) = parse_symbol(symbol) {
+            if !parsed.is_local {
+                type_paths.record(&parsed);
+            }
+        }
+    }
+
     let resolver = Resolver {
+        type_paths: &type_paths,
         infos: &infos,
         external: &external,
         defined: &definitions,
@@ -431,7 +520,7 @@ pub fn convert_index_at(
             // A bare package symbol declares nothing reviewable.
             continue;
         }
-        let Some(parsed) = raw.with_impl_collapsed() else {
+        let Some(parsed) = raw.with_impl_collapsed(&type_paths) else {
             // The symbol named an impl block, not a declaration inside one.
             continue;
         };
@@ -445,6 +534,17 @@ pub fn convert_index_at(
         };
         let kind = *kinds.last().expect("descriptor chain is non-empty");
         let descriptor = parsed.descriptors.last().expect("descriptor chain is non-empty");
+        if ordinal_space_of_kind(kind) == Some(OrdinalSpace::Value)
+            && descriptor_is_receiver(&parsed, &kinds, &infos)
+        {
+            // Only an indexer that reports the receiver as a real descriptor
+            // reaches this — scip-typescript's `this`; rust-analyzer's `self`
+            // arrives as a local and is filtered by the same rule in pass 2.
+            // A receiver carries no vocabulary of its own — it names the
+            // instance the callable is invoked on, not something the caller
+            // supplies — so it is neither reviewable nor signed.
+            continue;
+        }
         if kind == SymbolKind::Other {
             diagnostics.push(format!(
                 "SCIP symbol `{symbol}` has no resolvable declaration kind; \
@@ -598,7 +698,6 @@ pub fn convert_index_at(
             visibility: Visibility::Unspecified,
             summary: manifests.get(name).filter(|d| !d.trim().is_empty()).cloned(),
             extended_documentation: None,
-            examples: Vec::new(),
             doc_links: Vec::new(),
             shape: Shape { form: ShapeForm::Container, ..Shape::default() },
             resolved_type_references: Vec::new(),
@@ -791,9 +890,9 @@ fn join_documentation_chunks(chunks: &[String]) -> Option<String> {
 /// whatever the indexer attached, falling back to the same source re-reads
 /// [`summary_from_documentation`]'s one-line summary already falls back to.
 ///
-/// Kept as one function so extended documentation, examples, and intra-doc
-/// links are always derived from exactly the text the one-line summary above
-/// them was derived from, never a different re-read of the same symbol.
+/// Kept as one function so extended documentation and intra-doc links are
+/// always derived from exactly the text the one-line summary above them was
+/// derived from, never a different re-read of the same symbol.
 fn rust_doc_source(
     kind: SymbolKind,
     documentation: &[String],
@@ -835,18 +934,21 @@ fn attribute_marks_test(line: &str) -> bool {
     name == "test" || name.rsplit("::").next() == Some("test") || name.ends_with("_test")
 }
 
-/// Whether a repository-relative path is a conventional test or benchmark location.
+/// Whether a repository-relative path holds test code an attribute cannot mark.
 ///
-/// Covers the cases a source attribute cannot: a Cargo integration test or
-/// benchmark, and the TypeScript file-naming conventions.
+/// Deliberately narrow. Whole directories — `tests/`, `benches/`, `examples/`,
+/// `__tests__/` — are excluded by the signed policy instead, because scope is a
+/// reviewable decision: a policy exclusion moves the policy digest and needs a
+/// signature, while the same rule buried in a binary would silently change what
+/// a repository reviews on upgrade, with nothing in the evidence to show it. It
+/// also lets a crate whose `examples/` is its teaching surface opt back in.
+///
+/// What stays here is what a glob cannot express: a file whose test-ness is
+/// declared in another file. A Rust `#[cfg(test)] mod tests;` puts the attribute
+/// in the parent while the body lives in a sibling `tests.rs`, so nothing at
+/// that path says it is test code.
 fn path_is_test(path: &str) -> bool {
     let segments: Vec<&str> = path.split('/').collect();
-    if segments
-        .iter()
-        .any(|segment| matches!(*segment, "tests" | "benches" | "__tests__" | "__mocks__"))
-    {
-        return true;
-    }
     let Some(file) = segments.last() else {
         return false;
     };
@@ -1287,7 +1389,7 @@ impl SourceAccess {
 
     /// A file's leading documentation comment as a Markdown block, preserving
     /// paragraph breaks, for Rust's richer doc extraction (extended
-    /// documentation, examples, intra-doc links).
+    /// documentation, intra-doc links).
     fn file_doc_block(&self, relative: &str) -> Option<String> {
         let lines = self.file_doc_lines(relative)?;
         let text = lines.join("\n");
@@ -1530,6 +1632,8 @@ fn type_parameter_kind(name: &str) -> SymbolKind {
 
 /// Resolves the declaration kind of any symbol the index mentions.
 struct Resolver<'a> {
+    /// Where each type is declared, for collapsing an impl onto it.
+    type_paths: &'a TypePaths,
     infos: &'a BTreeMap<String, &'a SymbolInformation>,
     external: &'a BTreeMap<String, &'a SymbolInformation>,
     /// Symbols this index reports a definition for.
@@ -1949,19 +2053,19 @@ fn build_node(
         summary = resolver.source.doc_comment_above(site);
     }
 
-    // Extended documentation, examples, and intra-doc links are a Rust-only
-    // enrichment of the same doc text: other SCIP-backed presets keep today's
-    // one-line summary and nothing more.
-    let (extended_documentation, examples, doc_links) = if language == "rust" {
+    // Extended documentation and intra-doc links are a Rust-only enrichment of
+    // the same doc text: other SCIP-backed presets keep today's one-line
+    // summary and nothing more.
+    let (extended_documentation, doc_links) = if language == "rust" {
         match rust_doc_source(kind, documentation, site, resolver) {
             Some(source) => {
                 let parsed_doc = rustdoc::parse(&source);
-                (parsed_doc.extended_documentation, parsed_doc.examples, parsed_doc.doc_links)
+                (parsed_doc.extended_documentation, parsed_doc.doc_links)
             }
-            None => (None, Vec::new(), Vec::new()),
+            None => (None, Vec::new()),
         }
     } else {
-        (None, Vec::new(), Vec::new())
+        (None, Vec::new())
     };
 
     // Relationship- and occurrence-derived references need the complete node
@@ -1981,7 +2085,6 @@ fn build_node(
         visibility,
         summary,
         extended_documentation,
-        examples,
         doc_links,
         shape: signature.shape(kind),
         resolved_type_references: references,
@@ -2030,11 +2133,29 @@ fn positional_member_index(kind: SymbolKind, name: &str) -> Option<u32> {
     None
 }
 
+/// The parsed parameter slots of a descriptor's own enclosing declaration.
+///
+/// `None` when the descriptor has no owner (it is top-level) or the owner's
+/// declaration text could not be found — the same conditions that leave
+/// [`descriptor_parameter_position`] and [`descriptor_is_receiver`] unable to
+/// say anything about the descriptor's position.
+fn owner_parameter_slots(
+    parsed: &ParsedSymbol,
+    kinds: &[SymbolKind],
+    infos: &BTreeMap<String, &SymbolInformation>,
+) -> Option<ParameterSlots> {
+    let owner_index = parsed.descriptors.len().checked_sub(2)?;
+    let owner_symbol = render_symbol(parsed, owner_index + 1)?;
+    let owner_info = infos.get(&owner_symbol).copied()?;
+    Some(ParameterSlots::parse(&declaration_text(owner_info), kinds[owner_index]))
+}
+
 /// The declared slot of a parameter an indexer reports as its own descriptor.
 ///
 /// The enclosing declaration's parsed parameter list is the authority, so the
 /// ordinal follows the source declaration rather than the indexer's emission
-/// order.
+/// order. A receiver never has a position here: [`ParameterSlots`] excludes
+/// it from the value space entirely, so looking it up by name finds nothing.
 fn descriptor_parameter_position(
     parsed: &ParsedSymbol,
     kinds: &[SymbolKind],
@@ -2042,9 +2163,7 @@ fn descriptor_parameter_position(
     space: OrdinalSpace,
 ) -> Option<u32> {
     let owner_index = parsed.descriptors.len().checked_sub(2)?;
-    let owner_symbol = render_symbol(parsed, owner_index + 1)?;
-    let owner_info = infos.get(&owner_symbol).copied()?;
-    let slots = ParameterSlots::parse(&declaration_text(owner_info), kinds[owner_index]);
+    let slots = owner_parameter_slots(parsed, kinds, infos)?;
     let wanted = &parsed.descriptors[owner_index + 1].name;
     slots
         .names(space)
@@ -2053,10 +2172,32 @@ fn descriptor_parameter_position(
         .map(|position| position as u32)
 }
 
+/// Whether a descriptor names its own callable's receiver (`self` / `this`)
+/// rather than a declared parameter.
+///
+/// Only an indexer that reports the receiver as a real descriptor — as
+/// scip-typescript does for `this` — ever reaches this check; rust-analyzer
+/// reports `self` as a `local`, which pass 2 filters separately by the same
+/// [`ParameterSlots`] rule.
+fn descriptor_is_receiver(
+    parsed: &ParsedSymbol,
+    kinds: &[SymbolKind],
+    infos: &BTreeMap<String, &SymbolInformation>,
+) -> bool {
+    let Some(owner_index) = parsed.descriptors.len().checked_sub(2) else {
+        return false;
+    };
+    let Some(slots) = owner_parameter_slots(parsed, kinds, infos) else {
+        return false;
+    };
+    slots.receiver_name() == Some(parsed.descriptors[owner_index + 1].name.as_str())
+}
+
 /// Which ordinal space a parameter occupies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OrdinalSpace {
-    /// Value parameters, including a `self` or `this` receiver.
+    /// Value parameters. A leading `self` / `this` receiver is not a member
+    /// of this space — see [`ParameterSlots`].
     Value,
     /// Generic type and lifetime parameters.
     Generic,
@@ -2671,7 +2812,7 @@ fn reference_target(
     if raw.is_local || raw.descriptors.is_empty() {
         return TypeRefTarget::Unresolved;
     }
-    let Some(parsed) = raw.with_impl_collapsed() else {
+    let Some(parsed) = raw.with_impl_collapsed(&resolver.type_paths) else {
         return TypeRefTarget::Unresolved;
     };
     let kinds = resolver.kind_chain_unlocated(&parsed);
@@ -3330,22 +3471,58 @@ fn split_top_level(text: &str, separator: char) -> Vec<String> {
     out
 }
 
+/// Whether a raw parameter-list entry declares a method receiver.
+///
+/// Name-based only; the caller is responsible for checking that the entry is
+/// the *first* one in its parameter list; a parameter merely named `self` or
+/// `this` in any other position is an ordinary declared parameter.
 fn is_receiver(entry: &str) -> bool {
     let name = entry_name(entry);
     matches!(name.as_str(), "self" | "this")
 }
 
 /// The declared name of one parameter-list entry.
+///
+/// A leading `&` is reference syntax, never part of the name, so it is
+/// stripped; a lifetime immediately after it — `&'a self`, `&'a mut self`,
+/// `&'_ config` — is the same reference syntax and is stripped with it. That
+/// stripping is conditional on the `&` actually being present: a generic
+/// lifetime parameter's own declared name, `'a`, also begins with `'` but has
+/// no `&` in front of it, and must survive as its own name rather than being
+/// mistaken for one riding along on a reference it is not part of.
 fn entry_name(entry: &str) -> String {
     let head = split_top_level(entry, ':').into_iter().next().unwrap_or_default();
-    head.trim()
-        .trim_start_matches('&')
+    let trimmed = head.trim();
+    let without_ref = match trimmed.strip_prefix('&') {
+        Some(rest) => strip_leading_lifetime(rest.trim_start()),
+        None => trimmed,
+    };
+    without_ref
         .trim()
         .trim_start_matches("mut ")
         .trim()
         .trim_end_matches('?')
         .trim()
         .to_string()
+}
+
+/// Strip one leading lifetime token (`'a`, `'_`, `'static`, …), if present.
+///
+/// Only ever called on text that immediately follows a `&` [`entry_name`] has
+/// already stripped, so this never scans into the middle of an entry: a type
+/// such as `Cow<'a, str>` keeps its lifetime untouched, because that lifetime
+/// sits after the parameter's own `:` and is never part of what `entry_name`
+/// looks at in the first place.
+fn strip_leading_lifetime(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix('\'') else {
+        return text;
+    };
+    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+    if end == 0 {
+        // A bare `'` with nothing recognizable after it is not a lifetime.
+        return text;
+    }
+    &rest[end..]
 }
 
 fn is_visibility_word(word: &str) -> bool {
@@ -3430,23 +3607,40 @@ fn form_of(kind: SymbolKind) -> ShapeForm {
 /// Each slot holds the identifiers bound in that position: usually one, but a
 /// destructured parameter such as `(a, b): (u32, u32)` binds several names in a
 /// single slot, and each of them takes that slot's ordinal.
+///
+/// A leading receiver (`self` / `this`) is recognized here and excluded from
+/// `value` rather than kept as slot 0: it names the instance the callable is
+/// invoked on, not vocabulary the declaration introduces, so it is neither a
+/// reviewable symbol nor a signed one. Excluding it also gives the language's
+/// real parameters contiguous positions starting at 0, matching what a caller
+/// actually passes.
 struct ParameterSlots {
     value: Vec<Vec<String>>,
     generic: Vec<Vec<String>>,
+    /// The receiver's declared name, when the value parameter list opened
+    /// with one. Already excluded from `value`.
+    receiver_name: Option<String>,
 }
 
 impl ParameterSlots {
     fn parse(signature_text: &str, kind: SymbolKind) -> Self {
         let signature = Signature::parse(kind, signature_text);
+        let mut receiver_name = None;
         let value = signature
             .slice(&signature.params)
-            .map(|text| split_top_level(&text, ',').iter().map(|e| slot_names(e)).collect())
+            .map(|text| {
+                let mut entries = split_top_level(&text, ',');
+                if entries.first().is_some_and(|e| is_receiver(e)) {
+                    receiver_name = Some(entry_name(&entries.remove(0)));
+                }
+                entries.iter().map(|e| slot_names(e)).collect()
+            })
             .unwrap_or_default();
         let generic = signature
             .slice(&signature.generics)
             .map(|text| split_top_level(&text, ',').iter().map(|e| slot_names(e)).collect())
             .unwrap_or_default();
-        Self { value, generic }
+        Self { value, generic, receiver_name }
     }
 
     fn names(&self, space: OrdinalSpace) -> &[Vec<String>] {
@@ -3454,6 +3648,12 @@ impl ParameterSlots {
             OrdinalSpace::Value => &self.value,
             OrdinalSpace::Generic => &self.generic,
         }
+    }
+
+    /// The receiver's declared name (`self` or `this`), if the value
+    /// parameter list opened with one.
+    fn receiver_name(&self) -> Option<&str> {
+        self.receiver_name.as_deref()
     }
 }
 
@@ -4206,21 +4406,274 @@ mod tests {
         raw.documents = vec![document];
         let outcome = convert(&raw.write_to_bytes().unwrap()).expect("converts");
 
+        // The receiver is excluded entirely: it carries no vocabulary of its
+        // own, and its absence leaves the real parameter at position 0 —
+        // contiguous, as if the receiver had never occupied a slot.
         let param = candidate(&outcome, "rust::pkg:pkg/method:alpha/param:input");
-        assert_eq!(param.node.position_within_parent, Some(1));
+        assert_eq!(param.node.position_within_parent, Some(0));
         assert_eq!(param.location.as_ref().unwrap().start_line, 0);
-        assert_eq!(
-            candidate(&outcome, "rust::pkg:pkg/method:alpha/param:self").node.position_within_parent,
-            Some(0)
-        );
+        assert!(!outcome
+            .candidates
+            .iter()
+            .any(|c| c.node.key.as_str() == "rust::pkg:pkg/method:alpha/param:self"));
         // The shadowing binding produces no node at all.
         assert!(!outcome
             .candidates
             .iter()
-            .any(|c| c.node.position_within_parent == Some(2)));
-        // And no diagnostic names it: the owner's parameter list was readable,
-        // so a leftover local is an ordinary body binding. Naming it would make
-        // this list change whenever an implementation body changed.
+            .any(|c| c.node.position_within_parent == Some(1)));
+        // And no diagnostic names either dropped local: the owner's parameter
+        // list was readable, so a leftover local is an ordinary body binding
+        // and the receiver is recognized rather than lost. Naming either would
+        // make this list change whenever an implementation body changed.
+        assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+    }
+
+    #[test]
+    fn a_method_receiver_is_excluded_but_its_real_parameters_are_kept() {
+        // `pub fn write(&self, data: &[u8], flush: bool) -> usize`
+        let mut owner = info(
+            "s m own 1 write().",
+            ScipKind::Method,
+            "write",
+            "pub fn write(&self, data: &[u8], flush: bool) -> usize",
+        );
+        owner.documentation = vec!["Write.".into()];
+        let mut receiver = info("local 0", ScipKind::SelfParameter, "self", "self: &Self");
+        receiver.enclosing_symbol = "s m own 1 write().".into();
+        let mut data = info("local 1", ScipKind::Parameter, "data", "data: &[u8]");
+        data.enclosing_symbol = "s m own 1 write().".into();
+        let mut flush = info("local 2", ScipKind::Parameter, "flush", "flush: bool");
+        flush.enclosing_symbol = "s m own 1 write().".into();
+
+        let mut document = Document::new();
+        document.relative_path = "src/lib.rs".into();
+        document.symbols = vec![owner, receiver, data, flush];
+        document.occurrences = vec![
+            definition("s m own 1 write().", 0, 7),
+            definition("local 0", 0, 13),
+            definition("local 1", 0, 19),
+            definition("local 2", 0, 30),
+        ];
+        let mut raw = Index::new();
+        raw.documents = vec![document];
+        let outcome = convert(&raw.write_to_bytes().unwrap()).expect("converts");
+
+        // Exactly the two real parameters, contiguous from 0 — the receiver
+        // contributes no candidate at all, reviewable or otherwise.
+        let mut params: Vec<(&str, Option<u32>)> = outcome
+            .candidates
+            .iter()
+            .filter(|c| c.node.kind == SymbolKind::Parameter)
+            .map(|c| (c.node.name.as_str(), c.node.position_within_parent))
+            .collect();
+        params.sort();
+        assert_eq!(params, vec![("data", Some(0)), ("flush", Some(1))]);
+        assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+    }
+
+    #[test]
+    fn mut_self_and_by_value_self_receivers_are_both_skipped() {
+        // `&mut self` and by-value `self` are both still `self` once the
+        // receiver's borrow/mutability marker is stripped by `entry_name`.
+        let mut push = info(
+            "s m own 1 push().",
+            ScipKind::Method,
+            "push",
+            "pub fn push(&mut self, item: u32)",
+        );
+        push.documentation = vec!["Push.".into()];
+        let mut push_receiver = info("local 0", ScipKind::SelfParameter, "self", "self: &mut Self");
+        push_receiver.enclosing_symbol = "s m own 1 push().".into();
+        let mut push_item = info("local 1", ScipKind::Parameter, "item", "item: u32");
+        push_item.enclosing_symbol = "s m own 1 push().".into();
+
+        let mut into_inner = info(
+            "s m own 1 into_inner().",
+            ScipKind::Method,
+            "into_inner",
+            "pub fn into_inner(self) -> u32",
+        );
+        into_inner.documentation = vec!["Consume.".into()];
+        let mut into_inner_receiver = info("local 2", ScipKind::SelfParameter, "self", "self: Self");
+        into_inner_receiver.enclosing_symbol = "s m own 1 into_inner().".into();
+
+        let mut document = Document::new();
+        document.relative_path = "src/lib.rs".into();
+        document.symbols = vec![push, push_receiver, push_item, into_inner, into_inner_receiver];
+        document.occurrences = vec![
+            definition("s m own 1 push().", 0, 7),
+            definition("local 0", 0, 13),
+            definition("local 1", 0, 23),
+            definition("s m own 1 into_inner().", 1, 7),
+            definition("local 2", 1, 18),
+        ];
+        let mut raw = Index::new();
+        raw.documents = vec![document];
+        let outcome = convert(&raw.write_to_bytes().unwrap()).expect("converts");
+
+        assert!(!outcome.candidates.iter().any(|c| c.node.name == "self"));
+        let item = candidate(&outcome, "rust::pkg:own/method:push/param:item");
+        assert_eq!(item.node.position_within_parent, Some(0));
+        // `into_inner` has no real parameter left once its by-value receiver
+        // is excluded, so it contributes no `param:*` child at all.
+        assert!(!outcome
+            .candidates
+            .iter()
+            .any(|c| c.node.key.as_str().starts_with("rust::pkg:own/method:into_inner/param")));
+        assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+    }
+
+    #[test]
+    fn an_associated_function_without_a_receiver_is_unaffected() {
+        // `pub fn new(id: u32) -> Self` — an associated function, no receiver
+        // at all; its own parameter must not be mistaken for one merely
+        // because it is first.
+        let mut owner =
+            info("s m own 1 new().", ScipKind::Function, "new", "pub fn new(id: u32) -> Self");
+        owner.documentation = vec!["New.".into()];
+        let mut id = info("local 0", ScipKind::Parameter, "id", "id: u32");
+        id.enclosing_symbol = "s m own 1 new().".into();
+
+        let mut document = Document::new();
+        document.relative_path = "src/lib.rs".into();
+        document.symbols = vec![owner, id];
+        document.occurrences =
+            vec![definition("s m own 1 new().", 0, 7), definition("local 0", 0, 11)];
+        let mut raw = Index::new();
+        raw.documents = vec![document];
+        let outcome = convert(&raw.write_to_bytes().unwrap()).expect("converts");
+
+        let id_candidate = candidate(&outcome, "rust::pkg:own/fn:new/param:id");
+        assert_eq!(id_candidate.node.position_within_parent, Some(0));
+        assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+    }
+
+    #[test]
+    fn a_second_position_parameter_literally_named_self_is_kept() {
+        // A receiver is only ever the *first* entry of a parameter list; a
+        // parameter merely named `self` anywhere else is ordinary declared
+        // vocabulary and must survive. (Not valid Rust — `self` is reserved
+        // outside the receiver position — but the position rule must not
+        // depend on that; it is exercised directly here.)
+        let mut owner = info(
+            "s m own 1 weird().",
+            ScipKind::Function,
+            "weird",
+            "pub fn weird(id: u32, self: u32)",
+        );
+        owner.documentation = vec!["Weird.".into()];
+        let mut id = info("local 0", ScipKind::Parameter, "id", "id: u32");
+        id.enclosing_symbol = "s m own 1 weird().".into();
+        let mut named_self = info("local 1", ScipKind::Parameter, "self", "self: u32");
+        named_self.enclosing_symbol = "s m own 1 weird().".into();
+
+        let mut document = Document::new();
+        document.relative_path = "src/lib.rs".into();
+        document.symbols = vec![owner, id, named_self];
+        document.occurrences = vec![
+            definition("s m own 1 weird().", 0, 7),
+            definition("local 0", 0, 13),
+            definition("local 1", 0, 23),
+        ];
+        let mut raw = Index::new();
+        raw.documents = vec![document];
+        let outcome = convert(&raw.write_to_bytes().unwrap()).expect("converts");
+
+        let second = candidate(&outcome, "rust::pkg:own/fn:weird/param:self");
+        assert_eq!(second.node.position_within_parent, Some(1));
+        assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+    }
+
+    #[test]
+    fn a_lifetime_annotated_receiver_is_excluded_but_its_real_parameters_are_kept() {
+        // `pub fn get<'a>(&'a self, url: &'a str, retries: u32) -> FetchFuture<'a>`
+        // — the shape found in the wild: an explicit lifetime on the receiver,
+        // which `entry_name` must strip before comparing against `self`.
+        let mut owner = info(
+            "s m own 1 get().",
+            ScipKind::Method,
+            "get",
+            "pub fn get<'a>(&'a self, url: &'a str, retries: u32) -> FetchFuture<'a>",
+        );
+        owner.documentation = vec!["Get.".into()];
+        let mut receiver = info("local 0", ScipKind::SelfParameter, "self", "self: &'a Self");
+        receiver.enclosing_symbol = "s m own 1 get().".into();
+        let mut url = info("local 1", ScipKind::Parameter, "url", "url: &'a str");
+        url.enclosing_symbol = "s m own 1 get().".into();
+        let mut retries = info("local 2", ScipKind::Parameter, "retries", "retries: u32");
+        retries.enclosing_symbol = "s m own 1 get().".into();
+
+        let mut document = Document::new();
+        document.relative_path = "src/lib.rs".into();
+        document.symbols = vec![owner, receiver, url, retries];
+        document.occurrences = vec![
+            definition("s m own 1 get().", 0, 7),
+            definition("local 0", 0, 20),
+            definition("local 1", 0, 26),
+            definition("local 2", 0, 41),
+        ];
+        let mut raw = Index::new();
+        raw.documents = vec![document];
+        let outcome = convert(&raw.write_to_bytes().unwrap()).expect("converts");
+
+        assert!(!outcome.candidates.iter().any(|c| c.node.name == "self"));
+        let mut params: Vec<(&str, Option<u32>)> = outcome
+            .candidates
+            .iter()
+            .filter(|c| c.node.kind == SymbolKind::Parameter)
+            .map(|c| (c.node.name.as_str(), c.node.position_within_parent))
+            .collect();
+        params.sort();
+        assert_eq!(params, vec![("retries", Some(1)), ("url", Some(0))]);
+        assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+    }
+
+    #[test]
+    fn lifetime_annotated_mut_and_elided_self_receivers_are_both_skipped() {
+        // `&'a mut self` and `&'_ self` are both still `self` once the
+        // reference's lifetime and mutability markers are stripped.
+        let mut push = info(
+            "s m own 1 push().",
+            ScipKind::Method,
+            "push",
+            "pub fn push<'a>(&'a mut self, item: u32)",
+        );
+        push.documentation = vec!["Push.".into()];
+        let mut push_receiver =
+            info("local 0", ScipKind::SelfParameter, "self", "self: &'a mut Self");
+        push_receiver.enclosing_symbol = "s m own 1 push().".into();
+        let mut push_item = info("local 1", ScipKind::Parameter, "item", "item: u32");
+        push_item.enclosing_symbol = "s m own 1 push().".into();
+
+        let mut peek =
+            info("s m own 1 peek().", ScipKind::Method, "peek", "pub fn peek(&'_ self) -> u32");
+        peek.documentation = vec!["Peek.".into()];
+        let mut peek_receiver = info("local 2", ScipKind::SelfParameter, "self", "self: &Self");
+        peek_receiver.enclosing_symbol = "s m own 1 peek().".into();
+
+        let mut document = Document::new();
+        document.relative_path = "src/lib.rs".into();
+        document.symbols = vec![push, push_receiver, push_item, peek, peek_receiver];
+        document.occurrences = vec![
+            definition("s m own 1 push().", 0, 7),
+            definition("local 0", 0, 17),
+            definition("local 1", 0, 27),
+            definition("s m own 1 peek().", 1, 7),
+            definition("local 2", 1, 12),
+        ];
+        let mut raw = Index::new();
+        raw.documents = vec![document];
+        let outcome = convert(&raw.write_to_bytes().unwrap()).expect("converts");
+
+        assert!(!outcome.candidates.iter().any(|c| c.node.name == "self"));
+        let item = candidate(&outcome, "rust::pkg:own/method:push/param:item");
+        assert_eq!(item.node.position_within_parent, Some(0));
+        // `peek` has no real parameter left once its lifetime-elided receiver
+        // is excluded, so it contributes no `param:*` child at all.
+        assert!(!outcome
+            .candidates
+            .iter()
+            .any(|c| c.node.key.as_str().starts_with("rust::pkg:own/method:peek/param")));
         assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
     }
 
@@ -4429,8 +4882,14 @@ mod tests {
         );
         assert_eq!(parameter.node.kind, SymbolKind::Parameter);
         assert_eq!(parameter.node.shape.declared_type.as_deref(), Some("u32"));
-        assert_eq!(parameter.node.position_within_parent, Some(1));
+        // Position 0, not 1: `read`'s `&self` receiver is excluded from the
+        // value space entirely, so the one real parameter is contiguous from 0.
+        assert_eq!(parameter.node.position_within_parent, Some(0));
         assert_eq!(parameter.node.parent_key.as_ref().unwrap(), &method.node.key);
+        assert!(!outcome.candidates.iter().any(|c| {
+            c.node.key.as_str()
+                == "rust::pkg:sample/mod:relay/struct:ReadSource/method:read/param:self"
+        }));
 
         // The package the crate declares is a node in its own right, and every
         // top-level module hangs off it.
@@ -4473,7 +4932,7 @@ mod tests {
     #[test]
     fn an_impl_block_resolves_to_the_type_it_implements() {
         let inherent = parse_symbol("s m p 1 q/impl#[Read]new().").unwrap();
-        let collapsed = inherent.with_impl_collapsed().expect("a member collapses");
+        let collapsed = inherent.with_impl_collapsed(&TypePaths::default()).expect("a member collapses");
         let rendered: Vec<(&str, DescriptorSuffix)> = collapsed
             .descriptors
             .iter()
@@ -4493,7 +4952,7 @@ mod tests {
     #[test]
     fn a_trait_impl_keeps_the_type_as_parent_and_the_trait_as_disambiguator() {
         let parsed = parse_symbol("s m p 1 q/impl#[Read][Planner]plan().").unwrap();
-        let collapsed = parsed.with_impl_collapsed().expect("a member collapses");
+        let collapsed = parsed.with_impl_collapsed(&TypePaths::default()).expect("a member collapses");
         assert_eq!(collapsed.descriptors.len(), 3);
         assert_eq!(collapsed.descriptors[1].name, "Read");
         assert_eq!(collapsed.descriptors[2].name, "plan");
@@ -4503,7 +4962,7 @@ mod tests {
 
         let inherent = parse_symbol("s m p 1 q/impl#[Read]plan().")
             .unwrap()
-            .with_impl_collapsed()
+            .with_impl_collapsed(&TypePaths::default())
             .unwrap();
         let kinds = [SymbolKind::Module, SymbolKind::Struct, SymbolKind::Method];
         assert_ne!(
@@ -4515,14 +4974,14 @@ mod tests {
     #[test]
     fn an_impl_block_itself_is_not_a_declaration() {
         // Collapsing it would render the key of the type it implements.
-        assert!(parse_symbol("s m p 1 q/impl#[Read]").unwrap().with_impl_collapsed().is_none());
+        assert!(parse_symbol("s m p 1 q/impl#[Read]").unwrap().with_impl_collapsed(&TypePaths::default()).is_none());
         assert!(parse_symbol("s m p 1 q/impl#[Read][Planner]")
             .unwrap()
-            .with_impl_collapsed()
+            .with_impl_collapsed(&TypePaths::default())
             .is_none());
         // A symbol with no impl marker passes through unchanged.
         let plain = parse_symbol("s m p 1 q/Read#").unwrap();
-        assert_eq!(plain.with_impl_collapsed().as_ref(), Some(&plain));
+        assert_eq!(plain.with_impl_collapsed(&TypePaths::default()).as_ref(), Some(&plain));
     }
 
     #[test]
@@ -4745,6 +5204,83 @@ mod tests {
                 },
             }]
         );
+    }
+
+    #[test]
+    fn a_typescript_this_receiver_is_skipped() {
+        // scip-typescript reports an explicit `this` parameter as its own
+        // descriptor rather than as a local — the same first-entry rule
+        // applies to it as to rust-analyzer's `self` local.
+        // `someMethod(this: ReadRequest, count: number): void`
+        let bytes = index(vec![document_with(
+            "src/index.ts",
+            vec![
+                info(
+                    "s m own 1 someMethod().",
+                    ScipKind::Method,
+                    "someMethod",
+                    "someMethod(this: ReadRequest, count: number): void",
+                ),
+                info(
+                    "s m own 1 someMethod().(this)",
+                    ScipKind::ThisParameter,
+                    "this",
+                    "this: ReadRequest",
+                ),
+                info(
+                    "s m own 1 someMethod().(count)",
+                    ScipKind::Parameter,
+                    "count",
+                    "count: number",
+                ),
+            ],
+            vec![
+                definition_spanning("s m own 1 someMethod().", [0, 0, 10], [0, 0, 0, 52]),
+                definition_spanning("s m own 1 someMethod().(this)", [0, 11, 15], [0, 11, 0, 15]),
+                definition_spanning("s m own 1 someMethod().(count)", [0, 31, 36], [0, 31, 0, 36]),
+            ],
+        )]);
+        let outcome = convert_index(&bytes, &config("ts"), "v1").expect("converts");
+
+        assert!(!outcome.candidates.iter().any(|c| c.node.name == "this"));
+        let count = candidate(&outcome, "ts::pkg:own/method:someMethod/param:count");
+        assert_eq!(count.node.position_within_parent, Some(0));
+    }
+
+    #[test]
+    fn a_lifetime_in_a_parameter_s_declared_type_does_not_affect_its_name() {
+        // `pub fn read<'a>(path: &'a str, cow: Cow<'a, str>) -> usize` —
+        // neither parameter's own name is anywhere near the `'a` inside its
+        // type, but this guards against a future lifetime-stripping change
+        // reaching past the `&` `entry_name` scopes it to: stripping into the
+        // type would silently rename or drop an ordinary parameter.
+        let bytes = index(vec![document_with(
+            "src/lib.rs",
+            vec![
+                info(
+                    "s m own 1 read().",
+                    ScipKind::Function,
+                    "read",
+                    "pub fn read<'a>(path: &'a str, cow: Cow<'a, str>) -> usize",
+                ),
+                info("s m own 1 read().(path)", ScipKind::Parameter, "path", "path: &'a str"),
+                info("s m own 1 read().(cow)", ScipKind::Parameter, "cow", "cow: Cow<'a, str>"),
+            ],
+            vec![
+                definition_spanning("s m own 1 read().", [0, 7, 11], [0, 0, 0, 60]),
+                definition_spanning("s m own 1 read().(path)", [0, 17, 21], [0, 17, 0, 21]),
+                definition_spanning("s m own 1 read().(cow)", [0, 32, 35], [0, 32, 0, 35]),
+            ],
+        )]);
+        let outcome = convert(&bytes).expect("converts");
+
+        let path = candidate(&outcome, "rust::pkg:own/fn:read/param:path");
+        assert_eq!(path.node.position_within_parent, Some(0));
+        assert_eq!(path.node.shape.declared_type.as_deref(), Some("&'a str"));
+
+        let cow = candidate(&outcome, "rust::pkg:own/fn:read/param:cow");
+        assert_eq!(cow.node.position_within_parent, Some(1));
+        assert_eq!(cow.node.shape.declared_type.as_deref(), Some("Cow<'a, str>"));
     }
 
     #[test]

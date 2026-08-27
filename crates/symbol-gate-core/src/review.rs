@@ -585,7 +585,6 @@ mod tests {
             visibility: Visibility::Public,
             summary: summary.map(|s| s.to_string()),
             extended_documentation: None,
-            examples: Vec::new(),
             doc_links: Vec::new(),
             shape: Shape::default(),
             resolved_type_references: Vec::new(),

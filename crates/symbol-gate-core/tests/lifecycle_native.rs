@@ -227,6 +227,8 @@ fn node(key: &str, kind: SymbolKind) -> CanonicalNode {
         // Context-bearing kinds owe a summary; giving them one by default keeps
         // every test that is not *about* summaries out of `MissingSummary`.
         summary: kind.is_context_bearing().then(|| format!("{kind:?} summary.")),
+        extended_documentation: None,
+        doc_links: Vec::new(),
         shape: Shape { form: form_for(kind), ..Shape::default() },
         resolved_type_references: Vec::new(),
         labels: Vec::new(),

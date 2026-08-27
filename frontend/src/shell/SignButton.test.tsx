@@ -79,7 +79,6 @@ async function mountStore(response: SessionResponse): Promise<Harness> {
   const store = createSessionStore({
     api,
     subscribe: stream.subscribe,
-    hasToken: () => true,
   });
   store.start();
   await waitFor(() => {

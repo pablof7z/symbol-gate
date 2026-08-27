@@ -474,7 +474,11 @@ mod tests {
 
         let policy = Policy::load(&paths.policy()).unwrap();
         assert_eq!(policy.repository_id, "sg-test");
-        assert_eq!(policy.exclude, default_exclude_globs());
+        // `normalized()` sorts, so compare against the sorted defaults rather
+        // than their declaration order.
+        let mut expected = default_exclude_globs();
+        expected.sort();
+        assert_eq!(policy.exclude, expected);
         assert_eq!(policy.source_globs, default_source_globs());
         assert!(paths.notes_dir().is_dir());
         assert!(paths.feedback_dir().is_dir());

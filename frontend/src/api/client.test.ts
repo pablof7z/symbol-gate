@@ -5,20 +5,8 @@ import {
   IncompatibleVersionError,
   StaleWriteError,
   TransportError,
-  UnauthorizedError,
   classifyApiError,
 } from "./errors";
-
-const TOKEN = "Tzt7k9QpX2mA-secret-session-token";
-
-// The client's only dependency besides `fetch`. Stubbing it keeps these tests
-// from depending on the URL jsdom happens to start with.
-vi.mock("./token", () => ({
-  getToken: () => TOKEN,
-  hasToken: () => true,
-  tokenState: () => "present",
-  isFragmentStripped: () => true,
-}));
 
 import * as client from "./client";
 
@@ -160,12 +148,15 @@ describe("request shape", () => {
     ],
   ];
 
-  it.each(invocations)("%s sends the bearer token and the API version header", async (_name, run) => {
+  it.each(invocations)("%s sends the API version header and no Authorization header", async (
+    _name,
+    run,
+  ) => {
     await run();
     const [, init] = lastCall();
 
-    expect(headerOf(init, "Authorization")).toBe(`Bearer ${TOKEN}`);
     expect(headerOf(init, "X-Symbol-Gate-Api")).toBe("1");
+    expect(headerOf(init, "Authorization")).toBeUndefined();
   });
 
   it.each(invocations)("%s uses a relative same-origin path", async (_name, run) => {
@@ -252,7 +243,10 @@ describe("query encoding", () => {
 
 describe("error envelope parsing", () => {
   const cases: Array<[number, string, string]> = [
-    [401, "unauthorized", "unauthorized"],
+    // Neither code is one this server emits any more (the review server does
+    // no request-level auth of any kind), but the parser must still turn an
+    // unrecognised wire code into a usable, non-crashing generic error.
+    [401, "unauthorized", "other"],
     [403, "origin_rejected", "other"],
     [400, "incompatible_version", "incompatible_version"],
     [409, "session_stale", "stale"],
@@ -291,10 +285,7 @@ describe("error envelope parsing", () => {
     expect(noteStale).toBeInstanceOf(StaleWriteError);
   });
 
-  it("gives 401 and incompatible_version their own classes", async () => {
-    fetchMock.mockResolvedValueOnce(errorResponse(401, "unauthorized"));
-    expect(await client.getSession().catch((e: unknown) => e)).toBeInstanceOf(UnauthorizedError);
-
+  it("gives incompatible_version its own class", async () => {
     fetchMock.mockResolvedValueOnce(errorResponse(400, "incompatible_version"));
     expect(await client.getSession().catch((e: unknown) => e)).toBeInstanceOf(
       IncompatibleVersionError,
@@ -413,60 +404,14 @@ describe("retry policy", () => {
   });
 });
 
-describe("token confinement", () => {
-  it("never puts the token in a thrown error's message", async () => {
-    const failures: Array<() => Promise<unknown>> = [
-      () => {
-        fetchMock.mockRejectedValue(new TypeError(`Failed to fetch ${TOKEN}`));
-        return client.getSession();
-      },
-      () => {
-        fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
-        return client.approveItem({ item_id: "i", item_digest: "d", session_revision: 1 });
-      },
-      () => {
-        fetchMock.mockResolvedValue(errorResponse(401, "unauthorized"));
-        return client.getSession();
-      },
-      () => {
-        fetchMock.mockResolvedValue(errorResponse(409, "session_stale"));
-        return client.rescan();
-      },
-      () => {
-        fetchMock.mockResolvedValue({
-          ok: true,
-          status: 200,
-          text: () => Promise.resolve("not json at all"),
-        });
-        return client.getSession();
-      },
-      () => {
-        fetchMock.mockResolvedValue(
-          jsonResponse({ schema_version: 1, api_version: 99, state: "ready" }),
-        );
-        return client.getSession();
-      },
-    ];
-
-    for (const run of failures) {
-      fetchMock.mockClear();
-      const error = (await run().catch((e: unknown) => e)) as Error;
-      expect(error).toBeInstanceOf(Error);
-      expect(error.message).not.toContain(TOKEN);
-      expect(String(error)).not.toContain(TOKEN);
-      expect(error.stack ?? "").not.toContain(TOKEN);
-    }
-  });
-
+describe("query confinement", () => {
   it("strips the query from a path embedded in a transport error", async () => {
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
 
-    // The event stream is the one endpoint whose URL carries the token; an error
-    // rendering its path must not carry the query along with it.
-    const error = new TransportError("GET", `/api/v1/events?token=${TOKEN}`, null);
+    const error = new TransportError("GET", "/api/v1/events?foo=bar", null);
 
     expect(error.message).toContain("/api/v1/events");
-    expect(error.message).not.toContain(TOKEN);
+    expect(error.message).not.toContain("foo=bar");
     expect(error.message).not.toContain("?");
   });
 });

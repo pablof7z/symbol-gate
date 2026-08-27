@@ -29,11 +29,9 @@ use symbol_gate_web::engine::fake::FakeEngine;
 use symbol_gate_web::state::ReviewServer;
 use symbol_gate_web::{ReviewServerOptions, API_VERSION};
 
-/// A running server, its token, and the thread serving it.
+/// A running server and the thread serving it.
 struct Harness {
     addr: SocketAddr,
-    origin: String,
-    token: String,
     engine: Arc<FakeEngine>,
     handle: symbol_gate_web::http::ServerHandle,
 }
@@ -47,16 +45,15 @@ impl Harness {
             open_browser: false,
             port: None,
         };
-        let (server, token) =
+        let server =
             ReviewServer::bind_for_test(Box::new(SharedEngine(Arc::clone(&engine))), &options)
                 .expect("bind");
         let addr = server.local_addr();
-        let origin = server.origin().to_string();
         let handle = server.handle();
         std::thread::spawn(move || {
             let _ = server.run();
         });
-        Harness { addr, origin, token, engine, handle }
+        Harness { addr, engine, handle }
     }
 
     /// Send one request and read its response.
@@ -100,28 +97,23 @@ impl Harness {
         Response { status, body }
     }
 
-    /// A GET carrying the right token and version.
+    /// A GET carrying the right version.
     fn get(&self, path: &str) -> Response {
         self.send(&Request {
             method: "GET",
             path,
-            headers: vec![
-                ("Authorization".into(), format!("Bearer {}", self.token)),
-                ("X-Symbol-Gate-Api".into(), API_VERSION.to_string()),
-            ],
+            headers: vec![("X-Symbol-Gate-Api".into(), API_VERSION.to_string())],
             body: None,
         })
     }
 
-    /// A POST carrying the right token, version, and origin.
+    /// A POST carrying the right version.
     fn post(&self, path: &str, body: &str) -> Response {
         self.send(&Request {
             method: "POST",
             path,
             headers: vec![
-                ("Authorization".into(), format!("Bearer {}", self.token)),
                 ("X-Symbol-Gate-Api".into(), API_VERSION.to_string()),
-                ("Origin".into(), self.origin.clone()),
                 ("Content-Type".into(), "application/json".into()),
             ],
             body: Some(body),
@@ -248,11 +240,14 @@ fn first_pending(harness: &Harness) -> (String, String) {
 }
 
 // ---------------------------------------------------------------------------
-// Authentication and the guards
+// No request-level auth, and the version guard
 // ---------------------------------------------------------------------------
 
+/// The product's access-control story is loopback binding alone: a request
+/// carrying no credentials of any kind, and no `Origin` header on a mutation,
+/// is served exactly like one that does.
 #[test]
-fn a_request_with_no_token_is_refused() {
+fn a_request_with_no_credentials_of_any_kind_is_served() {
     let harness = Harness::start(FakeEngine::change_repository());
     let response = harness.send(&Request {
         method: "GET",
@@ -260,84 +255,17 @@ fn a_request_with_no_token_is_refused() {
         headers: vec![("X-Symbol-Gate-Api".into(), API_VERSION.to_string())],
         body: None,
     });
-    assert_eq!(response.status, 401);
-    assert_eq!(response.code().as_deref(), Some("unauthorized"));
+    assert_eq!(response.status, 200);
 }
 
 #[test]
-fn a_request_with_the_wrong_token_is_refused() {
-    let harness = Harness::start(FakeEngine::change_repository());
-    let response = harness.send(&Request {
-        method: "GET",
-        path: "/api/v1/session",
-        headers: vec![
-            ("Authorization".into(), format!("Bearer {}", "0".repeat(64))),
-            ("X-Symbol-Gate-Api".into(), API_VERSION.to_string()),
-        ],
-        body: None,
-    });
-    assert_eq!(response.status, 401);
-}
-
-/// Two repositories can be reviewed at once, each with its own process and its
-/// own token. Neither token may open the other's session.
-#[test]
-fn a_token_valid_for_another_server_is_refused() {
-    let first = Harness::start(FakeEngine::change_repository());
-    let second = Harness::start(FakeEngine::change_repository());
-    assert_ne!(first.token, second.token);
-
-    let response = first.send(&Request {
-        method: "GET",
-        path: "/api/v1/session",
-        headers: vec![
-            ("Authorization".into(), format!("Bearer {}", second.token)),
-            ("X-Symbol-Gate-Api".into(), API_VERSION.to_string()),
-        ],
-        body: None,
-    });
-    assert_eq!(response.status, 401);
-}
-
-#[test]
-fn a_missing_or_wrong_api_version_is_refused() {
-    let harness = Harness::start(FakeEngine::change_repository());
-
-    let missing = harness.send(&Request {
-        method: "GET",
-        path: "/api/v1/session",
-        headers: vec![("Authorization".into(), format!("Bearer {}", harness.token))],
-        body: None,
-    });
-    assert_eq!(missing.status, 400);
-    assert_eq!(missing.code().as_deref(), Some("incompatible_version"));
-
-    let wrong = harness.send(&Request {
-        method: "GET",
-        path: "/api/v1/session",
-        headers: vec![
-            ("Authorization".into(), format!("Bearer {}", harness.token)),
-            ("X-Symbol-Gate-Api".into(), "2".into()),
-        ],
-        body: None,
-    });
-    assert_eq!(wrong.status, 400);
-    assert_eq!(wrong.code().as_deref(), Some("incompatible_version"));
-}
-
-#[test]
-fn a_mutation_without_a_same_origin_header_is_refused() {
+fn a_mutation_with_no_origin_header_is_served() {
     let harness = Harness::start(FakeEngine::change_repository());
     let (id, digest) = first_pending(&harness);
-    let body = format!(
-        r#"{{"item_id":"{id}","item_digest":"{digest}","session_revision":1}}"#
-    );
+    let body = format!(r#"{{"item_id":"{id}","item_digest":"{digest}","session_revision":1}}"#);
 
     for origin in [None, Some("http://evil.example")] {
-        let mut headers = vec![
-            ("Authorization".into(), format!("Bearer {}", harness.token)),
-            ("X-Symbol-Gate-Api".into(), API_VERSION.to_string()),
-        ];
+        let mut headers = vec![("X-Symbol-Gate-Api".into(), API_VERSION.to_string())];
         if let Some(origin) = origin {
             headers.push(("Origin".into(), origin.to_string()));
         }
@@ -347,12 +275,31 @@ fn a_mutation_without_a_same_origin_header_is_refused() {
             headers,
             body: Some(&body),
         });
-        assert_eq!(response.status, 403, "origin {origin:?} was accepted");
-        assert_eq!(response.code().as_deref(), Some("origin_rejected"));
+        assert_ne!(response.status, 403, "origin {origin:?} was rejected");
     }
+}
 
-    // And a GET still needs none.
-    assert_eq!(harness.get("/api/v1/session").status, 200);
+#[test]
+fn a_missing_or_wrong_api_version_is_refused() {
+    let harness = Harness::start(FakeEngine::change_repository());
+
+    let missing = harness.send(&Request {
+        method: "GET",
+        path: "/api/v1/session",
+        headers: vec![],
+        body: None,
+    });
+    assert_eq!(missing.status, 400);
+    assert_eq!(missing.code().as_deref(), Some("incompatible_version"));
+
+    let wrong = harness.send(&Request {
+        method: "GET",
+        path: "/api/v1/session",
+        headers: vec![("X-Symbol-Gate-Api".into(), "2".into())],
+        body: None,
+    });
+    assert_eq!(wrong.status, 400);
+    assert_eq!(wrong.code().as_deref(), Some("incompatible_version"));
 }
 
 // ---------------------------------------------------------------------------
@@ -607,19 +554,6 @@ fn no_response_body_carries_an_absolute_path() {
             !response.body.contains("/Users/someone"),
             "part of an absolute path reached the browser: {}",
             response.body
-        );
-    }
-}
-
-/// The token authorizes everything; it must appear in nothing it authorizes.
-#[test]
-fn no_response_body_carries_the_session_token() {
-    let harness = Harness::start(FakeEngine::change_repository());
-    for path in ["/api/v1/session", "/api/v1/presets", "/", "/index.html"] {
-        let response = harness.get(path);
-        assert!(
-            !response.body.contains(&harness.token),
-            "the session token appeared in the body of {path}"
         );
     }
 }

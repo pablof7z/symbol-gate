@@ -29,7 +29,7 @@ const MAX_HEADERS: usize = 100;
 pub enum Method {
     /// A safe read.
     Get,
-    /// A mutating request, which additionally requires a same-origin `Origin`.
+    /// A mutating request.
     Post,
     /// A preflight or capability probe.
     Options,
@@ -47,11 +47,6 @@ impl Method {
             "HEAD" => Some(Method::Head),
             _ => None,
         }
-    }
-
-    /// Whether this method may change server state.
-    pub fn is_mutating(self) -> bool {
-        matches!(self, Method::Post)
     }
 }
 
@@ -90,23 +85,6 @@ impl Request {
     /// One query parameter by name.
     pub fn query_param(&self, name: &str) -> Option<&str> {
         self.query.get(name).map(String::as_str)
-    }
-
-    /// The bearer credential from `Authorization`, when the scheme is `Bearer`.
-    pub fn bearer_token(&self) -> Option<&str> {
-        let raw = self.header("authorization")?;
-        let (scheme, credential) = raw.split_once(' ')?;
-        if !scheme.eq_ignore_ascii_case("bearer") {
-            return None;
-        }
-        let credential = credential.trim_matches(|c| c == ' ' || c == '\t');
-        // An empty credential is not a credential: `Some("")` would compare equal
-        // to an empty expected token and authorize the request.
-        if credential.is_empty() {
-            None
-        } else {
-            Some(credential)
-        }
     }
 
     /// Whether the client asked to keep the connection open.
@@ -757,17 +735,6 @@ mod tests {
             read_request(&mut cursor, 1024),
             ReadOutcome::Failed(ParseFailure::Malformed(_))
         ));
-    }
-
-    #[test]
-    fn bearer_token_accepts_only_the_bearer_scheme() {
-        assert_eq!(request_with(&[("authorization", "Bearer x")]).bearer_token(), Some("x"));
-        assert_eq!(request_with(&[("authorization", "bearer x")]).bearer_token(), Some("x"));
-        assert_eq!(request_with(&[("authorization", "BEARER  x ")]).bearer_token(), Some("x"));
-        assert_eq!(request_with(&[("authorization", "Basic x")]).bearer_token(), None);
-        assert_eq!(request_with(&[("authorization", "Bearer")]).bearer_token(), None);
-        assert_eq!(request_with(&[("authorization", "Bearer ")]).bearer_token(), None);
-        assert_eq!(request_with(&[]).bearer_token(), None);
     }
 
     #[test]

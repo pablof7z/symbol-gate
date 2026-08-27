@@ -18,7 +18,7 @@ import blockedBaseline from "../../fixtures/blocked-baseline.json";
 import blockedCoverage from "../../fixtures/blocked-coverage.json";
 import blockedExtraction from "../../fixtures/blocked-extraction.json";
 import blockedTrustedKey from "../../fixtures/blocked-trusted-key.json";
-import { BlockingState, MissingTokenState } from "./BlockingState";
+import { BlockingState } from "./BlockingState";
 
 type Blocked = Extract<SessionResponse, { state: "blocked" }>;
 
@@ -83,30 +83,5 @@ describe("BlockingState", () => {
       />,
     );
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
-  });
-});
-
-describe("MissingTokenState", () => {
-  it("says the URL the CLI printed is the only way back", () => {
-    render(<MissingTokenState />);
-
-    expect(screen.getByRole("alert")).toBeInTheDocument();
-    expect(screen.getByText("symbol-gate review")).toBeInTheDocument();
-    expect(screen.getByText(/Reopen that URL/)).toBeInTheDocument();
-  });
-
-  it("offers no retry and no way to supply a token", () => {
-    // There is nothing to retry and nothing to prompt for: prompting would
-    // train a reviewer to paste a process credential into a form.
-    render(<MissingTokenState />);
-
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(document.querySelectorAll("input, form")).toHaveLength(0);
-  });
-
-  it("has no accessibility violations", async () => {
-    const { container } = render(<MissingTokenState />);
-    expect(await axe(container)).toHaveNoViolations();
   });
 });

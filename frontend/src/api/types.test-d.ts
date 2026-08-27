@@ -139,7 +139,7 @@ const _sessionModeCount: 2 = SESSION_MODES.length;
 const _symbolSourceCount: 2 = SYMBOL_SOURCES.length;
 const _detailKindCount: 5 = DETAIL_KINDS.length;
 const _coreErrorCodeCount: 29 = CORE_ERROR_CODES.length;
-const _webErrorCodeCount: 7 = WEB_ERROR_CODES.length;
+const _webErrorCodeCount: 5 = WEB_ERROR_CODES.length;
 
 // ---------------------------------------------------------------------------
 // Shapes. Absent-versus-null is asserted by construction: an omitted `?` field
@@ -182,7 +182,6 @@ const _contextRow: TreeNode = {
   item_id: null,
   has_children: true,
   extended_documentation: null,
-  examples: [],
   doc_links: [],
 };
 
@@ -281,7 +280,6 @@ const _blockedWithoutRemedy: SessionResponse = {
 
 const _symbol: SymbolView = {
   extended_documentation: null,
-  examples: [],
   doc_links: [],
   key: "rust::struct:ReadSource/field:relay",
   name: "relay",

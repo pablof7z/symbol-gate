@@ -75,6 +75,24 @@
     --sg-approved: 148 48% 26%;
     --sg-feedback: 264 42% 40%;
 
+    /* Declaration-role buckets (ShapeForm), one hue per bucket, applied to a
+       row's name text. Decorative context, not state — unlike the change-type
+       and decision-state colours above, there is no glyph requirement here.
+       Hues sit clearly outside the four state hues (~148/0/33/264): 65, 90 and
+       115 fill the gap between changed (33) and added/approved (148); 180,
+       205 and 230 fill the gap between added/approved (148) and feedback
+       (264); 300 and 315 fill the gap between feedback (264) and removed (0),
+       each with at least a 10° margin either side. `unclassified` has none of
+       its own; it falls back to `--sg-name`. */
+    --sg-form-container: 65 34% 28%;
+    --sg-form-type-decl: 90 32% 28%;
+    --sg-form-contract-decl: 115 30% 28%;
+    --sg-form-callable: 180 34% 28%;
+    --sg-form-data-member: 205 36% 30%;
+    --sg-form-variant: 230 34% 32%;
+    --sg-form-parameter-decl: 300 30% 30%;
+    --sg-form-macro-decl: 315 32% 30%;
+
     --sg-glyph-added: "+";
     --sg-glyph-removed: "\2212"; /* minus sign, not a hyphen */
     --sg-glyph-changed: "\223C"; /* tilde operator */
@@ -130,6 +148,15 @@
 
       --sg-approved: 146 44% 62%;
       --sg-feedback: 266 52% 76%;
+
+      --sg-form-container: 65 40% 66%;
+      --sg-form-type-decl: 90 38% 64%;
+      --sg-form-contract-decl: 115 36% 64%;
+      --sg-form-callable: 180 40% 66%;
+      --sg-form-data-member: 205 42% 68%;
+      --sg-form-variant: 230 40% 70%;
+      --sg-form-parameter-decl: 300 36% 68%;
+      --sg-form-macro-decl: 315 38% 68%;
     }
   }
 
@@ -180,6 +207,15 @@
 
     --sg-approved: 146 44% 62%;
     --sg-feedback: 266 52% 76%;
+
+    --sg-form-container: 65 40% 66%;
+    --sg-form-type-decl: 90 38% 64%;
+    --sg-form-contract-decl: 115 36% 64%;
+    --sg-form-callable: 180 40% 66%;
+    --sg-form-data-member: 205 42% 68%;
+    --sg-form-variant: 230 40% 70%;
+    --sg-form-parameter-decl: 300 36% 68%;
+    --sg-form-macro-decl: 315 38% 68%;
   }
 }
 

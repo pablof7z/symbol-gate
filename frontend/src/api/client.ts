@@ -6,8 +6,8 @@
  *
  * Rules this module enforces so no caller has to remember them:
  *
- * - Every request carries `Authorization: Bearer <token>` and
- *   `X-Symbol-Gate-Api: 1`.
+ * - Every request carries `X-Symbol-Gate-Api: 1`. There is no request-level
+ *   auth: the server's entire access-control story is binding to `127.0.0.1`.
  * - Every URL is relative and same-origin. The CSP is `connect-src 'self'`, and
  *   an absolute URL is exactly how that gets violated by accident.
  * - `credentials: "omit"`, `cache: "no-store"`, `redirect: "error"`. A redirect
@@ -26,7 +26,6 @@ import {
   errorFromEnvelope,
   isAbortError,
 } from "./errors";
-import { getToken } from "./token";
 import { API_VERSION, API_VERSION_HEADER } from "./types";
 import type {
   ItemMutation,
@@ -237,7 +236,6 @@ async function request<T>(
 
 function buildInit(method: "GET" | "POST", options: RequestOptions): RequestInit {
   const headers: Record<string, string> = {
-    Authorization: `Bearer ${getToken()}`,
     [API_VERSION_HEADER]: String(API_VERSION),
     Accept: "application/json",
   };
@@ -245,9 +243,6 @@ function buildInit(method: "GET" | "POST", options: RequestOptions): RequestInit
     headers["Content-Type"] = "application/json";
   }
 
-  // `Origin` is a forbidden header name: the browser sets it on every mutating
-  // request and script cannot. The server's `origin_rejected` check therefore
-  // works precisely because this code cannot participate in it.
   return {
     method,
     headers,
@@ -335,7 +330,7 @@ export interface ReviewApiClient {
   sign(input: SignRequest): Promise<SignResult>;
 }
 
-/** The real client, bound to `fetch` and the in-memory session token. */
+/** The real client, bound to `fetch`. */
 export const reviewApi: ReviewApiClient = {
   getSession,
   getSymbol,

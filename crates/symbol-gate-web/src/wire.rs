@@ -20,7 +20,7 @@ use symbol_gate_core::error::{Error, ErrorDetail};
 use symbol_gate_core::review::{ReviewItem, SigningReadiness};
 use symbol_gate_core::symbol::{CanonicalNode, Origin};
 
-use symbol_gate_core::symbol::{DocExample, DocLink};
+use symbol_gate_core::symbol::DocLink;
 use crate::engine::{
     EngineNote, EngineSignOutcome, FeedbackPreset, RepositoryIdentity, SignedEvent, UnsignedEvent,
 };
@@ -161,12 +161,6 @@ pub struct TreeNode {
     /// there would bury the names the reviewer is scanning. The inspector shows
     /// it for the selected symbol.
     pub extended_documentation: Option<String>,
-    /// Fenced code examples from the symbol's documentation, in source order.
-    ///
-    /// Source-owned and signed like everything else here. An example is often
-    /// the fastest way to judge whether a name means what it claims, which is
-    /// exactly the judgement this application exists to support.
-    pub examples: Vec<DocExample>,
     /// Intra-doc links from the symbol's documentation.
     pub doc_links: Vec<DocLink>,
 }
@@ -203,7 +197,6 @@ impl TreeNode {
             item_id,
             has_children,
             extended_documentation: node.extended_documentation.clone(),
-            examples: node.examples.clone(),
             doc_links: node.doc_links.clone(),
         }
     }
@@ -560,8 +553,6 @@ pub struct SymbolView {
     /// The review item deciding this symbol, `null` when it is not reviewable.
     pub item_id: Option<String>,    /// Source-owned prose beyond the one-line summary.
     pub extended_documentation: Option<String>,
-    /// Fenced code examples from the symbol's documentation, in source order.
-    pub examples: Vec<DocExample>,
     /// Intra-doc links from the symbol's documentation.
     pub doc_links: Vec<DocLink>,
 
@@ -590,7 +581,6 @@ impl SymbolView {
                 .collect(),
             labels: node.labels.clone(),
             extended_documentation: node.extended_documentation.clone(),
-            examples: node.examples.clone(),
             doc_links: node.doc_links.clone(),
             ancestors,
             source,
@@ -1031,10 +1021,6 @@ impl ErrorResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WebErrorCode {
-    /// Missing or wrong bearer token.
-    Unauthorized,
-    /// Mutating request with a missing or foreign `Origin`.
-    OriginRejected,
     /// `X-Symbol-Gate-Api` is not the version this build speaks.
     IncompatibleVersion,
     /// Malformed JSON, missing field, or wrong method.
@@ -1051,8 +1037,6 @@ impl WebErrorCode {
     /// The stable snake_case wire string for this code.
     pub fn wire_name(self) -> &'static str {
         match self {
-            WebErrorCode::Unauthorized => "unauthorized",
-            WebErrorCode::OriginRejected => "origin_rejected",
             WebErrorCode::IncompatibleVersion => "incompatible_version",
             WebErrorCode::BadRequest => "bad_request",
             WebErrorCode::NotFound => "not_found",
@@ -1064,8 +1048,6 @@ impl WebErrorCode {
     /// The HTTP status this code is returned with.
     pub fn http_status(self) -> u16 {
         match self {
-            WebErrorCode::Unauthorized => 401,
-            WebErrorCode::OriginRejected => 403,
             WebErrorCode::IncompatibleVersion => 400,
             WebErrorCode::BadRequest => 400,
             WebErrorCode::NotFound => 404,
@@ -1077,15 +1059,7 @@ impl WebErrorCode {
     /// Every web-layer code, in stable order.
     pub fn all() -> &'static [WebErrorCode] {
         use WebErrorCode::*;
-        &[
-            Unauthorized,
-            OriginRejected,
-            IncompatibleVersion,
-            BadRequest,
-            NotFound,
-            PayloadTooLarge,
-            Internal,
-        ]
+        &[IncompatibleVersion, BadRequest, NotFound, PayloadTooLarge, Internal]
     }
 }
 
@@ -1499,7 +1473,6 @@ mod tests {
             resolved_type_references: Vec::new(),
             labels: Vec::new(),
             extended_documentation: None,
-            examples: Vec::new(),
             doc_links: Vec::new(),
             origin: Origin::SourceAuthored,
         }
@@ -1601,7 +1574,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_string(&tree_node).unwrap(),
-            r#"{"key":"rust::struct:A","parent_key":"rust::","name":"A","kind":"struct","visibility":"public","summary":"A thing.","shape":{"form":"unclassified","modifiers":[],"bounds":[]},"type_references":[],"labels":[],"generated":false,"presence":"current","reviewable":true,"item_id":"item-1","has_children":true,"extended_documentation":null,"examples":[],"doc_links":[]}"#
+            r#"{"key":"rust::struct:A","parent_key":"rust::","name":"A","kind":"struct","visibility":"public","summary":"A thing.","shape":{"form":"unclassified","modifiers":[],"bounds":[]},"type_references":[],"labels":[],"generated":false,"presence":"current","reviewable":true,"item_id":"item-1","has_children":true,"extended_documentation":null,"doc_links":[]}"#
         );
     }
 
@@ -1752,7 +1725,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_string(&view).unwrap(),
-            r#"{"key":"rust::struct:A","name":"A","kind":"struct","visibility":"public","summary":"A thing.","shape":{"form":"unclassified","modifiers":[],"bounds":[]},"type_references":[],"labels":[],"ancestors":[{"key":"rust::","name":"rust","kind":"repository"}],"source":"current","in_projection":true,"item_id":null,"extended_documentation":null,"examples":[],"doc_links":[]}"#
+            r#"{"key":"rust::struct:A","name":"A","kind":"struct","visibility":"public","summary":"A thing.","shape":{"form":"unclassified","modifiers":[],"bounds":[]},"type_references":[],"labels":[],"ancestors":[{"key":"rust::","name":"rust","kind":"repository"}],"source":"current","in_projection":true,"item_id":null,"extended_documentation":null,"doc_links":[]}"#
         );
     }
 
@@ -1848,11 +1821,11 @@ mod tests {
         );
 
         let (status, response) =
-            ErrorResponse::from_web(WebErrorCode::Unauthorized, "no bearer token");
-        assert_eq!(status, 401);
+            ErrorResponse::from_web(WebErrorCode::BadRequest, "malformed request body");
+        assert_eq!(status, 400);
         assert_eq!(
             serde_json::to_string(&response).unwrap(),
-            r#"{"schema_version":1,"api_version":1,"error":{"code":"unauthorized","message":"no bearer token","details":[]}}"#
+            r#"{"schema_version":1,"api_version":1,"error":{"code":"bad_request","message":"malformed request body","details":[]}}"#
         );
     }
 
@@ -2410,8 +2383,6 @@ mod tests {
     #[test]
     fn every_web_code_maps_to_its_documented_status() {
         let documented = [
-            (WebErrorCode::Unauthorized, "unauthorized", 401),
-            (WebErrorCode::OriginRejected, "origin_rejected", 403),
             (WebErrorCode::IncompatibleVersion, "incompatible_version", 400),
             (WebErrorCode::BadRequest, "bad_request", 400),
             (WebErrorCode::NotFound, "not_found", 404),

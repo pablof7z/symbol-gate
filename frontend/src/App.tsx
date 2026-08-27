@@ -50,7 +50,7 @@ import {
 } from "@/state/session";
 import { KindFilter, kindsPresent, SymbolTree } from "@/tree";
 
-import { BlockingState, MissingTokenState } from "./shell/BlockingState";
+import { BlockingState } from "./shell/BlockingState";
 import { Header } from "./shell/Header";
 import { SignButton } from "./shell/SignButton";
 import { Toaster } from "./shell/Toaster";
@@ -343,15 +343,12 @@ function LoadingScreen() {
 }
 
 /**
- * The three unrecoverable startup conditions.
+ * The unrecoverable startup conditions.
  *
- * All three mean this page no longer belongs to a live review process. None is
- * retried, and the missing-token case issues no request at all: the token
- * exists only in the URL the CLI printed, so there is nothing to ask for and
- * nothing to try again.
+ * Both mean this page no longer belongs to a live review process. Neither is
+ * retried.
  */
 function FatalScreen({ reason }: { reason: FatalReason }) {
-  if (reason.kind === "missing_token") return <MissingTokenState />;
   return <BlockingState blocking={{ code: reason.kind, message: reason.message, remedy: null }} />;
 }
 

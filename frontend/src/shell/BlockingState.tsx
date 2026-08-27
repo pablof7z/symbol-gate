@@ -23,9 +23,9 @@ import { Button } from "@/components/ui/button";
  * What this screen renders.
  *
  * `BlockingView` from `GET /session` satisfies it exactly. `code` is widened to
- * `string` only so that the two client-side conditions — a rejected token and
- * an API version mismatch — can name themselves here too, rather than being
- * dressed up as core error codes they are not.
+ * `string` only so that client-side conditions — a rejected request, an API
+ * version mismatch, a transport failure — can name themselves here too, rather
+ * than being dressed up as core error codes they are not.
  */
 export interface BlockingDetails {
   /** The concrete cause, as a wire code string. Never invented prose. */
@@ -78,29 +78,6 @@ export function BlockingState({ blocking, onRetry }: BlockingStateProps) {
           Try again
         </Button>
       )}
-    </BlockingShell>
-  );
-}
-
-/**
- * The blocking screen for a page opened without a session token.
- *
- * Unrecoverable by design. The token exists only in the URL fragment the CLI
- * printed, it is never persisted, and there is nothing to prompt for: asking
- * for it would train a reviewer to paste a process credential into a form. So
- * this state issues no request, offers no retry, and shows no input.
- */
-export function MissingTokenState() {
-  return (
-    <BlockingShell heading="This page has no review session">
-      <p className="text-sm text-foreground">
-        The session token lives only in the URL that{" "}
-        <code className="font-mono">symbol-gate review</code> printed, and it is never saved
-        anywhere. Reopen that URL to continue.
-      </p>
-      <p className="text-sm text-muted-foreground">
-        If the review process has exited, its token no longer authorizes anything; start it again.
-      </p>
     </BlockingShell>
   );
 }

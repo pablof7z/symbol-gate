@@ -29,7 +29,7 @@ export const TOAST_DURATION_MS = 6000;
 /**
  * Mount the transient result viewport.
  *
- * Mounted once, next to the shell, so that a blocked or tokenless page — which
+ * Mounted once, next to the shell, so that a blocked or fatal page — which
  * has no results to report — does not carry one.
  */
 export function Toaster() {

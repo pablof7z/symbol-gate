@@ -129,8 +129,10 @@ const RUST: Lang = Lang {
         "rust::pkg:nmp-query/mod:query/mod:filters/enum:Scope/variant:Muted",
         "rust::pkg:nmp-query/mod:query/struct:PageToken",
         "rust::pkg:nmp-query/mod:query/struct:ReadRequest/field:retry_budget",
+        // `budget_of(&self) -> u32` has no real parameter of its own: its
+        // only parameter is the receiver, which is excluded from the surface
+        // entirely rather than added as `param:self`.
         "rust::pkg:nmp-query/mod:query/struct:ReadRequest/method:budget_of",
-        "rust::pkg:nmp-query/mod:query/struct:ReadRequest/method:budget_of/param:self",
         "rust::pkg:nmp-query/mod:query/struct:ReadRequest/method:route/param:max_events",
         "rust::pkg:nmp-query/mod:query/trait:Retry",
         "rust::pkg:nmp-relaypool",
@@ -1071,10 +1073,12 @@ fn typescript_8_7_summary_and_label_changes() {
 }
 
 // ---------------------------------------------------------------------------
-// Rustdoc extraction: extended docs, examples, and intra-doc links each
-// reopen approval for exactly the field they changed, and only for the
-// symbol they document. Rust-only: this is the enrichment `add-rustdoc-support`
-// adds on top of the one-line summary every SCIP-backed language already has.
+// Rustdoc extraction: extended docs and intra-doc links each reopen approval
+// for exactly the field they changed, and only for the symbol they document.
+// Rust-only: this is the enrichment `add-rustdoc-support` adds on top of the
+// one-line summary every SCIP-backed language already has. Core never parses
+// a `# Examples` heading out of the doc text — it stays ordinary Markdown
+// inside `extended_documentation`, fences included.
 // ---------------------------------------------------------------------------
 
 const READ_REQUEST: &str = "rust::pkg:nmp-query/mod:query/struct:ReadRequest";
@@ -1093,7 +1097,11 @@ fn rust_adding_extended_documentation_reopens_only_that_field() {
 }
 
 #[test]
-fn rust_adding_an_examples_section_reopens_only_that_field() {
+fn rust_adding_an_examples_section_reopens_only_extended_documentation() {
+    // Regression coverage for the removal of the separate `examples` field:
+    // an `# Examples` heading and its fenced code are ordinary Markdown now,
+    // so adding one is an `extended_documentation` change, not an `examples`
+    // change, and the fences survive verbatim inside that field.
     let Some(repo) = setup(&RUST) else { return };
     repo.adopt();
 
@@ -1102,16 +1110,14 @@ fn rust_adding_an_examples_section_reopens_only_that_field() {
     assert_eq!(all_item_keys(&session), vec![READ_REQUEST.to_string()]);
     let item = item_for(&session, READ_REQUEST);
     assert_eq!(item.operation, DiffOp::Changed);
-    assert_eq!(item.changed_fields, vec!["examples".to_string()]);
+    assert_eq!(item.changed_fields, vec!["extended_documentation".to_string()]);
 
     let surface = repo.scan().surface;
     let node = node(&surface, READ_REQUEST);
-    assert_eq!(node.examples.len(), 2);
-    assert_eq!(node.examples[0].info_string, "");
-    assert_eq!(node.examples[0].code, "let limit = 10;\nassert!(limit > 0);");
-    assert_eq!(node.examples[1].info_string, "no_run");
-    assert!(node.examples[1].code.contains("ReadRequest::new(group"));
-    assert!(node.extended_documentation.is_none());
+    let extended = node.extended_documentation.as_deref().expect("extended documentation");
+    assert!(extended.contains("# Examples"));
+    assert!(extended.contains("let limit = 10;"));
+    assert!(extended.contains("ReadRequest::new(group"));
 }
 
 #[test]

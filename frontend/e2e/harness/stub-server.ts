@@ -3,24 +3,22 @@
  *
  * ## Why a real server rather than `page.route()`
  *
- * Three requirements make interception the wrong tool here:
+ * Two requirements make interception the wrong tool here:
  *
  * - `GET /api/v1/events` is a `text/event-stream` the test has to *push into*
  *   mid-test. `route.fulfill()` delivers one complete buffered body; it cannot
  *   hold a socket open.
- * - `Origin` is a forbidden header. The browser sets it on every mutating
- *   request precisely so that script cannot, and the server's `origin_rejected`
- *   check is only meaningful when a real origin check runs against a real
- *   origin.
  * - The bundle and the API must be **same-origin**, because the client sends
  *   `mode: "same-origin"` and the CSP is `connect-src 'self'`. Serving the
  *   bundle from one origin and faking the API from another would quietly
  *   disable both.
  *
  * So this serves the built bundle from `frontend/dist` *and* `/api/v1/*` from
- * one `127.0.0.1` origin, with the real CSP header, the real bearer-token
- * requirement, and the real revision/digest guards. If the application forgets
- * `Authorization` or `X-Symbol-Gate-Api`, every spec fails — which is the point.
+ * one `127.0.0.1` origin, with the real CSP header and the real revision/digest
+ * guards. If the application forgets `X-Symbol-Gate-Api`, every spec fails —
+ * which is the point. There is no request-level auth to enforce: the product's
+ * whole access-control story is binding to `127.0.0.1`, same as the real
+ * server.
  *
  * ## What it deliberately does not do
  *
@@ -91,9 +89,7 @@ export interface StubOptions {
 export interface StubServer {
   /** `http://127.0.0.1:<port>`. */
   readonly origin: string;
-  /** The process-scoped session token. */
-  readonly token: string;
-  /** The URL to open, with the token in the fragment the way the CLI prints it. */
+  /** The URL to open, the plain path the CLI opens — no fragment, no query. */
   readonly appUrl: string;
   /** The live session state. */
   readonly session: SessionModel;
@@ -147,7 +143,6 @@ interface NoteRecord {
 }
 
 class StubImpl implements StubServer {
-  readonly token = randomToken();
   readonly requests: RecordedRequest[] = [];
 
   session!: SessionModel;
@@ -208,7 +203,7 @@ class StubImpl implements StubServer {
   }
 
   get appUrl(): string {
-    return `${this.#origin}/#t=${encodeURIComponent(this.token)}`;
+    return `${this.#origin}/`;
   }
 
   // -- controls -----------------------------------------------------------
@@ -277,14 +272,7 @@ class StubImpl implements StubServer {
     const record: RecordedRequest = { method: request.method ?? "GET", path: url.pathname };
     this.requests.push(record);
 
-    // The event stream is the one endpoint that may carry its token in the
-    // query, because `EventSource` cannot set a header.
     if (route === "/events") {
-      if (url.searchParams.get("token") !== this.token) {
-        record.refusedWith = "unauthorized";
-        this.sendError(response, 401, "unauthorized", "Missing or wrong session token.");
-        return;
-      }
       this.openStream(response);
       return;
     }
@@ -309,31 +297,20 @@ class StubImpl implements StubServer {
   /**
    * The checks that apply to every non-stream API request.
    *
-   * These are the reason the harness is worth running in a browser at all: they
-   * fail loudly if the application ever stops sending a header.
+   * The API-version check is the reason the harness is worth running in a
+   * browser at all: it fails loudly if the application ever stops sending the
+   * header. There is no auth or `Origin` check — the real server no longer
+   * performs either; binding to `127.0.0.1` is its whole access-control story.
    */
   private guard(
     request: IncomingMessage,
   ): { status: number; code: WireErrorCode; message: string } | null {
-    const authorization = request.headers.authorization ?? "";
-    if (authorization !== `Bearer ${this.token}`) {
-      return { status: 401, code: "unauthorized", message: "Missing or wrong session token." };
-    }
-
     const version = request.headers[API_VERSION_HEADER];
     if (version !== String(API_VERSION)) {
       return {
         status: 400,
         code: "incompatible_version",
         message: `This server speaks review API version ${String(API_VERSION)}.`,
-      };
-    }
-
-    if (request.method === "POST" && request.headers.origin !== this.#origin) {
-      return {
-        status: 403,
-        code: "origin_rejected",
-        message: "A mutating request must carry this server's own origin.",
       };
     }
 
@@ -836,12 +813,6 @@ function mimeOf(file: string): string {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function randomToken(): string {
-  return createHash("sha256")
-    .update(`${String(process.pid)}:${String(Math.random())}:${String(Date.now())}`)
-    .digest("hex");
-}
 
 function digestOf(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");

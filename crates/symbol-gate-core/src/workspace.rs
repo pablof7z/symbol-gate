@@ -1184,7 +1184,6 @@ mod tests {
                 visibility: Visibility::Public,
                 summary: Some(format!("The {name} declaration.")),
                 extended_documentation: None,
-                examples: Vec::new(),
                 doc_links: Vec::new(),
                 shape: Shape { form, ..Shape::default() },
                 resolved_type_references: Vec::new(),

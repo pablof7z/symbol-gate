@@ -57,7 +57,7 @@ export class AppPage {
   }
 
   /**
-   * Open the app the way the CLI does: the token rides in the URL fragment.
+   * Open the app the way the CLI does: a plain URL, no fragment, no query.
    *
    * Waits for the tree, because every spec that calls this needs a session. A
    * spec expecting the blocking screen calls {@link openBlocked} instead.
@@ -103,7 +103,7 @@ export class AppPage {
   /**
    * Everything the page currently has in web storage.
    *
-   * Used to prove no decision, feedback, signing state, or token is persisted.
+   * Used to prove no decision, feedback, or signing state is persisted.
    */
   async storageDump(): Promise<{ local: Record<string, string>; session: Record<string, string> }> {
     return this.page.evaluate(() => {

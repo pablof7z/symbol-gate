@@ -8,13 +8,13 @@
 //!
 //! # Trust model
 //!
-//! The server binds `127.0.0.1` on an ephemeral port and mints one high-entropy
-//! token per process. That token authorizes every API request, is delivered to
-//! the frontend through the URL fragment so it never reaches a server log, is
-//! held only in browser memory, and ceases to authorize anything when the
-//! process exits. Mutating requests additionally require a same-origin `Origin`
-//! header. No repository file, browser storage entry, or API payload ever holds
-//! the token, a trusted key, or private key material.
+//! The server binds `127.0.0.1` on an ephemeral port, and that binding is this
+//! product's entire access-control story: there is no request-level token, no
+//! `Origin` check, and no other gate on the API or the static bundle. Anything
+//! that can reach the bound loopback port is served. A reviewer who needs more
+//! than "only processes on this machine can reach it" is expected to front the
+//! server with their own reverse proxy. No repository file, browser storage
+//! entry, or API payload ever holds a trusted key or private key material.
 //!
 //! # Layering
 //!
@@ -35,7 +35,6 @@ pub mod engine;
 pub mod http;
 pub mod projection;
 pub mod state;
-pub mod token;
 pub mod wire;
 
 use std::path::PathBuf;
@@ -71,8 +70,8 @@ impl ReviewServerOptions {
 
 /// Run the local review server until the process is interrupted.
 ///
-/// Blocks. Returns only on a fatal error or a clean shutdown; the session token
-/// and every stream it authorized die with the returned value.
+/// Blocks. Returns only on a fatal error or a clean shutdown; every stream this
+/// process opened dies with the returned value.
 pub fn serve(options: ReviewServerOptions) -> Result<()> {
     // A repository whose policy will not load is still worth serving. The
     // reviewer opened a browser expecting to be told what is wrong, and a

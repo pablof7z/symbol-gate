@@ -375,6 +375,37 @@ const RUST_LIMITS: &[&str] = &[
 ];
 
 #[test]
+fn no_receiver_survives_anywhere_in_the_fixture() {
+    // Whole-surface, not per-case. Five per-case receiver tests all passed
+    // while nine `&'a self` receivers were still shipping on a real workspace:
+    // an explicit lifetime made the name miss an exact comparison. A receiver
+    // can never carry a description and is never a reviewable name, so one
+    // surviving anywhere is a defect.
+    let Some((_temp, paths, policy)) = prepare("rust-basic", "rust-analyzer-scip") else {
+        return;
+    };
+    let scanned = run_scan("rust-basic", &paths, &policy);
+    let surface = &scanned.surface;
+    let receivers: Vec<&str> = surface
+        .nodes
+        .iter()
+        .filter(|node| node.kind.is_parameter() && matches!(node.name.as_str(), "self" | "this"))
+        .map(|node| node.key.as_str())
+        .collect();
+    assert!(receivers.is_empty(), "receivers reached the surface: {receivers:?}");
+
+    // Not vacuous: real parameters are still extracted, and they start at 0
+    // because the receiver never occupied a slot.
+    let params: Vec<&CanonicalNode> =
+        surface.nodes.iter().filter(|node| node.kind.is_parameter()).collect();
+    assert!(!params.is_empty(), "no parameters at all — the filter above proves nothing");
+    assert!(
+        params.iter().any(|node| node.position_within_parent == Some(0)),
+        "no parameter holds position 0, so the receiver is still being counted"
+    );
+}
+
+#[test]
 fn rust_preset_reports_every_declaration_class() {
     let Some((_temp, paths, policy)) = prepare("rust-basic", "rust-analyzer-scip") else {
         return;
@@ -500,9 +531,12 @@ fn rust_preset_reports_every_declaration_class() {
         SymbolKind::Parameter,
         "a named callable parameter",
     );
+    // `plan(&self, destination_relays, budget)`: the receiver is excluded
+    // from the value space entirely, so `budget` is the second real
+    // parameter, at ordinal 1, not 2.
     assert_eq!(
         budget.position_within_parent,
-        Some(2),
+        Some(1),
         "a parameter must carry its ordinal, or a reorder is invisible to review"
     );
     assert_eq!(
@@ -535,12 +569,18 @@ fn rust_preset_reports_every_declaration_class() {
     assert_eq!(
         route,
         vec![
-            (0, "self", "&ReadRequest"),
-            (1, "destination_relays", "Vec<RelayUrl>"),
-            (2, "page_size", "u32"),
-            (3, "include_origin", "bool"),
+            (0, "destination_relays", "Vec<RelayUrl>"),
+            (1, "page_size", "u32"),
+            (2, "include_origin", "bool"),
         ],
-        "ReadRequest::route must report all four parameters, in order, with types"
+        "ReadRequest::route must report its three real parameters, in order, with \
+         types; its `&self` receiver carries no vocabulary of its own and is not \
+         a reviewable symbol"
+    );
+    require_absent(
+        surface,
+        "rust::pkg:nmp-query/mod:query/struct:ReadRequest/method:route/param:self",
+        "a method's receiver is not a declared parameter",
     );
 
     // --- generic parameters -------------------------------------------------
@@ -611,6 +651,20 @@ fn rust_preset_reports_every_declaration_class() {
     assert!(
         !undocumented.has_required_summary(),
         "a context-bearing symbol with no summary must stay visible as incomplete"
+    );
+
+    // --- no receiver anywhere ------------------------------------------------
+    // A blanket sweep, not a named symbol: the point is that a future gap in
+    // receiver recognition (a signature shape the position rule does not
+    // strip, a rustc syntax `entry_name` does not yet handle) fails this
+    // assertion immediately instead of leaving a handful of `self`/`this`
+    // parameters sitting unnoticed in the reviewed surface, the way `&'a
+    // self` did before `entry_name` learned to strip a receiver's lifetime.
+    assert!(
+        !surface.nodes.iter().any(|node| {
+            node.kind == SymbolKind::Parameter && matches!(node.name.as_str(), "self" | "this")
+        }),
+        "a method receiver survived as a reviewable parameter symbol"
     );
 
     // --- determinism --------------------------------------------------------

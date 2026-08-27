@@ -27,9 +27,7 @@ import { reviewApi, type ReviewApiClient } from "@/api/client";
 import {
   ApiError,
   isIncompatibleVersionError,
-  isMissingSessionTokenError,
   isStaleWriteError,
-  isUnauthorizedError,
   toApiError,
 } from "@/api/errors";
 import {
@@ -39,7 +37,6 @@ import {
   type SubscribeOptions,
   type EventStreamHandlers,
 } from "@/api/events";
-import { hasToken } from "@/api/token";
 import type {
   BlockingView,
   MutationResult,
@@ -61,17 +58,13 @@ import type {
 /**
  * A condition the application cannot work its way out of.
  *
- * All three mean "this page no longer belongs to a live review process". The
- * shell renders each as a blocking screen telling the reviewer to reopen the URL
- * `symbol-gate review` printed. None of them is ever retried.
+ * Means "this page no longer belongs to a live review process". The shell
+ * renders it as a blocking screen telling the reviewer to reopen the URL
+ * `symbol-gate review` printed. Never retried.
  */
 export type FatalReason =
-  /** The page was opened without `#t=<token>`. */
-  | { kind: "missing_token" }
-  /** The server rejected the token: a different process is listening now. */
-  | { kind: "unauthorized"; message: string }
   /** The server and this bundle do not share an API version. */
-  | { kind: "incompatible_version"; message: string };
+  { kind: "incompatible_version"; message: string };
 
 /**
  * What the application should be showing.
@@ -523,7 +516,6 @@ export interface SessionStore extends SessionActions {
 export interface SessionStoreOptions {
   api?: ReviewApiClient;
   subscribe?: (handlers: EventStreamHandlers, options?: SubscribeOptions) => EventStreamSubscription;
-  hasToken?: () => boolean;
 }
 
 const INITIAL_STATE: SessionStoreState = {
@@ -543,7 +535,6 @@ const INITIAL_STATE: SessionStoreState = {
 export function createSessionStore(options: SessionStoreOptions = {}): SessionStore {
   const api = options.api ?? reviewApi;
   const openStream = options.subscribe ?? subscribeToEvents;
-  const tokenPresent = options.hasToken ?? hasToken;
 
   let state: SessionStoreState = INITIAL_STATE;
   const listeners = new Set<() => void>();
@@ -576,22 +567,11 @@ export function createSessionStore(options: SessionStoreOptions = {}): SessionSt
   /**
    * Route a failure to the right place.
    *
-   * The three fatal conditions replace the phase outright. Everything else is
+   * The fatal condition replaces the phase outright. Everything else is
    * recorded without discarding a session that is still the best thing the store
    * knows — a lost network should not blank a tree the reviewer is reading.
    */
   const recordFailure = (error: ApiError): void => {
-    if (isMissingSessionTokenError(error)) {
-      setState({ phase: { kind: "fatal", reason: { kind: "missing_token" } }, loading: false });
-      return;
-    }
-    if (isUnauthorizedError(error)) {
-      setState({
-        phase: { kind: "fatal", reason: { kind: "unauthorized", message: error.message } },
-        loading: false,
-      });
-      return;
-    }
     if (isIncompatibleVersionError(error)) {
       setState({
         phase: {
@@ -610,11 +590,6 @@ export function createSessionStore(options: SessionStoreOptions = {}): SessionSt
   };
 
   const loadSession = async (): Promise<void> => {
-    if (!tokenPresent()) {
-      setState({ phase: { kind: "fatal", reason: { kind: "missing_token" } }, loading: false });
-      return;
-    }
-
     setState({ loading: true });
     try {
       const response = await api.getSession();
@@ -796,11 +771,6 @@ export function createSessionStore(options: SessionStoreOptions = {}): SessionSt
     start() {
       if (started) return;
       started = true;
-
-      if (!tokenPresent()) {
-        setState({ phase: { kind: "fatal", reason: { kind: "missing_token" } } });
-        return;
-      }
 
       stream = openStream({
         // `hello` arrives on every connect, reconnects included. Refetching the

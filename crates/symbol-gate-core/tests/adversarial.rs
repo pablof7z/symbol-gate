@@ -406,7 +406,6 @@ fn candidate(
             visibility: Visibility::Public,
             summary: Some(summary.into()),
             extended_documentation: None,
-            examples: Vec::new(),
             doc_links: Vec::new(),
             shape: Shape { form, ..Shape::default() },
             resolved_type_references: Vec::new(),

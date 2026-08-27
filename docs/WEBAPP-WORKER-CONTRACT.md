@@ -76,7 +76,7 @@ the core says every current item is approved.
   key material, a signer credential, or a raw signer transcript.
 - **No authoritative state in the browser.** `localStorage` may hold only
   presentation preferences: panel width, collapsed branches, last selected tab.
-  Never a decision, feedback text, signing state, or the session token.
+  Never a decision, feedback text, or signing state.
 
 ## Rust layout — `crates/symbol-gate-web/src/`
 
@@ -89,7 +89,6 @@ state.rs        W-STATE    server state: snapshot cache, revisions, SSE broadcas
 api.rs          W-API      route handlers: Request -> Response over state
 assets.rs       W-ASSETS   embedded static bundle, MIME, CSP, cache headers
 browser.rs      W-ASSETS   opening the platform browser
-token.rs        ORCHESTRATOR  session token generation and constant-time compare
 http/mod.rs     W-HTTP     module root and public re-exports
 http/request.rs W-HTTP     HTTP/1.1 request line, headers, body parsing
 http/response.rs W-HTTP    response building and writing

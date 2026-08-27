@@ -7,10 +7,9 @@
  * HTTP status numbers or matching on prose. Nothing here ever throws a bare
  * `Response` or a string.
  *
- * A deliberate rule: no error constructed here ever embeds a session token, a
- * URL query string, or an absolute path. The token appears in exactly one URL in
- * the whole application (`events.ts`), and an error message is the easiest way
- * for it to escape into a log, a toast, or a screenshot.
+ * A deliberate rule: no error constructed here ever embeds a URL query string or
+ * an absolute path. An error message is an easy way for incidental detail to
+ * escape into a log, a toast, or a screenshot.
  */
 
 import type { DetailKind, WireErrorCode, WireErrorDetail } from "./types";
@@ -35,9 +34,7 @@ export type ClientErrorCode =
   /** The request never completed: offline, server gone, connection refused. */
   | "transport_failure"
   /** A 2xx response whose body was not the JSON this endpoint promises. */
-  | "malformed_response"
-  /** No session token was delivered in the URL fragment. Unrecoverable. */
-  | "missing_session_token";
+  | "malformed_response";
 
 /**
  * Every code an {@link ApiError} may carry.
@@ -94,16 +91,6 @@ export class StaleWriteError extends ApiError {
   }
 }
 
-/** HTTP 401: the bearer token was missing or wrong. */
-export class UnauthorizedError extends ApiError {
-  declare readonly code: "unauthorized";
-
-  constructor(message: string, details: readonly ApiErrorDetail[] = []) {
-    super("unauthorized", message, 401, details);
-    this.name = "UnauthorizedError";
-  }
-}
-
 /**
  * HTTP 400 `incompatible_version`, or a response body whose `api_version` is not
  * 1. Hard failure, never a retry: the spec requires an explicit compatibility
@@ -121,8 +108,9 @@ export class IncompatibleVersionError extends ApiError {
 /**
  * The request never produced a response.
  *
- * The message carries the method and the path only. The query string is dropped
- * on purpose: `/api/v1/events` carries the session token there.
+ * The message carries the method and the path only. The query string is
+ * dropped on purpose, so no incidental detail rides along in a rendered
+ * message.
  */
 export class TransportError extends ApiError {
   declare readonly code: "transport_failure";
@@ -152,28 +140,6 @@ export class MalformedResponseError extends ApiError {
   }
 }
 
-/**
- * The page was opened without `#t=<token>` in the fragment.
- *
- * Unrecoverable by design: there is nothing to retry and nothing to prompt for.
- * The shell renders it as a blocking screen telling the reviewer to reopen the
- * URL the CLI printed.
- */
-export class MissingSessionTokenError extends ApiError {
-  // Not decoration: without a narrower member than `ApiError`'s, this subclass
-  // is structurally identical to its base, and a failed `instanceof` guard then
-  // narrows the base type to `never` for everything downstream.
-  declare readonly code: "missing_session_token";
-
-  constructor() {
-    super(
-      "missing_session_token",
-      "This page was opened without its session token. Reopen the URL that `symbol-gate review` printed.",
-    );
-    this.name = "MissingSessionTokenError";
-  }
-}
-
 /** True for any failure this client produces. */
 export function isApiError(value: unknown): value is ApiError {
   return value instanceof ApiError;
@@ -182,11 +148,6 @@ export function isApiError(value: unknown): value is ApiError {
 /** True for HTTP 409 `session_stale` / `note_stale`. */
 export function isStaleWriteError(value: unknown): value is StaleWriteError {
   return value instanceof StaleWriteError;
-}
-
-/** True for HTTP 401. */
-export function isUnauthorizedError(value: unknown): value is UnauthorizedError {
-  return value instanceof UnauthorizedError;
 }
 
 /** True for a version mismatch, from either the envelope or the payload. */
@@ -199,28 +160,17 @@ export function isTransportError(value: unknown): value is TransportError {
   return value instanceof TransportError;
 }
 
-/** True when the page has no session token at all. */
-export function isMissingSessionTokenError(value: unknown): value is MissingSessionTokenError {
-  return value instanceof MissingSessionTokenError;
-}
-
 /**
- * The four conditions the UI must not collapse together, plus a catch-all.
+ * The three conditions the UI must not collapse together, plus a catch-all.
  *
  * Returned by {@link classifyApiError} so a component can branch once instead of
  * repeating the same chain of `instanceof` checks.
  */
-export type ApiFailureKind =
-  | "stale"
-  | "unauthorized"
-  | "incompatible_version"
-  | "transport"
-  | "other";
+export type ApiFailureKind = "stale" | "incompatible_version" | "transport" | "other";
 
 /** Bucket an unknown thrown value into the condition the UI must react to. */
 export function classifyApiError(value: unknown): ApiFailureKind {
   if (isStaleWriteError(value)) return "stale";
-  if (isUnauthorizedError(value)) return "unauthorized";
   if (isIncompatibleVersionError(value)) return "incompatible_version";
   if (isTransportError(value)) return "transport";
   return "other";
@@ -264,9 +214,6 @@ export function errorFromEnvelope(status: number, body: unknown): ApiError {
     // `WireErrorCode` is widened with `string & {}` so an unknown future code
     // still parses; that widening also defeats narrowing to a literal here.
     return new StaleWriteError(code as "session_stale" | "note_stale", message, details);
-  }
-  if (code === "unauthorized") {
-    return new UnauthorizedError(message, details);
   }
   if (code === "incompatible_version") {
     return new IncompatibleVersionError(message, status);
@@ -313,10 +260,6 @@ function fallbackCodeForStatus(status: number): ApiErrorCode {
   switch (status) {
     case 400:
       return "bad_request";
-    case 401:
-      return "unauthorized";
-    case 403:
-      return "origin_rejected";
     case 404:
       return "not_found";
     case 409:

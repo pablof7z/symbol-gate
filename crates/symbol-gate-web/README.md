@@ -39,11 +39,10 @@ engine/         the ONLY boundary to symbol-gate-core
   fake.rs       an in-memory Engine, so everything above is testable
 wire.rs         the protocol types in docs/REVIEW-API.md
 projection.rs   surfaces + session -> the deterministic symbol tree
-state.rs        the snapshot cache, security guards, and event fan-out
+state.rs        the snapshot cache, the version guard, and event fan-out
 api.rs          route handlers
 assets.rs       the embedded frontend bundle
 browser.rs      launching the platform browser
-token.rs        the process-scoped session token
 http/           a self-contained blocking HTTP/1.1 and SSE server
 build.rs        generates the embedded asset table from frontend/dist
 ```
@@ -58,7 +57,7 @@ before the core engine existed.
 **No async runtime and no HTTP framework.** The server is blocking, over
 `std::net::TcpListener`, with a bounded thread pool. The crate adds **no
 third-party dependency at all** beyond what the workspace already carries —
-`symbol-gate-core`, `serde`, `serde_json`, `sha2`, `hex`, `getrandom`. The whole
+`symbol-gate-core`, `serde`, `serde_json`, `sha2`, `hex`. The whole
 traffic is a handful of same-origin connections from a client this crate also
 ships; pulling in an async ecosystem to serve that would cost far more than it
 buys, and it would undercut the promise that this needs no daemon, no hosted
@@ -68,21 +67,13 @@ service, and no network access.
 
 These are properties of the code's shape, not policies someone has to remember.
 
-- **Loopback only.** `Server::bind` writes the address as a literal
-  `[127, 0, 0, 1]`. There is no host field, no `--host` flag, and no code path
-  that constructs another address. The port is ephemeral by default and read
-  back from the kernel.
-- **A mandatory process-scoped token.** 256 bits from the operating system;
-  a randomness failure is an error, never a weaker fallback. Compared in
-  constant time. `Debug` is hand-written to print `SessionToken(<redacted>)`.
-  Not `Clone`, no setter, never persisted. It dies with the process.
-- **Delivered through the URL fragment**, so it never reaches a server log. The
-  frontend strips it with `history.replaceState` and holds it in memory only —
-  never `localStorage`, never a cookie. The one exception is
-  `GET /api/v1/events?token=`, because `EventSource` cannot set headers; that is
-  the only place a token may appear in a URL.
-- **Origin is validated on every mutation**, against the server's own origin,
-  compared whole.
+- **Loopback only, and that is the whole access-control story.** `Server::bind`
+  writes the address as a literal `[127, 0, 0, 1]`. There is no host field, no
+  `--host` flag, and no code path that constructs another address. The port is
+  ephemeral by default and read back from the kernel. There is deliberately no
+  request-level token and no `Origin` check: anything that can reach the bound
+  port is served. A reviewer who wants more is expected to front the server
+  with their own reverse proxy. See `docs/REVIEW-API.md` § Transport.
 - **A restrictive Content Security Policy** with no `unsafe-inline` and no
   remote host. The production bundle loads no remote script, font, image, or
   analytics, and works with no internet connection.
@@ -109,7 +100,7 @@ keep working while ceasing to mean anything.
   never enable signing while a pending item exists.
 - **No authoritative state in the browser.** `localStorage` holds panel width,
   collapsed branches, and the last selected tab. Never a decision, never
-  feedback, never signing state, never the token.
+  feedback, never signing state.
 - **Carried approvals are visually distinct.** An approval this browser did not
   just make is not evidence a human made it — an extractor is a
   repository-configured command running as the user, and a session poisoned

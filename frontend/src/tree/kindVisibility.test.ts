@@ -25,7 +25,6 @@ function node(partial: Partial<TreeNode> & Pick<TreeNode, "key">): TreeNode {
     item_id: null,
     has_children: false,
     extended_documentation: null,
-    examples: [],
     doc_links: [],
     ...partial,
   };

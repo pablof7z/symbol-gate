@@ -7,7 +7,6 @@ import { usePreference } from "@/state/preferences";
 
 import { CanonicalFacts, FactList, FactRow, FactValue } from "./CanonicalFacts";
 import type {
-  DocExample,
   DocLink,
   ReviewItemView,
   Shape,
@@ -129,8 +128,6 @@ interface Resolved {
   summary: string | null;
   /** Source-owned prose beyond the summary, `null` when there is none. */
   extendedDocumentation: string | null;
-  /** Fenced examples from the symbol's documentation, in source order. */
-  examples: readonly DocExample[];
   /** Intra-doc links from the symbol's documentation. */
   docLinks: readonly DocLink[];
   shape: Shape;
@@ -156,7 +153,6 @@ function resolveSubject(subject: InspectorSubject): Resolved | null {
       visibility: node.visibility,
       summary: node.summary,
       extendedDocumentation: node.extended_documentation,
-      examples: node.examples,
       docLinks: node.doc_links,
       shape: node.shape,
       typeReferences: node.type_references,
@@ -179,7 +175,6 @@ function resolveSubject(subject: InspectorSubject): Resolved | null {
     visibility: symbol.visibility,
     summary: symbol.summary,
     extendedDocumentation: symbol.extended_documentation,
-    examples: symbol.examples,
     docLinks: symbol.doc_links,
     shape: symbol.shape,
     typeReferences: symbol.type_references,
@@ -306,7 +301,6 @@ export function Inspector({
     <div className="space-y-4" data-testid="inspector-review">
       <SymbolDocs
         extended={resolved.extendedDocumentation}
-        examples={resolved.examples}
         links={resolved.docLinks}
         {...(navigation.onNavigateToSymbol !== undefined
           ? { onNavigateToSymbol: navigation.onNavigateToSymbol }

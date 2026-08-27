@@ -457,8 +457,8 @@ fn wire_presence(presence: projection::Presence) -> wire::Presence {
 ///
 /// Holds the engine, the cached snapshot, and the event sink. Route handlers
 /// never touch the engine's mutators directly: they go through
-/// [`ServerState::mutate`], which is what keeps the cache, the event stream, and
-/// the signing window consistent with each other.
+/// [`ServerState::mutate`], which is what keeps the cache and the event stream
+/// consistent with each other.
 pub struct ServerState {
     /// The only path to `symbol-gate-core`.
     engine: Box<dyn Engine>,
@@ -472,26 +472,6 @@ pub struct ServerState {
     /// Always taken before `cache`, never after; `cache` is held only long
     /// enough to read or replace an `Arc`.
     refresh: Mutex<()>,
-    /// Whether a signing attempt currently holds the session.
-    ///
-    /// **An approval may not proceed during signing.** `/sign` rescans and
-    /// revalidates before the signer is invoked, and a decision landing between
-    /// that rescan and the signature would be a decision on an item set the
-    /// signature does not cover: either the reviewer believes they approved
-    /// something the signature silently excluded, or the rescan discards a
-    /// decision made moments earlier and leaves no trace of it.
-    ///
-    /// A flag rather than a lock, and refusal rather than waiting. The signer
-    /// can block for minutes on a hardware key touch, so a mutation queued
-    /// behind it would look to the reviewer like a hung browser; and a lock the
-    /// signing thread must itself re-enter to run its mandatory rescan would
-    /// deadlock. The window is opened by [`ServerState::begin_signing`], which
-    /// hands back the only object that may mutate while it is open, and closes
-    /// when that object is dropped — including by an unwind.
-    ///
-    /// The refusal is `not_ready_to_sign`: well-formed, and refused on the
-    /// current state's merits, which is exactly what it is.
-    signing: Mutex<bool>,
 }
 
 impl ServerState {
@@ -502,7 +482,6 @@ impl ServerState {
             events,
             cache: Mutex::new(None),
             refresh: Mutex::new(()),
-            signing: Mutex::new(false),
         }
     }
 
@@ -552,44 +531,6 @@ impl ServerState {
     where
         F: FnOnce(&dyn Engine) -> Result<EngineSnapshot>,
     {
-        self.check_signing_window()?;
-        self.mutate_unguarded(category, f)
-    }
-
-    /// Open the signing window, excluding review decisions until it closes.
-    ///
-    /// The returned guard is the only object that may mutate the session while
-    /// the window is open, which is what makes `/sign`'s mandatory rescan
-    /// possible without also letting an approval through beside it. Dropping it
-    /// closes the window; a panic between here and the drop closes it too.
-    ///
-    /// Fails with `not_ready_to_sign` when a signature is already in flight.
-    pub fn begin_signing(&self) -> Result<SigningGuard<'_>> {
-        let mut signing = lock(&self.signing);
-        if *signing {
-            return Err(Error::new(
-                ErrorCode::NotReadyToSign,
-                "a signature is already in progress for this review session",
-            ));
-        }
-        *signing = true;
-        Ok(SigningGuard { state: self })
-    }
-
-    /// Whether a signature currently holds the session.
-    pub fn is_signing(&self) -> bool {
-        *lock(&self.signing)
-    }
-
-    /// Run a mutation without checking the signing window.
-    ///
-    /// Private, and reachable from outside only through [`SigningGuard`]: the
-    /// window's whole purpose is that nothing else can call this while it is
-    /// open.
-    fn mutate_unguarded<F>(&self, category: EventCategory, f: F) -> Result<Arc<CachedSnapshot>>
-    where
-        F: FnOnce(&dyn Engine) -> Result<EngineSnapshot>,
-    {
         let _single_flight = lock(&self.refresh);
         let snapshot = match f(self.engine()) {
             Ok(snapshot) => snapshot,
@@ -604,30 +545,6 @@ impl ServerState {
         drop(_single_flight);
         self.publish_session(&cached, category);
         Ok(cached)
-    }
-
-    /// Drop the cache, rebuild it, and announce the replacement.
-    ///
-    /// Used after an operation that changed the repository without handing back
-    /// a snapshot — a completed signature is the only one — where the engine is
-    /// the sole remaining authority on what the session now holds.
-    fn refresh_unguarded(&self, category: EventCategory) -> Result<Arc<CachedSnapshot>> {
-        self.invalidate();
-        let cached = self.snapshot()?;
-        self.publish_session(&cached, category);
-        Ok(cached)
-    }
-
-    /// Refuse a mutation while a signature holds the session.
-    fn check_signing_window(&self) -> Result<()> {
-        if *lock(&self.signing) {
-            return Err(Error::new(
-                ErrorCode::NotReadyToSign,
-                "a signature is in progress; this session is being rescanned and revalidated, \
-                 so review decisions are refused until it finishes",
-            ));
-        }
-        Ok(())
     }
 
     /// Reject a mutation whose item digest is not the one the session holds.
@@ -733,54 +650,6 @@ impl ServerState {
                 ),
             )),
         }
-    }
-}
-
-/// The open signing window, and the only thing that may mutate during it.
-///
-/// `/sign` must rescan and revalidate before the signer is invoked, so the
-/// signing route needs a way through the very exclusion it just established.
-/// Making that way an object it has to be holding — rather than a flag it could
-/// forget to set, or a lock it would have to re-enter — means no other route can
-/// take it by accident and none can be written that does.
-///
-/// Dropping this closes the window. Nothing else does, so an unwind out of the
-/// signing route cannot leave a review session permanently refusing decisions.
-pub struct SigningGuard<'a> {
-    state: &'a ServerState,
-}
-
-impl SigningGuard<'_> {
-    /// Rescan inside the signing window, as `/sign` must before it signs.
-    ///
-    /// Publishes a `session` event with the `rescan` category, because that is
-    /// what it is from every other browser's point of view: the item set may
-    /// have moved, and they must refetch whether or not a signature follows.
-    pub fn rescan(&self) -> Result<Arc<CachedSnapshot>> {
-        self.state.mutate_unguarded(EventCategory::Rescan, |engine| engine.rescan())
-    }
-
-    /// Rebuild the cache after the signer returned, and announce it.
-    ///
-    /// A signature replaces the approved surface, so the cached session is a
-    /// description of work that no longer exists. Warmed here rather than on
-    /// the next request so the refetch this event triggers does not pay for the
-    /// rescan.
-    pub fn refresh(&self) -> Result<Arc<CachedSnapshot>> {
-        self.state.refresh_unguarded(EventCategory::Signing)
-    }
-}
-
-impl Drop for SigningGuard<'_> {
-    fn drop(&mut self) {
-        *lock(&self.state.signing) = false;
-    }
-}
-
-impl fmt::Debug for SigningGuard<'_> {
-    /// Names the window, never the state behind it.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SigningGuard(open)")
     }
 }
 

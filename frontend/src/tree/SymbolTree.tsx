@@ -16,7 +16,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 
 import { cn } from "@/lib/utils";
 
-import { visibleByKindFilter } from "./kindVisibility";
+import { elideByKindFilter } from "./kindVisibility";
+import { HIDDEN_WORK_GLYPH } from "./rowFormat";
 import {
   ancestorsOf,
   buildIndex,
@@ -52,10 +53,11 @@ export interface SymbolTreeProps {
   /** Called with the resolved key behind an activated type reference. */
   onNavigateToType?: ((symbolKey: string) => void) | undefined;
   /**
-   * Kinds to show. `null` or omitted shows every kind — the default. Narrows
-   * which real rows render; never turns a kind into a grouping node, and
-   * never hides the selected row or its ancestors (see `SymbolTree.tsx`'s
-   * `rows` computation).
+   * Kinds to show. `null` or omitted shows every kind — the default. An
+   * unchecked kind's rows are elided and their children lifted to the nearest
+   * visible ancestor (`kindVisibility.ts`); it never turns a kind into a
+   * grouping node, and never hides the selected row or its ancestors (see the
+   * `exempt` computation below).
    */
   kindFilter?: ReadonlySet<SymbolKind> | null;
   /** Accessible name of the tree. */
@@ -64,6 +66,9 @@ export interface SymbolTreeProps {
   rowHeight?: number;
   overscan?: number;
 }
+
+/** One shared empty set, so "nothing is exempt" is stable for `useMemo`. */
+const NO_KEYS: ReadonlySet<string> = new Set<string>();
 
 interface ExpansionState {
   collapsed: ReadonlySet<string>;
@@ -185,26 +190,35 @@ export function SymbolTree({
 
   // --- rows --------------------------------------------------------------
 
-  const baseRows = useMemo(
-    () => flattenVisible(index, collapsed),
-    [index, collapsed],
+  // The selected row is exempt from the kind filter, the same way approval is
+  // exempt from collapsing, and its ancestors come with it so it keeps its
+  // real place. Nothing is exempt while the selection already passes the
+  // filter — which is also what keeps the elision below from rebuilding on
+  // every arrow key.
+  const exempt = useMemo(() => {
+    if (kindFilter === undefined || kindFilter === null) return NO_KEYS;
+    if (selected === null || selected === undefined) return NO_KEYS;
+    const node = index.byKey.get(selected);
+    if (node === undefined || kindFilter.has(node.kind)) return NO_KEYS;
+    return new Set([selected, ...ancestorsOf(index, selected)]);
+  }, [index, kindFilter, selected]);
+
+  // The hierarchy the reviewer perceives: an unchecked kind's rows are gone
+  // and their children hang off the nearest ancestor that still renders. Every
+  // row fact below — depth, position, sibling count, expandability — is read
+  // from this tree, so what ARIA says and what the eye sees are the same
+  // hierarchy. With no filter it is `index` itself, by reference.
+  const view = useMemo(
+    () => elideByKindFilter(index, kindFilter ?? null, exempt),
+    [index, kindFilter, exempt],
   );
-  const kindVisible = useMemo(
-    () => visibleByKindFilter(index, kindFilter ?? null),
-    [index, kindFilter],
+  const rows = useMemo(
+    () => flattenVisible(view.index, collapsed),
+    [view, collapsed],
   );
-  const rows = useMemo(() => {
-    if (kindFilter === undefined || kindFilter === null) return baseRows;
-    const keep = new Set(kindVisible);
-    if (selected !== null && selected !== undefined && index.byKey.has(selected)) {
-      keep.add(selected);
-      for (const ancestor of ancestorsOf(index, selected)) keep.add(ancestor);
-    }
-    return baseRows.filter((row) => keep.has(row.node.key));
-  }, [baseRows, kindVisible, kindFilter, selected, index]);
   const rowIndex = useMemo(() => rowIndexByKey(rows), [rows]);
-  // The keys that actually render, for either reason a branch can be hidden —
-  // collapsed or filtered — so `hiddenWork` below can treat them the same way.
+  // The keys that actually render, so `hiddenWork` below can tell a child that
+  // is merely collapsed from one that is on screen.
   const renderedKeys = useMemo(
     () => new Set(rows.map((row) => row.node.key)),
     [rows],
@@ -213,6 +227,24 @@ export function SymbolTree({
     () => unresolvedSubtrees(index, itemsById),
     [index, itemsById],
   );
+  // Unresolved work on rows the filter took away. A row that is not there
+  // cannot be acted on, so the nearest ancestor that still renders says so
+  // with the same marker a collapsed branch uses. `unhosted` is the residue:
+  // work that lifted past every visible ancestor, leaving no row able to carry
+  // the marker — the tree reports that itself, below.
+  const elidedWork = useMemo(() => {
+    const hosts = new Set<string>();
+    let unhosted = false;
+    for (const [key, host] of view.hostOf) {
+      const itemId = index.byKey.get(key)?.item_id ?? null;
+      if (itemId === null) continue;
+      const item = itemsById.get(itemId);
+      if (item === undefined || item.decision === "approved") continue;
+      if (host === null) unhosted = true;
+      else hosts.add(host);
+    }
+    return { hosts, unhosted };
+  }, [view, index, itemsById]);
 
   // --- focus ---------------------------------------------------------------
 
@@ -430,57 +462,78 @@ export function SymbolTree({
   const slice = rows.slice(virtual.startIndex, virtual.endIndex);
 
   return (
-    <div
-      ref={containerRef}
-      className={cn("h-full overflow-auto", className)}
-      onKeyDown={onKeyDown}
-      onFocusCapture={onFocusCapture}
-    >
-      {/* The spacer carries the height of every row so the scrollbar describes
-          the whole set; the tree element holds only treeitems, so nothing
-          unexpected sits inside the `tree` role. */}
-      <div style={{ height: virtual.totalHeight }} className="relative">
-        <div
-          role="tree"
-          aria-label={label}
-          className="absolute inset-x-0 top-0"
-          style={{ transform: `translateY(${virtual.offsetY}px)` }}
+    <div className={cn("flex h-full flex-col", className)}>
+      {/* Unresolved work the filter lifted past every visible ancestor has no
+          row left to carry the `hiddenWork` marker, and a review surface may
+          not let work disappear because of a presentation choice. It is stated
+          here, above the rows and outside the `tree` role, rather than as an
+          invented row or a persistent count — it exists only while a filter is
+          actually hiding work, and says nothing about how much. */}
+      {elidedWork.unhosted ? (
+        <p
+          role="status"
+          className="flex flex-none items-center gap-1.5 border-b border-border px-2 py-1 text-sg-secondary"
         >
-          {slice.map((row, at) => {
-            const position = virtual.startIndex + at;
-            const children = index.childrenOf.get(row.node.key);
-            // Only a *hidden* descendant needs announcing; a node's own
-            // unresolved state is already on its own row. "Hidden" covers both
-            // ways a child can fail to render: the branch is collapsed, or the
-            // kind filter excluded it — either way it is absent from
-            // `renderedKeys` while still being a real child in `index`.
-            const hiddenWork =
-              children?.some(
-                (child) => !renderedKeys.has(child.key) && carries.has(child.key),
-              ) ?? false;
-            return (
-              <SymbolRow
-                key={row.node.key}
-                row={row}
-                item={
-                  row.node.item_id !== null
-                    ? itemsById.get(row.node.item_id)
-                    : undefined
-                }
-                index={position}
-                rowId={`${treeId}-r${position}`}
-                selected={selected === row.node.key}
-                tabbable={position === focusIndex}
-                hiddenWork={hiddenWork}
-                rowHeight={rowHeight}
-                onSelect={handleSelectRow}
-                onToggle={toggle}
-                onExpandAll={expandAllBeneath}
-                onNavigateToType={handleNavigateToType}
-                onEscapeFromLink={handleEscapeFromLink}
-              />
-            );
-          })}
+          <span aria-hidden="true" className="sg-marker text-sg-muted">
+            {HIDDEN_WORK_GLYPH}
+          </span>
+          The kind filter is hiding unresolved review work.
+        </p>
+      ) : null}
+      <div
+        ref={containerRef}
+        className="min-h-0 flex-1 overflow-auto"
+        onKeyDown={onKeyDown}
+        onFocusCapture={onFocusCapture}
+      >
+        {/* The spacer carries the height of every row so the scrollbar
+            describes the whole set; the tree element holds only treeitems, so
+            nothing unexpected sits inside the `tree` role. */}
+        <div style={{ height: virtual.totalHeight }} className="relative">
+          <div
+            role="tree"
+            aria-label={label}
+            className="absolute inset-x-0 top-0"
+            style={{ transform: `translateY(${virtual.offsetY}px)` }}
+          >
+            {slice.map((row, at) => {
+              const position = virtual.startIndex + at;
+              const children = view.index.childrenOf.get(row.node.key);
+              // Only a *hidden* descendant needs announcing; a node's own
+              // unresolved state is already on its own row. "Hidden" covers both
+              // ways work can fail to reach a row: the branch beneath this one
+              // is collapsed, or the kind filter elided a row that carried an
+              // unresolved item and this is the nearest row left to say so.
+              const hiddenWork =
+                elidedWork.hosts.has(row.node.key) ||
+                (children?.some(
+                  (child) => !renderedKeys.has(child.key) && carries.has(child.key),
+                ) ??
+                  false);
+              return (
+                <SymbolRow
+                  key={row.node.key}
+                  row={row}
+                  item={
+                    row.node.item_id !== null
+                      ? itemsById.get(row.node.item_id)
+                      : undefined
+                  }
+                  index={position}
+                  rowId={`${treeId}-r${position}`}
+                  selected={selected === row.node.key}
+                  tabbable={position === focusIndex}
+                  hiddenWork={hiddenWork}
+                  rowHeight={rowHeight}
+                  onSelect={handleSelectRow}
+                  onToggle={toggle}
+                  onExpandAll={expandAllBeneath}
+                  onNavigateToType={handleNavigateToType}
+                  onEscapeFromLink={handleEscapeFromLink}
+                />
+              );
+            })}
+          </div>
         </div>
       </div>
     </div>

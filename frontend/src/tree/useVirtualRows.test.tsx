@@ -16,6 +16,7 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, describe, expect, it } from "vitest";
 
+import { elideByKindFilter } from "./kindVisibility";
 import {
   buildIndex,
   defaultCollapsed,
@@ -25,7 +26,7 @@ import {
 } from "./rowModel";
 import type { TreeRow } from "./rowModel";
 import { SymbolTree } from "./SymbolTree";
-import type { ReviewItemView, TreeNode } from "./types";
+import type { ReviewItemView, SymbolKind, TreeNode } from "./types";
 // Imported rather than repeated: the assertion is that the spacer reserves
 // height for every row, not what one row happens to measure.
 import { ROW_HEIGHT } from "./useVirtualRows";
@@ -209,5 +210,81 @@ describe("large surfaces", () => {
     expect(shown).toBeDefined();
     expect(shown!.getAttribute("aria-selected")).toBe("true");
     expect(rows().length).toBeLessThan(100);
+  });
+});
+
+describe("large surfaces, filtered by kind", () => {
+  /** Elides every module, package and repository row above 1,315 structs. */
+  const structsAndMethods = new Set<SymbolKind>(["struct", "method"]);
+
+  it("keeps aria positions describing the elided set, not the window", () => {
+    const view = elideByKindFilter(buildIndex(large.nodes), structsAndMethods);
+    const elided = flattenAll(view.index);
+    expect(elided.length).toBeGreaterThan(1000);
+    // The rows really did move: a struct sat inside a module before.
+    expect(elided.every((row) => row.node.kind !== "module")).toBe(true);
+
+    render(
+      <SymbolTree
+        nodes={large.nodes}
+        items={large.items}
+        collapsed={new Set()}
+        kindFilter={structsAndMethods}
+      />,
+    );
+    // Still bounded: filtering did not turn virtualization off.
+    expect(rows().length).toBeGreaterThan(0);
+    expect(rows().length).toBeLessThan(100);
+
+    const byKey = new Map(elided.map((row) => [row.node.key, row]));
+    for (const element of rows()) {
+      const row = byKey.get(element.dataset.key!);
+      expect(row, element.dataset.key).toBeDefined();
+      expect(element.getAttribute("aria-level")).toBe(String(row!.level));
+      expect(element.getAttribute("aria-posinset")).toBe(String(row!.posInSet));
+      expect(element.getAttribute("aria-setsize")).toBe(String(row!.setSize));
+    }
+  });
+
+  it("reserves scroll height for every row the filter left, and no more", () => {
+    const view = elideByKindFilter(buildIndex(large.nodes), structsAndMethods);
+    const elided = flattenAll(view.index);
+    expect(elided.length).toBeLessThan(model.length);
+
+    render(
+      <SymbolTree
+        nodes={large.nodes}
+        items={large.items}
+        collapsed={new Set()}
+        kindFilter={structsAndMethods}
+      />,
+    );
+    const spacer = screen.getByRole("tree").parentElement as HTMLElement;
+    expect(spacer.style.height).toBe(`${elided.length * ROW_HEIGHT}px`);
+  });
+
+  it("elides the whole 40k-node projection in one pass over it", () => {
+    const index = buildIndex(large.nodes);
+    // A ceiling generous enough not to be flaky, and far below what a
+    // per-row ancestor walk over a fixture this deep would cost.
+    const started = performance.now();
+    for (let run = 0; run < 5; run += 1) {
+      elideByKindFilter(index, structsAndMethods);
+    }
+    const each = (performance.now() - started) / 5;
+    expect(each).toBeLessThan(250);
+  });
+
+  it("caps no item: the required-decision set is what `items` says, filtered or not", () => {
+    const before = unresolvedItemIds(large.items);
+    render(
+      <SymbolTree
+        nodes={large.nodes}
+        items={large.items}
+        collapsed={new Set()}
+        kindFilter={structsAndMethods}
+      />,
+    );
+    expect(unresolvedItemIds(large.items)).toEqual(before);
   });
 });

@@ -23,6 +23,10 @@ interface Fixture {
 
 const nip29 = rustNip29.session as unknown as Fixture;
 const edge = edgeCases.session as unknown as Fixture;
+/** The fixture's own readiness, for proving the filter never touches it. */
+const nip29Readiness = (rustNip29.session as unknown as {
+  readiness: { ready: boolean; pending: string[] };
+}).readiness;
 
 /** Everything expanded, with a window wide enough to render every row. */
 function renderWhole(fixture: Fixture, selectedKey: string | null = null) {
@@ -817,39 +821,76 @@ describe("expand actions", () => {
 });
 
 describe("kind filter", () => {
-  it("hides rows whose kind is excluded, keeping the real ancestor path", () => {
-    const first = renderWhole(nip29);
-    const before = rows().length;
-    first.unmount();
+  /** Structs and their methods only: every module and the package are elided. */
+  const structsAndMethods = new Set<SymbolKind>(["struct", "method"]);
+  const publishRequest = "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest";
+  const publishSend = `${publishRequest}/method:send`;
+  /** A method whose whole ancestor chain — trait, module, package — is elided. */
+  const traitMethod = "rust::pkg:nmp-nip29/mod:store/trait:GroupStore/method:load";
 
-    render(
+  function renderFiltered(kindFilter: ReadonlySet<SymbolKind>, collapsed = new Set<string>()) {
+    return render(
       <SymbolTree
         nodes={nip29.nodes}
         items={nip29.items}
-        collapsed={new Set<string>()}
+        collapsed={collapsed}
         overscan={nip29.nodes.length}
-        kindFilter={new Set<SymbolKind>(["method"])}
+        kindFilter={kindFilter}
       />,
     );
+  }
+
+  it("removes the rows of an unchecked kind and lifts their children to the nearest visible ancestor", () => {
+    renderFiltered(structsAndMethods);
+
     const rendered = rows();
-    expect(rendered.length).toBeGreaterThan(0);
-    expect(rendered.length).toBeLessThan(before);
+    const kinds = new Set(
+      rendered.map((row) => nip29.nodes.find((n) => n.key === row.dataset.key)!.kind),
+    );
+    // No module and no package survives as a row, even though every struct
+    // sits inside one — an ancestor is structure now, not an extra row.
+    expect(kinds).toEqual(new Set(["struct", "method"]));
+    expect(rendered.length).toBe(
+      nip29.nodes.filter((n) => n.kind === "struct" || n.kind === "method").length,
+    );
 
-    for (const row of rendered) {
-      const node = nip29.nodes.find((n) => n.key === row.dataset.key)!;
-      if (node.kind === "method") continue;
-      // A rendered non-method row must be a real ancestor of some method.
-      const isAncestorOfMethod = nip29.nodes.some(
-        (n) => n.kind === "method" && ancestorKeys(nip29.nodes, n.key).includes(node.key),
-      );
-      expect(isAncestorOfMethod).toBe(true);
-    }
+    // The struct kept its methods; the module between it and the package is
+    // simply gone from the indentation.
+    expect(rowByKey(publishRequest).getAttribute("aria-level")).toBe("1");
+    expect(rowByKey(publishSend).getAttribute("aria-level")).toBe("2");
 
-    // No group, section, or heading was invented to stand in for the kinds
-    // the filter dropped.
+    // And no group, section or heading was invented to stand in for the rows
+    // the filter removed.
     const tree = screen.getByRole("tree");
     expect(within(tree).queryAllByRole("group")).toHaveLength(0);
     expect(within(tree).queryAllByRole("heading")).toHaveLength(0);
+  });
+
+  it("lifts a row to the top level when its whole ancestor chain is unchecked", () => {
+    renderFiltered(structsAndMethods);
+
+    // Its trait, its module and the package are all elided, so it is a root.
+    expect(rowByKey(traitMethod).getAttribute("aria-level")).toBe("1");
+  });
+
+  it("describes the elided hierarchy in ARIA, counting every lifted sibling", () => {
+    renderFiltered(structsAndMethods);
+
+    const roots = rows().filter((row) => row.getAttribute("aria-level") === "1");
+    // Nine structs plus the one method that lifted past its trait.
+    expect(roots).toHaveLength(10);
+    roots.forEach((row, at) => {
+      expect(row.getAttribute("aria-posinset")).toBe(String(at + 1));
+      expect(row.getAttribute("aria-setsize")).toBe("10");
+    });
+
+    // A struct's own methods are its whole sibling set at the new depth.
+    const methodsOfStruct = nip29.nodes.filter(
+      (n) => n.parent_key === publishRequest && n.kind === "method",
+    );
+    const send = rowByKey(publishSend);
+    expect(send.getAttribute("aria-setsize")).toBe(String(methodsOfStruct.length));
+    expect(send.getAttribute("aria-posinset")).toBe("1");
   });
 
   it("shows every kind when the filter is null, the default", () => {
@@ -867,6 +908,36 @@ describe("kind filter", () => {
       />,
     );
     expect(rows().length).toBe(withoutFilter);
+  });
+
+  it("keeps expansion working for a row whose children arrived by elision", async () => {
+    const user = userEvent.setup();
+    // Uncontrolled expansion, so the reviewer's own collapse is what decides.
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        overscan={nip29.nodes.length}
+        kindFilter={structsAndMethods}
+      />,
+    );
+
+    const struct = rowByKey(publishRequest);
+    expect(struct.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      document.querySelector(`[role="treeitem"][data-key="${publishSend}"]`),
+    ).not.toBeInTheDocument();
+
+    await user.click(struct.querySelector<HTMLElement>("[data-disclosure]")!);
+    expect(rowByKey(publishRequest).getAttribute("aria-expanded")).toBe("true");
+    expect(rowByKey(publishSend)).toBeInTheDocument();
+
+    await user.click(
+      rowByKey(publishRequest).querySelector<HTMLElement>("[data-disclosure]")!,
+    );
+    expect(
+      document.querySelector(`[role="treeitem"][data-key="${publishSend}"]`),
+    ).not.toBeInTheDocument();
   });
 
   it("never silently hides the selected row or its ancestors, even outside the filter", () => {
@@ -895,62 +966,76 @@ describe("kind filter", () => {
     }
   });
 
-  it("flags a visible row whose branch hides unresolved work because of the filter, not just a collapse", () => {
-    const structKey = "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest";
-    const hiddenMethodKey =
-      "rust::pkg:nmp-nip29/mod:publish/struct:PublishRequest/method:send";
-    const hiddenNode = nip29.nodes.find((n) => n.key === hiddenMethodKey)!;
+  it("flags the nearest visible row when the filter elided unresolved review work", () => {
+    const hiddenNode = nip29.nodes.find((n) => n.key === publishSend)!;
     const hiddenItem = nip29.items.find((i) => i.id === hiddenNode.item_id);
     expect(hiddenItem).toBeDefined();
     expect(hiddenItem!.decision).not.toBe("approved");
 
-    render(
-      <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        collapsed={new Set<string>()}
-        overscan={nip29.nodes.length}
-        // Keeps the struct visible (it is the ancestor of a matching field),
-        // but excludes its unresolved "method" child.
-        kindFilter={new Set<SymbolKind>(["field", "property"])}
-      />,
-    );
+    // Keeps the struct, elides its unresolved method: the work is now on a row
+    // that does not exist, so the row that ate it has to say so.
+    renderFiltered(new Set<SymbolKind>(["struct", "field"]));
 
     expect(
-      document.querySelector(`[role="treeitem"][data-key="${hiddenMethodKey}"]`),
+      document.querySelector(`[role="treeitem"][data-key="${publishSend}"]`),
     ).not.toBeInTheDocument();
-    const structRow = rowByKey(structKey);
-    expect(structRow.getAttribute("aria-label")).toContain(
+    expect(rowByKey(publishRequest).getAttribute("aria-label")).toContain(
       "contains unresolved review work",
     );
+  });
+
+  it("says so on the tree itself when elided review work has no visible ancestor left", () => {
+    // Nothing is checked, so every row is elided and the unresolved work lifts
+    // past every ancestor. There is no row left to carry the marker.
+    renderFiltered(new Set<SymbolKind>());
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /hiding unresolved review work/i,
+    );
+  });
+
+  it("renders nothing when no kind is checked — an empty tree, not an unfiltered one", () => {
+    renderFiltered(new Set<SymbolKind>());
+    expect(screen.queryAllByRole("treeitem")).toHaveLength(0);
   });
 
   it("keeps the required-decision set exactly what `items` says, filter or not", () => {
     const before = unresolvedItemIds(nip29.items);
     expect(before.size).toBeGreaterThan(0);
 
-    render(
-      <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        collapsed={new Set<string>()}
-        overscan={nip29.nodes.length}
-        kindFilter={new Set<SymbolKind>(["method"])}
-      />,
-    );
+    renderFiltered(new Set<SymbolKind>(["method"]));
     expect(unresolvedItemIds(nip29.items)).toEqual(before);
   });
 
+  it("leaves every decision, the pending set and readiness byte-identical", () => {
+    const snapshot = (): string =>
+      JSON.stringify({
+        readiness: nip29Readiness,
+        decisions: nip29.items.map((i) => [i.id, i.digest, i.decision]),
+      });
+    const before = snapshot();
+
+    const shown = renderFiltered(structsAndMethods);
+    expect(rows().length).toBeGreaterThan(0);
+    expect(snapshot()).toBe(before);
+    shown.unmount();
+
+    // And with the filter turned all the way down, where no row renders at all.
+    renderFiltered(new Set<SymbolKind>());
+    expect(screen.queryAllByRole("treeitem")).toHaveLength(0);
+    expect(snapshot()).toBe(before);
+
+    expect(nip29Readiness.pending.length).toBeGreaterThan(0);
+    expect(nip29Readiness.ready).toBe(false);
+  });
+
   it("has no axe violations with a kind filter narrowing the tree", async () => {
-    const { container } = render(
-      <SymbolTree
-        nodes={nip29.nodes}
-        items={nip29.items}
-        collapsed={new Set<string>()}
-        overscan={nip29.nodes.length}
-        kindFilter={new Set<SymbolKind>(["method", "function"])}
-      />,
-    );
+    const { container } = renderFiltered(new Set<SymbolKind>(["method", "function"]));
+    expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it("has no axe violations while reporting work the filter hid entirely", async () => {
+    const { container } = renderFiltered(new Set<SymbolKind>());
     expect(await axe(container)).toHaveNoViolations();
   });
 });

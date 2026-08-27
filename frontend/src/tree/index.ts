@@ -46,7 +46,12 @@ export type { RowContent, ShapeSegment, ShapeSlot } from "./rowFormat";
 export { ROW_HEIGHT, useVirtualRows } from "./useVirtualRows";
 export type { VirtualWindow } from "./useVirtualRows";
 
-export { kindsPresent, visibleByKindFilter } from "./kindVisibility";
+export {
+  elideByKindFilter,
+  kindsPresent,
+  visibleByKindFilter,
+} from "./kindVisibility";
+export type { ElidedTree } from "./kindVisibility";
 
 export { KindFilter } from "./KindFilter";
 export type { KindFilterProps } from "./KindFilter";

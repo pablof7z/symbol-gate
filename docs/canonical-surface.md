@@ -1,18 +1,25 @@
 # The canonical surface
 
-The canonical surface is the only thing Symbol Gate ever hashes, signs, diffs, or
-compares. It is a deterministic document listing every reviewable declaration in a
-repository under one signed policy. Identical source, policy, extractor versions,
-and normalization version produce byte-identical surfaces on any machine.
+The canonical surface is the deterministic list of every declaration a repository
+declares under one signed policy. Identical source, policy, extractor versions, and
+normalization version produce a byte-identical surface on any machine.
 
-This document is the contract the future web application consumes. Field names,
+**The surface is not what is signed.** A signature covers one symbol's
+*declaration* — a short rendering of the name, kind, visibility and members a
+reader sees written — and there is one signature per symbol. The surface is where
+declarations come from; it is never itself hashed into an approval. That is what
+lets one changed declaration cost one approval and leave every other signature
+standing.
+
+This document is the contract the review web application consumes. Field names,
 enum wire strings, the key grammar, and the canonicalization rules are stable
 within a schema version; adding a schema version is how they change.
 
 Everything here is taken from `crates/symbol-gate-core/src/`: `symbol.rs` for the
 node model, `surface.rs` for the surface document, `canonical.rs` for
-canonicalization, `policy.rs` for policy, `approval.rs` for the statement,
-`review.rs` for sessions, `feedback.rs` for the export, and `notes.rs` for notes.
+canonicalization, `declaration.rs` for the declaration renderer and the readable
+symbol path, `policy.rs` for policy, `approval.rs` for the event store, and
+`verify.rs` for the question every symbol is asked.
 
 ## The canonical node
 
@@ -23,7 +30,7 @@ by that symbol.
 | --- | --- | --- |
 | `language` | string | Language identifier the symbol belongs to, matching the key prefix and the extractor's configured `language`. |
 | `key` | string | Canonical identity. See [the key grammar](#the-canonical-key-grammar). |
-| `parent_key` | string, optional | The nearest ancestor of this key that is itself a node in this surface. Always a real ancestor of the key — an extractor that reports an unrelated parent is rejected with `extraction_incomplete` — and re-pointed upward by `scan` when policy filtering removed the original parent. Absent for a root node, and absent whenever the extractor reported no parent and none could be recovered, so **absent does not by itself mean top level**. Derive the full path from the key; use a review item's `ancestors`, or `Surface::ancestors_of`, for the ancestors that exist as nodes. |
+| `parent_key` | string, optional | The nearest ancestor of this key that is itself a node in this surface. Always a real ancestor of the key — an extractor that reports an unrelated parent is rejected with `extraction_incomplete` — and re-pointed upward by `scan` when policy filtering removed the original parent. Absent for a root node, and absent whenever the extractor reported no parent and none could be recovered, so **absent does not by itself mean top level**. Derive the full path from the key; use `Surface::ancestors_of` for the ancestors that exist as nodes. |
 | `name` | string | The declared name as written in source, normalized to one line. |
 | `kind` | string | Declaration role. One of the [kind wire names](#kinds). |
 | `disambiguator` | string, optional | Adapter-supplied overload discriminator, present only where the language permits overloads. |
@@ -60,17 +67,16 @@ body, and every text field is normalized to a single line.
 `form` is the only required member; it defaults to `unclassified` when an adapter
 does not classify a declaration.
 
-`Shape` deliberately carries no parameter count. It used to: callables had an
-`arity`, and because that number is derived from the parameter list, adding one
-parameter moved the parent as well as adding the child — two review items for one
-change, and a parent reopened for something a child did. The field was removed
-rather than special-cased in the diff. The parameter nodes are the record of how
-many parameters there are, and any field on a parent computed from its children
-would reintroduce the same problem.
+`Shape` deliberately carries no parameter count, and no field on any node is
+derived from that node's children. The parameter nodes are the record of how many
+parameters there are. A derived count would make one added parameter move two
+nodes, and a node that moves because a child moved is a node nobody edited being
+put back in front of a reviewer.
 
-So adding a parameter produces exactly one review item: the parameter. The
-callable stays unchanged context. The same holds for an enum gaining a variant, a
-struct gaining a field, and a type gaining a method.
+That is a rule about *nodes*. A **declaration** is the opposite: it renders a
+callable's parameters, an enum's variants and a type's fields inside the owner's
+text, so approving the owner covers them and nothing is ever signed twice. See
+[the declaration](#the-declaration).
 
 ### Type references
 
@@ -158,13 +164,14 @@ node; an undocumented parameter (Rust has no stable syntax for documenting
 one directly) reports all four absent or empty, and is still extracted and
 reviewable.
 
-Because these three fields are ordinary members of `CanonicalNode`, they are
-part of the surface digest exactly as `summary` already is: editing an
-example, adding a paragraph, or changing a doc link reopens approval for that
-symbol, naming the changed field in the review item (see
-[diff semantics](#diff-semantics)). Source line and column are never part of
-this or any canonical content — moving a doc comment to a different line or
-file, without changing its text, changes nothing here.
+These three fields are ordinary members of `CanonicalNode`, and they are part of
+the surface exactly as `summary` already is. They are **not** part of any
+declaration: editing an example, adding a paragraph, or changing a doc link
+changes what the review application shows a reader and costs no approval. See
+[what a declaration must never contain](#what-a-declaration-contains-and-what-it-must-never-contain).
+Source line and column are never part of this or any canonical content — moving a
+doc comment to a different line or file, without changing its text, changes
+nothing here.
 
 **A worked example.** Two real scans of `fixtures/rust-basic` with one of its
 `rust-basic-mutations` applied, showing `struct:ReadRequest` after each edit.
@@ -207,10 +214,9 @@ With a resolving and a non-resolving intra-doc link added instead
 
 `Cursor` is a real struct declared in the same file, so it resolves.
 `Nonexistent` names nothing in the surface, so it stays `unresolved` rather
-than guessing — a normal, signed, reviewable state. Both mutations reopen
-only `struct:ReadRequest` — the review item names `examples`, or
-`extended_documentation` and `doc_links` together, and nothing else in the
-surface moves.
+than guessing — a normal, signed, reviewable state. Both mutations move only
+`struct:ReadRequest`'s node, and neither moves its declaration, so neither costs
+an approval.
 
 ### Kinds
 
@@ -269,24 +275,23 @@ what was signed. See [trust-model.md](trust-model.md).
 
 ## Why a node's content is independent of its children
 
-The single design decision that keeps review noise proportional to real change:
-**a node's canonical content never mentions its children.**
+**A node's canonical content never mentions its children.**
 
-Adding an enum variant produces exactly one review item — the variant. The enum's
-own node is unchanged, so it appears in the session as *ancestor context*, not as a
-second thing to approve. Adding a field to a struct behaves the same way. Adding a
-method to a trait behaves the same way.
+Without this, every added leaf would mark its parent, its grandparent, and the
+package changed, and a reviewer approving a package would be approving a change
+they did not read. It also forecloses inherited approval by construction:
+approving a container cannot approve a child, because the container's content
+never contained the child.
 
-Without this, every added leaf would mark its parent, grandparent, and package
-changed, and a reviewer approving a package would be approving a diff they did not
-read. The rule also forecloses inherited approval by construction: approving a
-container cannot approve a child, because the container's item digest never
-contained the child.
+It holds because there is no field on a parent derived from its children, rather
+than because a rule enforces it. Adding a method to a trait, or a symbol to a
+module, leaves the trait and the module byte-identical.
 
-A child change never touches its parent. There is no field on a parent derived
-from its children, which is what makes that hold rather than being a rule the diff
-has to enforce: adding a parameter, a variant, a field, or a method produces
-exactly one item, the child's.
+The one place children *do* appear is the declaration, and only for the children
+that are not declarations in their own right: a parameter, a variant, a field. They
+have no signature of their own precisely because they are inside their owner's. See
+[the declaration](#the-declaration) for which children those are and why the two
+rules do not contradict each other.
 
 ## The canonical key grammar
 
@@ -323,14 +328,14 @@ A field literally named `a/b#c:d%e` at the root of `rust` gets the key
 A key is derived from language, actual parent identity, kind, name, and the
 adapter's disambiguator. It never contains a file path or a source range, and it
 never contains a package **version** — a dependency bump must not churn every key
-in the surface. Because
-the kind is in the key, a declaration that changes kind changes key, and the diff
-reports a removal plus an addition rather than a change.
+in the surface. Because the kind is in the key, a declaration that changes kind
+gets a new key, and therefore a new symbol path, and therefore no signature.
 
-The same is true of renames and moves. **V1 does not attempt semantic rename
-detection.** A rename is one removal and one addition, and the reviewer decides
-whether that is what happened. `symbol-gate` offers an explicit note-migration
-operation for carrying a symbol's note across; it never infers the link.
+The same is true of renames and moves. **Symbol Gate does not attempt semantic
+rename detection.** A renamed or moved declaration is simply a symbol nobody has
+signed yet; the one it replaced is no longer asked about, because a symbol that no
+longer exists is not a symbol whose approval could be missing. The reviewer decides
+whether that is what happened, by reading the declaration in front of them.
 
 Ancestor keys are derived textually with `SymbolKey::ancestors()`, so a client can
 reconstruct a full path without consulting the surface. `Surface::ancestors_of`
@@ -388,53 +393,96 @@ Nothing machine-specific reaches a digest. No timestamps, no absolute paths, no
 locale, no hash-map iteration order — every collection that reaches canonical form
 is a `BTreeMap`, a `BTreeSet`, or an explicitly sorted `Vec`.
 
-## Diff semantics
+## The declaration
 
-`SurfaceDiff::compute(signed, current)` produces one item per differing key:
+A **declaration** is the short rendering of one symbol that a signature covers. It
+is produced by `declaration.rs`, and there is exactly one implementation: the review
+application receives the rendered string on the wire, the browser hands that string
+to the reviewer's signer, and `verify` re-renders it and compares byte for byte. One
+renderer means what is displayed, what is signed, and what is checked cannot come
+apart.
 
-- `added` — a current key absent from the signed surface. `before` is absent.
-- `removed` — a signed key absent from the current surface. `after` is absent.
-- `changed` — the same key with different canonical content. Both sides present.
-
-Items are sorted by symbol key, then by operation. A move or rename is a `removed`
-plus an `added`, never a `changed`.
-
-Each item carries a `digest`: the SHA-256 of the canonical JSON of exactly
-
-```json
-{"after":…,"before":…,"operation":"changed","symbol_key":"…"}
+```
+pub struct RelayUrl {
+    pub host: String,
+    pub secure: bool,
+}
 ```
 
-The item `id` is `item-` followed by the first 32 hex characters of that digest.
-**An approval decision binds to that digest and nothing else.** Change the `after`
-node, change the `before` node, or change the operation, and the digest moves — so
-the prior decision no longer applies and the item returns to pending.
-
-`changed_fields` names the canonical fields that differ, sorted. When `shape`
-differs it lists both `shape` and the dotted sub-field names, so a reviewer sees
-what moved:
-
-```json
-["resolved_type_references", "shape", "shape.declared_type"]
+```
+pub fn plan(destination_relays: Vec<RelayUrl>, budget: u32) -> Self::Plan
 ```
 
-The field names a diff can report are exactly the node's canonical fields:
-`language`, `parent_key`, `name`, `kind`, `disambiguator`,
-`position_within_parent`, `visibility`, `summary`, `extended_documentation`,
-`examples`, `doc_links`, `shape`, `resolved_type_references`, `labels`,
-`origin`, plus `shape.form`, `shape.declared_type`, `shape.return_type`,
-`shape.payload`, `shape.default_value`, `shape.modifiers`, and `shape.bounds`.
-`key` is never reported, because items are matched by key and therefore cannot
-differ on it.
+```
+pub enum Scope {
+    Author,
+    Everything,
+    Relays(Vec<RelayUrl>),
+}
+```
 
-What changes the surface: names, hierarchy, kinds, visibility, summaries, a
-Rust symbol's extended documentation, examples, and intra-doc links, labels,
-parameter order, declared types, return types, generic declaration shape,
-modifiers, bounds, and origin. What does not: implementation bodies,
-whitespace-only reflow of a doc comment (including a rewrapped paragraph),
-line and column positions, file paths, file names, and Git history. For a
-non-Rust symbol, a doc comment beyond its first paragraph is not extracted at
-all today and so cannot change the surface either way.
+Those three are real output, from `fixtures/rust-basic`. The renderer is
+per-language: `rust()` writes Rust, `typescript()` writes TypeScript, and a
+language with no renderer of its own falls back to a neutral `kind name` form.
+Adding a language means adding a renderer, never changing what a signature means.
+
+### What a declaration contains, and what it must never contain
+
+It contains the name, the declaration kind, the declared visibility, and the
+members — parameters, generic parameters, variants, fields.
+
+**It never contains documentation.** Not the summary, not the extended
+documentation, not the examples, not the doc links. This is the rule the question
+channel rests on: a reviewer asks about a symbol, an agent answers by rewriting
+that symbol's documentation, and if the answer moved the declaration the reviewer
+would have to re-approve a name that did not change — and every answer would look
+like an API change. So the renderer never reads a documentation field, and
+`e2e_languages.rs` asserts it against what the real indexers emit.
+
+It never contains an implementation body, a file path, a line number, a Git commit,
+or a timestamp, for the same reasons a node does not.
+
+### Members: inside the declaration, never beside it
+
+Some children are not declarations in their own right. `hosts_member(owner, child)`
+in `declaration.rs` decides which, and the answer is:
+
+| Owner | Members |
+| --- | --- |
+| function, method, constructor, macro | parameters, type parameters, lifetime parameters |
+| enum, union | variants |
+| struct, class, interface, union | fields |
+
+A member is rendered inside its owner's declaration text and is **not** a symbol
+anyone signs. Approving the owner covers it, once. Giving a parameter its own
+signature would be offering the same change for approval twice — and would mean a
+reviewer could approve `route(relay)` while leaving `relay`'s own type unapproved,
+which is a state with no meaning.
+
+Members render in declaration order, because a signature over `(a, b)` must not be
+a signature over `(b, a)`.
+
+### The readable symbol path
+
+An approval event's `symbol` tag is a readable path, not a canonical key:
+
+```
+nmp_query::ReadRequest::route
+@nmp/query::src/query.ts::ReadRequest::route
+```
+
+`symbol_path` derives it from the key by dropping the language prefix, dropping
+`mod:` and `other:` segments, dropping an overload disambiguator, and turning a
+package name's hyphens into underscores.
+
+> **Known defect: the path is not unique.** Dropping module segments means two
+> declarations with the same name in different modules of one package get the same
+> path — and when their declaration text also matches, signing one approves the
+> other. `p::a::util` and `p::b::util` both render as `("p", "pub mod util")`;
+> `p::a::helper` and `p::b::helper` both render as `("p::helper", "pub fn
+> helper()")`. Two same-named private helpers in different modules is ordinary
+> code, not a contrived case. This breaks "approval is per symbol" and is the one
+> thing in this document that is known to be wrong rather than merely incomplete.
 
 ## What the first-party presets supply
 
@@ -475,8 +523,9 @@ package, but a package is a reviewable declaration in its own right and a label
 binds to a node rather than to a key fragment. The adapter therefore creates one
 node per package the repository declares, taking its summary from the nearest
 enclosing manifest — `[package].description` in `Cargo.toml`, `description` in
-`package.json`. A package with no description has no summary, and being
-context-bearing it is then unapprovable outside a baseline.
+`package.json`. A package with no description simply has no summary; it is still
+reviewable, because a declaration is a name and a shape and nothing about it
+requires documentation.
 
 **Generated origin is never claimed.** SCIP has a generated symbol role and the
 adapter honors it when present, but neither preset sets it. So
@@ -489,7 +538,8 @@ both presets keep enough. rust-analyzer preserves `pub` and `pub(crate)`, so Rus
 visibility is exact, including the private default. For TypeScript, a `private`
 member reports `private` and an exported one reports `public` — in the fixture,
 `ReadRequest.lastPlan` is `private` where `ReadRequest.limit` is `public`, so a
-member changing visibility is a review item rather than an invisible edit.
+member changing visibility changes its declaration rather than being an invisible
+edit.
 
 Where a language attaches no visibility to a declaration class, the field stays
 `unspecified` rather than being guessed: parameters, enum variants, modules, and
@@ -539,10 +589,15 @@ node.
 
 ## The documents
 
-### `.symbol-gate/approved/surface.json`
+### The surface, as `scan` builds it
 
-Canonical JSON. Schema version 1. Six of the 68 nodes from a scan of
-`fixtures/rust-basic`, shown indented:
+**No file.** The surface is built fresh by every `scan` and by every `verify`, and
+nothing persists it: a surface on disk would be a repository-controlled document
+that a later run might believe. There was once an `approved/surface.json`; it is
+gone, and so is the whole idea of an approved surface as a single object.
+
+`ScanResult::surface` is what a client receives. Canonical JSON, schema version 1.
+Six of the 68 nodes from a scan of `fixtures/rust-basic`, shown indented:
 
 ```json
 {
@@ -650,13 +705,9 @@ Canonical JSON. Schema version 1. Six of the 68 nodes from a scan of
 }
 ```
 
-On disk it is one line with no insignificant whitespace; the indented form has a
-different digest and would not verify. The full 68-node surface this excerpt comes
-from digests to
-
-```
-f7d901067c47050def386b88c481226a314c9051f32cc92895945ee894c24e02
-```
+Serialized it is one line with no insignificant whitespace. `scan` reports a
+`surface_digest` over it, which is useful for telling two scans apart and is
+**not** what anything signs — see [the declaration](#the-declaration).
 
 Things to read out of it:
 
@@ -670,10 +721,12 @@ its own type text. It has no summary, and that is correct — parameters are not
 context-bearing, and their callable and type supply the context. Its
 `position_within_parent` is `1` because the receiver `self` holds slot `0`.
 
-`route` does **not** list its parameters, and carries no count of them either.
-Its canonical content is independent of what hangs beneath it, so adding a fourth
-parameter leaves this node byte-identical and produces exactly one review item:
-the new parameter.
+`route`'s *node* does **not** list its parameters, and carries no count of them
+either: its canonical content is independent of what hangs beneath it, so adding a
+fourth parameter leaves this node byte-identical. `route`'s *declaration* does list
+them, which is why adding a parameter costs `route` its approval and costs nothing
+else anything. The two rules are the same rule seen from either end — the node is
+what the surface stores, the declaration is what a human signs.
 
 The parameter's two type references show the split that matters for navigation:
 `RelayUrl` resolves to a node in this surface, in a *different package*, so a client
@@ -710,6 +763,7 @@ source_globs = [
     "**/*.rb", "**/*.rs", "**/*.scala", "**/*.swift", "**/*.ts", "**/*.tsx",
 ]
 generated_code = "exclude"
+include_test_code = false
 labels = []
 
 [[extractors]]
@@ -733,6 +787,13 @@ included = [
     "repository", "static", "struct", "trait", "type_alias",
     "type_parameter", "union",
 ]
+
+[reviewable]
+excluded_kinds = [
+    "parameter",
+    "enum_variant",
+]
+exclude_non_public = true
 ```
 
 Its canonical projection digests to
@@ -746,6 +807,25 @@ Symbol Gate recognizes, and every declaration kind except `local` and `other`. T
 are written out because they are signed — a default that changes in a later build
 must not silently change what a repository approved. `pinned_version` is the whole
 first line the version command printed, commit hash included.
+
+`[symbol_kinds]` and `[reviewable]` answer two different questions and both are
+signed. `symbol_kinds.included` decides what reaches the surface at all — an
+excluded kind is invisible to search, to navigation, and to the tree.
+`[reviewable]` decides which of the symbols that *are* in the surface a human is
+asked to approve on their own; the rest stay fully readable and simply have no
+signature of their own.
+
+`[reviewable]` is not the only thing that decides that. A parameter, a variant or
+a field is also excluded by being a *member* — part of the declaration that
+contains it — which is a structural fact about the language rather than a policy
+choice, and is not configurable. See
+[members](#members-inside-the-declaration-never-beside-it).
+
+The policy is signed like any declaration: one event, tagged `policy`, whose
+content is the canonical projection. `verify` checks it **before** it runs a single
+extractor, because the policy decides which symbols are reviewable at all — an
+unsigned one could remove symbols from review and `verify` would happily report
+that everything left is approved.
 
 Labels are a list of bindings, absent here because the fixture has none:
 
@@ -770,7 +850,9 @@ Field meanings:
 | `exclude` | Globs removed from scope entirely, sorted. |
 | `source_globs` | Which files under a root count as source. Deliberately broad by default: a language with no configured extractor must surface as an uncovered-file failure, not silently vanish from scope. |
 | `extractors` | Configured extractors, sorted by `id`. |
-| `symbol_kinds.included` | Reviewable declaration classes, sorted by wire name. |
+| `symbol_kinds.included` | Declaration classes that reach the surface at all, sorted by wire name. |
+| `reviewable.excluded_kinds` | Kinds that are extracted but never separately approved, sorted. Defaults to `parameter` and `enum_variant`. |
+| `reviewable.exclude_non_public` | Whether a symbol whose *own* declared visibility is `private` is excluded from review. `true` by default. Only `private` counts: a symbol whose extractor reports no visibility stays reviewable, because scip-typescript reports none for anything and treating absence as private would stop reviewing an entire language. |
 | `generated_code` | `exclude`, `include`, or `require`. `require` fails with `coverage_unsupported` when an extractor cannot report generated origin — which, today, both first-party presets cannot. |
 | `include_test_code` | `false` by default. A test name is not part of a codebase's declared architecture, and reviewing assertions buries the declarations that matter. Turning it on is an explicit policy decision, and being signed it is itself reviewable. |
 | `labels` | Signed label bindings, sorted by symbol key, each with sorted deduplicated values. |
@@ -797,319 +879,101 @@ source glob, a symbol kind, an extractor identity, an extractor version, the
 generated-code treatment, the test-code treatment, a label, or the normalization
 version changes the digest and requires a new human approval.
 
-### `.symbol-gate/approved/statement.json`
+### `.symbol-gate/approved/events/<three-words>.json`
 
-The exact bytes the secret key signs, carried verbatim as the signing event's
-`content`. Canonical JSON, format version 1 — and, alone among Symbol Gate's
-canonical artifacts, **indented**, because this is the one document a person
-reads before committing a key to it.
-
-**It carries the reviewed material, not only digests of it.** One entry per
-symbol the reviewer approved, with that symbol's canonical key, name, kind,
-declaration shape, and description. A statement that said only
-`surface_sha256: a3f2…` would ask a person to sign sixty-four characters nobody
-can check by eye; the digests are still here, and still bind the whole surface,
-but what they bind is now also written out in words beside them.
-
-A change statement, with one approved symbol shown:
+One signed approval event per file. Append-only: signing a symbol today must not
+disturb the evidence covering a symbol nobody has touched in a year, so nothing
+here is ever overwritten and nothing is ever cleaned up.
 
 ```json
 {
-  "approval_kind": "change",
-  "approved": [
-    {
-      "key": "rust::pkg:nmp/mod:relay/struct:RelayUrl",
-      "kind": "struct",
-      "name": "RelayUrl",
-      "operation": "changed",
-      "shape": {
-        "form": "type_decl"
-      },
-      "summary": "A validated relay endpoint."
-    }
-  ],
-  "format_version": 1,
-  "policy_sha256": "ddd6b8f3ec52a6167ce46d820fb420952991b3e5e40677df9d3f33ac25066670",
-  "previous_surface_sha256": "f7d901067c47050def386b88c481226a314c9051f32cc92895945ee894c24e02",
-  "repository_id": "sg-5e84dd416d245ebd6ced0448452f0136",
-  "sequence": 2,
-  "surface_sha256": "348653072eea3c22b168bf957aa948c34f0e346aa63613c13625bd8fdac11e11"
-}
-```
-
-A baseline is the same document with `approval_kind: "baseline"`, `sequence: 1`,
-no `previous_surface_sha256`, and one `approved` entry per symbol in the
-repository — which for a repository of any size is the bulk of the file. That is
-the intended cost: hundreds of kilobytes of readable JSON is acceptable, and
-blind signing is not.
-
-| Field | Meaning |
-| --- | --- |
-| `format_version` | `1`. Any other value is `approval_evidence_invalid`. |
-| `repository_id` | Which repository this approval belongs to. Evidence signed for one repository does not satisfy another. |
-| `approval_kind` | `baseline` or `change`. |
-| `policy_sha256` | Digest of the canonical policy projection. |
-| `surface_sha256` | Digest of the canonical surface being approved. |
-| `previous_surface_sha256` | Digest of the surface this one succeeds. Absent for a baseline, required for a change — a baseline carrying one, or a change missing one, is `approval_evidence_invalid`. |
-| `sequence` | Monotonic, starting at 1 for the baseline. Informational for a plain verify; `verify --min-sequence` uses it to refuse a rollback to an older, still validly signed surface. |
-| `signer_hint` | Informational signer identity, absent unless the signing client set one. **Carries no authority.** Verification consults the trusted key set, never this field. |
-| `approved` | The reviewed material: one entry per approved symbol, sorted by canonical key, strictly ascending. Each entry is `{key, name, kind, operation, shape, summary?}`, with `operation` one of `added`, `removed`, `changed`. |
-
-Digest fields must be exactly 64 lowercase hex characters. An uppercase digest is
-rejected rather than case-folded, because a digest that compares unequal to every
-digest Symbol Gate computes would turn a mismatch into a skipped check.
-
-`approved` must agree with the surface the statement approves: an added or
-changed entry must be declared in it, field for field, and a removed entry must
-be absent from it. Loading stored evidence checks this, so the words a person
-reads and the digest `verify` compares can never come apart. A statement whose
-entries describe declarations the surface does not contain is
-`approval_evidence_invalid`, naming the symbols.
-
-The bytes on disk must be *exactly* the canonical serialization of the value they
-decode to. A signature covers bytes, not a parsed structure: a file that
-re-serializes differently has been rewritten since signing, and is rejected. The
-same round trip rejects unknown members, which a permissive parser would otherwise
-drop silently.
-
-There is no Git commit anywhere in the statement, by design.
-
-### `.symbol-gate/approved/statement.event.json`
-
-A NIP-01 Nostr event whose `content` is the canonical statement above, verbatim:
-
-```json
-{
-  "id": "4c1f0b8e93a2d7615ac8f0d7f347d5f388c217b96467de4a24ddf04bc3009d57",
-  "pubkey": "c01d16a85cb1b85a40f1091a5707612e61383e22ae0f78607832b9647e88288c",
+  "id": "2f7a…",
+  "pubkey": "e1c0…",
   "created_at": 1735689600,
   "kind": 29999,
-  "tags": [["d", "sg-4b1d0f7a9c2e5d6180f3a4b5c6d7e8f9"], ["symbol-gate", "v1"]],
-  "content": "{\"approval_kind\":\"baseline\",\"format_version\":1,…}",
-  "sig": "0fa266eca0bc10ebebd2421c1deebde4e363c350dfdb7dbeefbbcb6fcd8b81cb…"
+  "tags": [["symbol", "nmp_nip29::RelayUrl"]],
+  "content": "pub struct RelayUrl {\n    pub host: String,\n    pub secure: bool,\n}",
+  "sig": "9b41…"
 }
 ```
 
-| Member | Meaning |
-| --- | --- |
-| `id` | SHA-256 of the NIP-01 serialization. **Always recomputed, never trusted.** |
-| `pubkey` | The signing key, 64 lowercase hex, x-only. |
-| `created_at` | Envelope metadata. Never enters a digest, the surface, or the statement. |
-| `kind` | `29999`. An event of any other kind is not an approval. |
-| `tags` | `d` is the `repository_id`; `["symbol-gate", "v1"]` marks the event as approval evidence. |
-| `content` | The canonical statement bytes, verbatim. |
-| `sig` | BIP-340 Schnorr signature over the 32-byte id, 128 lowercase hex. |
+A standard NIP-01 event, so a standard Nostr signer can produce the signature.
+`content` is one symbol's declaration, **verbatim** — not a digest of it, so the
+signer's own prompt shows the reviewer the text they are approving. `tags` names
+the symbol and nothing else.
 
-The id is computed over `[0, pubkey, created_at, kind, tags, content]` serialized
-by NIP-01's rules: no whitespace, and the escape set `\n \" \\ \r \t \b \f`
-with everything else literal UTF-8. That is a positional array, so it deliberately
-does not reuse Symbol Gate's canonical JSON, which sorts object members.
+There is deliberately **no `d` tag, no repository id, and no protocol marker.** A
+signature says a trusted key approved this declaration text, which is true wherever
+that text appears; scoping it to a repository would claim something the signature
+does not establish.
 
-**The stored `id` is attacker-controlled data and verification recomputes it.** The
-signature covers the id, not the content, so a verifier that trusted the stored id
-could be handed arbitrary content paired with a signature over some other id. This
-is the single most load-bearing check in the scheme.
+Kind 29999 is in the ephemeral range, which relays are specified not to store.
+Symbol Gate has no network code, no relay configuration, and no networking
+dependency in its lockfile — but an approval that did leak cannot quietly become
+part of someone's feed.
 
-`kind` and the marker tag together are what stop a Nostr note the key signed for
-any other purpose from verifying here; see
-[trust-model.md](trust-model.md#what-the-event-kind-and-marker-tag-prevent).
-`created_at` lives in the envelope and never in the statement, so a clock cannot
-move a digest.
+`created_at` is envelope metadata. It never enters a comparison, so a wrong clock
+makes no signature more or less valid.
 
-Nothing is ever published. Kind `29999` is in the ephemeral range that relays are
-specified not to store, and Symbol Gate has no network code, no relay
-configuration, and no networking dependency in its lockfile. The event is a signing
-envelope, chosen so that a standard Nostr signer can produce the signature.
+The filename is three ordinary words. Nothing is derived from it: a symbol path can
+contain anything Rust or TypeScript permits — `From<SimpleGroupStateEventKind>`,
+`&'a Vec<u8>` — so a filename encoding one would have been impossible to write,
+impossible to read, and wrong somewhere.
 
-The three approved files are written together: all of them land or none do. A
-partial set is `approval_evidence_invalid`, never "no baseline" — otherwise
-deleting a single file would downgrade an approved repository to an unapproved one.
+**Nothing checks an event when it is written.** Not the signature, not the key, not
+whether the content matches any declaration. That is not laxity: an event whose
+content matches no current declaration is inert — it approves nothing — so refusing
+it at write time buys nothing, and a check there would be one whose result a reader
+has to take on faith. `verify` decides, from the files alone.
 
-### The review session (user-local)
+The policy is signed the same way, with a `policy` tag carrying the policy digest
+and the canonical policy document as the content.
 
-`$SYMBOL_GATE_HOME/repos/<id-hash>/session.json`, or the platform data directory
-plus `symbol-gate/` when `SYMBOL_GATE_HOME` is unset. `<id-hash>` is the first 32
-hex characters of the SHA-256 of the `repository_id`, so the directory name is a
-safe path component on every platform. Schema version 1.
-
-**User-local and never authority.** Verification does not read it. It exists so a
-reviewer can work across several sittings.
-
-This is a real session: the fixture's `RelayUrl` had its doc comment edited, a
-reviewer left feedback on the result, and then the comment was edited again — so
-the item that carries the feedback has been superseded, and the feedback comes
-forward as context.
+### `.symbol-gate/approved/index.json`
 
 ```json
 {
   "schema_version": 1,
-  "repository_id": "sg-5e84dd416d245ebd6ced0448452f0136",
-  "approval_kind": "change",
-  "previous_surface_digest": "f7d901067c47050def386b88c481226a314c9051f32cc92895945ee894c24e02",
-  "current_surface_digest": "45a3645662db840880fe59c13b972b00e4ec94d09a23f7a6dbba97964ffcefe6",
-  "policy_digest": "ddd6b8f3ec52a6167ce46d820fb420952991b3e5e40677df9d3f33ac25066670",
-  "revision": 75,
-  "items": [
-    {
-      "id": "item-c6aad8058396f1f0fc145eec55cdb132",
-      "operation": "changed",
-      "symbol_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl",
-      "before": {
-        "language": "rust",
-        "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl",
-        "parent_key": "rust::pkg:nmp-nip29/mod:relay",
-        "name": "RelayUrl",
-        "kind": "struct",
-        "visibility": "public",
-        "summary": "A validated relay websocket address.",
-        "shape": { "form": "type_decl" },
-        "origin": { "kind": "source_authored" }
-      },
-      "after": {
-        "language": "rust",
-        "key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl",
-        "parent_key": "rust::pkg:nmp-nip29/mod:relay",
-        "name": "RelayUrl",
-        "kind": "struct",
-        "visibility": "public",
-        "summary": "A relay websocket address in normalized form.",
-        "shape": { "form": "type_decl" },
-        "origin": { "kind": "source_authored" }
-      },
-      "changed_fields": ["summary"],
-      "ancestors": [
-        {
-          "key": "rust::pkg:nmp-nip29/mod:relay",
-          "name": "relay",
-          "kind": "module",
-          "summary": "Relay addresses."
-        },
-        {
-          "key": "rust::pkg:nmp-nip29",
-          "name": "nmp-nip29",
-          "kind": "package",
-          "summary": "Relay addressing and NIP-29 group vocabulary shared across the fixture workspace."
-        }
-      ],
-      "digest": "c6aad8058396f1f0fc145eec55cdb132c3ac5ec116a454809c9ac93a7fb093dd",
-      "completeness": { "state": "complete" },
-      "decision": "pending",
-      "carried_feedback": [
-        {
-          "message": "Say what it is, not what was done to it.",
-          "item_digest": "883d467b59fcb6e793113163c04bc7efed6ad144d47914bb7ccadb7fb2f5b6bb"
-        }
-      ],
-      "note_path": ".symbol-gate/notes/a0cf17473376af04db3acf51aeed3b9f.md",
-      "location": {
-        "path": "crates/nmp-nip29/src/relay.rs",
-        "start_line": 6,
-        "start_column": 11
-      }
+  "approvals": { "nmp_nip29::RelayUrl": ["quiet-brass-lantern.json"] },
+  "notes": { "nmp_nip29::RelayUrl": "amber-still-harbor.md" },
+  "questions": {
+    "nmp_nip29::RelayUrl": {
+      "text": "why is this carried by value?",
+      "asked_at": 1735689600
     }
-  ]
+  }
 }
 ```
 
-| Field | Meaning |
-| --- | --- |
-| `revision` | Monotonic counter on the session document, incremented on every mutation and on every re-derivation. A client passes the revision it last saw so a concurrent change is refused with `session_stale` rather than silently overwritten. It orders writes within one session and carries no authority over approval, which binds to an exact item digest. |
-| `ancestors` | The item's actual ancestors **that exist as nodes**, nearest first. Context never becomes a review item. |
-| `completeness` | `{"state":"complete"}`, or `{"state":"missing_summary","symbol_key":"…"}` when a new or changed context-bearing symbol has no source-owned summary. An incomplete item cannot be approved until source supplies the summary. |
-| `decision` | `pending`, `approved`, or `feedback_requested`. |
-| `feedback` | The current reviewer feedback, present when the decision is `feedback_requested`. |
-| `carried_feedback` | Feedback from a superseded item whose digest no longer matches, kept as context. **Carried context is never a decision** — note that this item is `pending`, not `feedback_requested`, and nothing blocks signing it. |
-| `note_path` | Repository-relative path of this symbol's Markdown note. |
-| `location` | Inspection-only source position. Zero-based line and column. Never part of any digest. |
+A lookup, never an authority. The events are the evidence; this says which file to
+open for a symbol, which note file answers it, and what the reviewer asked. It is
+rebuilt whenever it disagrees with the events on disk.
 
-The `item_digest` inside a carried entry is the digest of the item the reviewer
-actually commented on, which is how a client can show what they were looking at.
+`questions` is the whole feedback model. A question has no status field, no
+resolution state, and no command to clear it: it is answered when the note file
+exists and is newer than `asked_at`, which is a fact about the filesystem rather
+than a fact somebody has to remember to record. `symbol-gate feedback` prints what
+is still open and where to answer it.
 
-### `.symbol-gate/feedback/current.json`
+### `.symbol-gate/notes/<three-words>.md`
 
-The collaborative export for coding agents. Canonical JSON, schema version 1. A
-real export, taken while the feedback above was still live:
-
-```json
-{
-  "records": [
-    {
-      "ancestors": [
-        "rust::pkg:nmp-nip29/mod:relay",
-        "rust::pkg:nmp-nip29"
-      ],
-      "current": true,
-      "item_digest": "883d467b59fcb6e793113163c04bc7efed6ad144d47914bb7ccadb7fb2f5b6bb",
-      "item_id": "item-883d467b59fcb6e793113163c04bc7ef",
-      "message": "Say what it is, not what was done to it.",
-      "note_path": ".symbol-gate/notes/a0cf17473376af04db3acf51aeed3b9f.md",
-      "symbol_key": "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl"
-    }
-  ],
-  "repository_id": "sg-5e84dd416d245ebd6ced0448452f0136",
-  "schema_version": 1,
-  "surface_digest": "0492e57c7a625a27b228afe5630b0f1cd2ece13cf301da60c587ab50ee770dc0"
-}
-```
-
-`ancestors` is the item's surviving ancestor node keys, nearest first — not the
-full textual chain, and not necessarily reaching the language root.
-
-`current` says whether the feedback still applies to the current item digest. It is
-computed rather than assumed: feedback only survives re-derivation on a
-byte-identical item, so every record this API produces is `current: true`, and a
-hand-edited session reports itself honestly rather than lying.
-
-A record appears only while its item's decision is `feedback_requested`. Once the
-source changes and the item is superseded, the concern leaves the export and
-reappears as `carried_feedback` on the new item — so an empty export means nothing
-is currently blocking signing, not that nobody ever objected.
-
-The export is a copy for agents, not reviewer state. Editing or deleting it changes
-nothing about the reviewer's authoritative feedback, and creates no approval. A
-malformed or future-schema export reads as "no export", never as "no feedback" — a
-repository-controlled file has no authority to make a claim about reviewer state.
-
-### `.symbol-gate/notes/<32-hex>.md`
-
-One Markdown note per canonical symbol key. The filename stem is the first 32 hex
-characters of the SHA-256 of the key string, so paths are portable across
-case-insensitive and Unicode-normalizing filesystems and never contain a symbol's
-own characters. `rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl` hashes to
-`a0cf17473376af04db3acf51aeed3b9f`, which is the stem in every `note_path` above.
+One Markdown note per symbol, named by `index.json` rather than by any derivation
+from the symbol. Plain Markdown with no front matter: the file is the answer, an
+agent writes it with an ordinary file write, and nothing in this codebase mediates
+that.
 
 ```markdown
----
-schema_version: 1
-symbol_key: "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl"
-key_hash: "a0cf17473376af04db3acf51aeed3b9f"
----
-
 Kept as a value type so a relay set is a plain `Vec<RelayUrl>`.
 ```
 
-The front matter is exactly three entries in exactly that order, opened and closed
-by `---`, followed by one blank line. Everything after that blank line is the body,
-byte for byte — including blank lines, non-ASCII text, and any `---` the body
-happens to contain. `symbol_key` and `key_hash` are JSON-quoted strings.
-
-The parser rejects anything it cannot read exactly: a missing or garbled block,
-keys out of order, extra keys, an unsupported schema version, or a `key_hash` that
-disagrees with `symbol_key`. It also rejects a well-formed note filed under another
-symbol's stem. A note that lied about which symbol it belongs to would attach one
-symbol's review context to another.
-
-Writing a note rewrites the front matter from the key rather than from the file, so
-a header an agent mangled is repaired rather than propagated.
-
-A note's location record carries `content_digest`, the SHA-256 of the file's exact
-bytes. Clients use it as an ETag: a conditional write that names the digest it read
-fails with `note_stale` if the file moved underneath it, so a reviewer and an agent
-editing the same note cannot silently overwrite each other.
+**Answering never invalidates a signature.** A note is documentation, and a
+declaration contains no documentation, so an agent writing an answer can never undo
+the approval the answer was meant to help earn. That is what lets the ask-answer
+loop terminate.
 
 Notes are not signed, are not part of the surface, and are not approval evidence.
 Promoting a note's content into the surface means writing it into source
-documentation, where it becomes a summary, or attaching it as a signed label.
+documentation, where it becomes a summary.
 
 ## Coverage documents
 
@@ -1147,67 +1011,70 @@ does not contain.
 
 A client that is not the CLI — the review web application, an editor plugin, a
 build tool — drives Symbol Gate through `symbol_gate_core::workspace::Workspace`
-rather than by wiring scan, diff, session, signing, and verification together
-itself. `Workspace::open` finds the nearest initialized repository at or above a
-path; `open_at` takes an exact root; `with_user` overrides the user-local state
-root.
-
-Every mutator persists the session and returns the new one, so a client can render
-the result directly instead of refetching:
+rather than by wiring scan, rendering, signing, and verification together itself.
+`Workspace::open` finds the nearest initialized repository at or above a path;
+`open_at` takes an exact root; `with_user` overrides the user-local state root.
 
 | Method | Returns |
 | --- | --- |
 | `scan()` | `ScanResult` — the freshly built surface, its digest, coverage, locations, diagnostics |
-| `status()` | `Status` — approved-or-not against **stored** evidence, digests, diff counts, readiness |
-| `refresh_session()` | `ReviewSession` — rescan, re-derive, persist |
-| `session()` | the persisted `ReviewSession` without scanning |
-| `approve` / `unapprove` / `request_feedback` / `clear_feedback` | the new `ReviewSession` |
-| `set_labels(key, values)` | the new `ReviewSession`, after rewriting the policy |
-| `feedback_records()` / `export_feedback()` | `Vec<FeedbackRecord>` / `FeedbackExport` |
-| `note(key)` / `write_note(key, body, expect_digest)` | `NoteLocation` |
-| `policy_change()` | `Option<PolicyChange>` — a signed-policy drift no review item covers |
-| `sign(signer, options)` | `SignOutcome` |
-| `verify(trusted, options)` | `VerificationOutcome` |
+| `declarations(&scan)` | `Vec<SymbolDeclaration>` — every reviewable symbol and the exact text a signature must cover |
+| `status()` | `Status` — how many declarations some **stored** event covers, and which do not |
+| `policy_document()` | the canonical policy projection, which is what a policy event signs |
+| `unsigned_symbol_event(&entry)` / `unsigned_policy_event()` | the `UnsignedEvent` a reviewer's key would sign |
+| `store_approval(&event)` | write one signed event into the repository |
+| `sign(signer)` | `SignOutcome` — sign everything not already covered, with a signer this process can call |
+| `verify(trusted)` | `VerificationOutcome` |
+| `approvals()` | `ApprovalStore` — the stored events, read back |
+
+There is no `refresh_session`, no `approve`, no `unapprove`, no revision and no
+`expect_revision`. There is nothing to be stale against: a client reads the current
+declarations, the reviewer signs some of them, and the next read reflects what is
+now on disk.
 
 Three properties a client must build on rather than around:
 
-**`revision` is the concurrency token.** Every mutator takes an
-`expect_revision: Option<u64>`. Pass the revision you last saw and a concurrent
-change fails with `session_stale` instead of silently overwriting. Pass `None` to
-mutate unconditionally. The revision orders writes within one session; it is not
-authority over approval, which binds to an exact item digest.
+**Two write paths, for two kinds of signer.** `sign(signer)` is the headless path:
+it runs an external command that can be waited on. `store_approval(event)` is the
+browser's: there the signer is a person with a hardware key who may take minutes,
+and nothing in this process can wait on them, so the browser composes the events,
+gets them signed, and posts them back.
 
-**Nothing here weakens the trust model.** The session is user-local and carries no
-authority. `verify` still requires an externally supplied key, and still refuses
-one that resolves inside the repository. A client cannot supply a trusted key by
-another route, and should not try to offer one.
+**Nothing here weakens the trust model.** `verify` still requires an externally
+supplied key and still refuses one that resolves inside the repository. A client
+cannot supply a trusted key by another route, and should not try to offer one.
 
-**`status()` is not verification.** It compares source against evidence already in
-the repository and never checks a signature. A client that renders "approved" from
-`Status::approved` without saying so is making a claim the value does not support.
-
-Mutators deliberately do **not** rescan — a decision is cheap and frequent, a scan
-is neither. `refresh_session` is the rescan, and it reads the persisted session
-*before* running extractors, so an extractor cannot approve the run it is part of.
-See [trust-model.md](trust-model.md#limitations) for the half of that window which
-stays open.
+**`status()` is not verification.** It counts declarations that some stored event
+covers and never checks a signature or consults a key. A coding agent that controls
+the repository can write any event it likes. A client that renders "approved" from
+`Status::signed` is making a claim the value does not support — which is why the
+`Status` doc comment, the CLI's `note` field, and the web API's `SignResult.note`
+all say so in their own output rather than leaving it to the reader.
 
 ## Determinism guarantees
 
 Given the same source tree, the same policy, the same pinned extractor versions,
 and the same normalization version:
 
-- Two scans on the same machine produce byte-identical surfaces.
-- Two scans on different machines and operating systems produce byte-identical
-  surfaces.
+- Two scans on the same machine produce byte-identical surfaces and byte-identical
+  declarations.
+- Two scans on different machines and operating systems do too. In particular the
+  declarations do not depend on the checkout path, which they must not: a
+  signature specific to one machine's directory layout would be worthless.
 - Reformatting code, moving lines, renaming files, rebasing, and editing
-  implementation bodies produce no diff at all. Verified on the fixture: adding
-  statements to a method body left the surface digest unchanged and `verify`
-  passed.
-- Renaming a field produces exactly one removal and one addition, and `verify`
-  fails with `surface_mismatch`, naming both keys.
+  implementation bodies change no declaration, so every signature still holds.
+- Rewriting a doc comment changes no declaration either. That is the one an agent
+  relies on: answering a question cannot cost the approval the answer was meant to
+  earn.
+- Renaming or retyping a parameter changes exactly one declaration — the callable's
+  — so exactly one symbol loses its approval and `verify` names it.
 - Insertion order, map iteration order, absolute checkout path, locale, and
-  timestamps have no effect on any digest.
+  timestamps have no effect on any declaration or digest.
+
+`crates/symbol-gate-core/tests/e2e_languages.rs` asserts each of these against
+`rust-analyzer` and `scip-typescript` on `fixtures/rust-basic` and
+`fixtures/ts-basic`; `approval_lifecycle.rs` asserts the same rules in
+milliseconds against a scripted extractor.
 
 What Symbol Gate cannot guarantee is that the *indexer* reported every declaration.
 That limit, and what mitigates it, is in

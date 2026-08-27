@@ -410,6 +410,9 @@ fn policy_state(snapshot: &EngineSnapshot) -> wire::PolicyState {
         digest: snapshot.policy.digest.clone(),
         changed_since_signed: snapshot.policy.changed_since_signed,
         changed_fields: snapshot.policy.changed_fields.clone(),
+        // Always `Some` from a live server. `None` exists on the wire only for
+        // a session document written before the field did.
+        review: Some(wire::ReviewPolicyState::from_core(&snapshot.policy.reviewable)),
     }
 }
 

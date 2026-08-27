@@ -16,7 +16,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 
 import { cn } from "@/lib/utils";
 
-import { elideByKindFilter } from "./kindVisibility";
+import { elideHiddenRows } from "./rowVisibility";
 import { HIDDEN_WORK_GLYPH } from "./rowFormat";
 import {
   ancestorsOf,
@@ -30,7 +30,12 @@ import {
 } from "./rowModel";
 import type { TreeIndex, TreeRow } from "./rowModel";
 import { SymbolRow } from "./SymbolRow";
-import type { ReviewItemView, SymbolKind, TreeNode } from "./types";
+import type {
+  ReviewItemView,
+  ReviewPolicyState,
+  SymbolKind,
+  TreeNode,
+} from "./types";
 import { ROW_HEIGHT, useVirtualRows } from "./useVirtualRows";
 
 export interface SymbolTreeProps {
@@ -55,11 +60,26 @@ export interface SymbolTreeProps {
   /**
    * Kinds to show. `null` or omitted shows every kind — the default. An
    * unchecked kind's rows are elided and their children lifted to the nearest
-   * visible ancestor (`kindVisibility.ts`); it never turns a kind into a
+   * visible ancestor (`rowVisibility.ts`); it never turns a kind into a
    * grouping node, and never hides the selected row or its ancestors (see the
    * `exempt` computation below).
    */
   kindFilter?: ReadonlySet<SymbolKind> | null;
+  /**
+   * The review policy in force, from `session.policy.review`.
+   *
+   * A symbol this policy excludes gets no row: nobody can ever approve it, so a
+   * row for it is a line the reviewer can only skip past. Its children lift to
+   * the nearest ancestor that still has a row, exactly as an unchecked kind's
+   * do. It stays in `nodes`, so search and type navigation still reach it and
+   * the inspector still describes it in full — and it stays in the signed
+   * surface regardless, which is what makes a silent change to it impossible.
+   *
+   * `null` or omitted means the session did not state the policy, and then no
+   * row is elided for it. Deliberately not defaulted to the core's own
+   * defaults: guessing the rule would hide rows a repository still reviews.
+   */
+  reviewPolicy?: ReviewPolicyState | null;
   /** Accessible name of the tree. */
   label?: string;
   className?: string;
@@ -96,6 +116,7 @@ export function SymbolTree({
   onToggleCollapsed,
   onNavigateToType,
   kindFilter,
+  reviewPolicy,
   label = "Symbol review surface",
   className,
   rowHeight = ROW_HEIGHT,
@@ -203,15 +224,17 @@ export function SymbolTree({
     return new Set([selected, ...ancestorsOf(index, selected)]);
   }, [index, kindFilter, selected]);
 
-  // The hierarchy the reviewer perceives: an unchecked kind's rows are gone
-  // and their children hang off the nearest ancestor that still renders. Every
-  // row fact below — depth, position, sibling count, expandability — is read
-  // from this tree, so what ARIA says and what the eye sees are the same
-  // hierarchy. With no filter it is `index` itself, by reference.
-  const view = useMemo(
-    () => elideByKindFilter(index, kindFilter ?? null, exempt),
-    [index, kindFilter, exempt],
+  // The hierarchy the reviewer perceives: the rows an unchecked kind or the
+  // review policy took away are gone, and their children hang off the nearest
+  // ancestor that still renders. Every row fact below — depth, position,
+  // sibling count, expandability — is read from this tree, so what ARIA says
+  // and what the eye sees are the same hierarchy. When neither rule removes
+  // anything it is `index` itself, by reference.
+  const rules = useMemo(
+    () => ({ kinds: kindFilter ?? null, review: reviewPolicy ?? null, exempt }),
+    [kindFilter, reviewPolicy, exempt],
   );
+  const view = useMemo(() => elideHiddenRows(index, rules), [index, rules]);
   const rows = useMemo(
     () => flattenVisible(view.index, collapsed),
     [view, collapsed],
@@ -227,11 +250,13 @@ export function SymbolTree({
     () => unresolvedSubtrees(index, itemsById),
     [index, itemsById],
   );
-  // Unresolved work on rows the filter took away. A row that is not there
+  // Unresolved work on rows the rules took away. A row that is not there
   // cannot be acted on, so the nearest ancestor that still renders says so
   // with the same marker a collapsed branch uses. `unhosted` is the residue:
   // work that lifted past every visible ancestor, leaving no row able to carry
-  // the marker — the tree reports that itself, below.
+  // the marker — the tree reports that itself, below. Only the kind filter can
+  // put anything here: a policy-excluded row keeps its row whenever it carries
+  // an item, so an elided one never has work to report.
   const elidedWork = useMemo(() => {
     const hosts = new Set<string>();
     let unhosted = false;

@@ -223,9 +223,14 @@ inserts a node the server did not send.
 
 - `nodes` arrives in **deterministic pre-order tree order**. Index in the array is
   the canonical tree order used by `J`/`K` and by "advance to next pending item".
-- `reviewable === false` means unchanged context: selectable, inspectable, never
-  approvable, no change marker.
-- `item_id !== null` iff `reviewable === true`.
+- `reviewable === false` means no review item on this row: selectable,
+  inspectable, never approvable, no change marker. It does **not** say why.
+  Unchanged context and policy-excluded both land here, and only
+  [`ReviewPolicyState`](#reviewpolicystate) tells them apart — the first keeps its
+  row, the second is elided.
+- `item_id !== null` iff `reviewable === true`. A policy-excluded symbol may still
+  carry an item, and then it keeps its row: an item with no row is review work
+  nobody can reach.
 - `presence === "removed"` means the node comes from the approved surface and is
   shown in its former actual location.
 - `has_children` is true iff at least one other node in `nodes` names this key as
@@ -325,7 +330,8 @@ It is shown only on demand, in the disabled `Sign` button's tooltip.
 ```ts
 { digest: string,
   changed_since_signed: boolean,
-  changed_fields: string[] }
+  changed_fields: string[],
+  review: ReviewPolicyState | null }
 ```
 
 The policy is part of what a signature binds, and a policy edit can be
@@ -335,6 +341,50 @@ every `verify`. A reviewer shown "0 items to review" must not be able to sign
 such a change without seeing it. When `changed_since_signed` is true and `nodes`
 is otherwise unremarkable, the UI states that the policy changed and lists
 `changed_fields`, and `/sign` refuses without `accept_policy_change`.
+
+`review` is the policy **in force**, not the one the signature bound. Only the
+signed policy's digest is stored, so the signed rule is not recoverable — and the
+live rule is the one that decided which symbols in *this* session got an item.
+
+### `ReviewPolicyState`
+
+```ts
+{ excluded_kinds: SymbolKind[],
+  exclude_non_public: boolean }
+```
+
+`symbol_gate_core::policy::ReviewablePolicy`, whole. Which symbols the policy
+makes **separately approvable at all** — a different question from whether one
+has a review item right now:
+
+- `reviewable === true` — an item exists; approve it.
+- `reviewable === false`, and the policy includes this symbol — **unchanged
+  context**. It could have had an item; it just did not change. It is worth a row.
+- `reviewable === false`, and the policy excludes this symbol — nobody can ever
+  approve it under this policy. It is **not** worth a row, and the frontend elides
+  it: the row disappears and its children lift to the nearest ancestor that still
+  has one, exactly as an unchecked kind does.
+
+Both non-reviewable cases arrive with `item_id: null`, and **nothing else on the
+wire separates them**. That is what this field is for.
+
+A symbol is excluded when `excluded_kinds` contains its `kind`, or when
+`exclude_non_public` is true and its `visibility` is exactly `"private"`. Only
+`"private"`: a symbol whose visibility an extractor does not report stays
+reviewable, because scip-typescript reports none for anything and treating absence
+as private would silently stop reviewing an entire language. Visibility is judged
+on the symbol's **own** declaration and never inherited — a private module can
+re-export public API, so eliding the module must lift its children, never drop
+them.
+
+An excluded symbol stays in `nodes`, in `search`, and in the signed surface. It is
+still selectable through search and through a type reference; it simply has no row
+of its own. The surface is signed precisely so a private symbol cannot change
+silently, and this decides only what gets a row.
+
+`review: null` means the document does not state the rule — a session written
+before this field existed. A client that is not told the rule applies none of it
+and elides nothing. A live server always sends it.
 
 `revision` is `symbol_gate_core::review::ReviewSession::revision`: a `u64` starting
 at 1 when the session is derived and incremented by the core on every mutation. The

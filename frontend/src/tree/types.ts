@@ -11,6 +11,7 @@ export type {
   Decision,
   DiffOp,
   ReviewItemView,
+  ReviewPolicyState,
   Shape,
   ShapeForm,
   SymbolKind,

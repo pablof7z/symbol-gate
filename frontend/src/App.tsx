@@ -317,6 +317,7 @@ function ReviewShell({ store }: { store: SessionStore }) {
             onSelectKey={selectKey}
             onNavigateToType={navigate}
             kindFilter={kindFilter}
+            reviewPolicy={index.session.policy.review ?? null}
           />
         }
         inspector={

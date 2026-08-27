@@ -16,7 +16,7 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { elideByKindFilter } from "./kindVisibility";
+import { elideHiddenRows } from "./rowVisibility";
 import {
   buildIndex,
   defaultCollapsed,
@@ -218,7 +218,7 @@ describe("large surfaces, filtered by kind", () => {
   const structsAndMethods = new Set<SymbolKind>(["struct", "method"]);
 
   it("keeps aria positions describing the elided set, not the window", () => {
-    const view = elideByKindFilter(buildIndex(large.nodes), structsAndMethods);
+    const view = elideHiddenRows(buildIndex(large.nodes), { kinds: structsAndMethods });
     const elided = flattenAll(view.index);
     expect(elided.length).toBeGreaterThan(1000);
     // The rows really did move: a struct sat inside a module before.
@@ -247,7 +247,7 @@ describe("large surfaces, filtered by kind", () => {
   });
 
   it("reserves scroll height for every row the filter left, and no more", () => {
-    const view = elideByKindFilter(buildIndex(large.nodes), structsAndMethods);
+    const view = elideHiddenRows(buildIndex(large.nodes), { kinds: structsAndMethods });
     const elided = flattenAll(view.index);
     expect(elided.length).toBeLessThan(model.length);
 
@@ -269,7 +269,7 @@ describe("large surfaces, filtered by kind", () => {
     // per-row ancestor walk over a fixture this deep would cost.
     const started = performance.now();
     for (let run = 0; run < 5; run += 1) {
-      elideByKindFilter(index, structsAndMethods);
+      elideHiddenRows(index, { kinds: structsAndMethods });
     }
     const each = (performance.now() - started) / 5;
     expect(each).toBeLessThan(250);

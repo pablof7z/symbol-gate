@@ -19,6 +19,7 @@ pub mod workspace;
 #[doc(hidden)]
 pub mod fake;
 
+use symbol_gate_core::policy::ReviewablePolicy;
 use symbol_gate_core::review::ReviewSession;
 use symbol_gate_core::surface::Surface;
 use symbol_gate_core::symbol::SymbolKey;
@@ -77,6 +78,15 @@ pub struct PolicyStatus {
     /// not recognize is rendered as itself rather than dropped: a change that
     /// cannot be labelled is still a change the reviewer must see.
     pub changed_fields: Vec<String>,
+    /// Which symbols the policy makes separately approvable.
+    ///
+    /// Carried whole rather than as a digest, because the browser has to apply
+    /// it: a symbol the policy excludes can never become a review item, and a
+    /// review tree that gives it a row is showing the reviewer something nobody
+    /// can ever act on. Nothing else in a snapshot answers that question — a
+    /// row with no item is either unchanged context or policy-excluded, and
+    /// those look identical from the outside.
+    pub reviewable: ReviewablePolicy,
 }
 
 /// A symbol note as the browser sees it.

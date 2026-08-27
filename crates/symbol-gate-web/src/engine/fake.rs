@@ -244,6 +244,7 @@ impl FakeState {
                 } else {
                     Vec::new()
                 },
+                reviewable: Default::default(),
             },
             session: self.session.clone(),
             current: self.current.clone(),

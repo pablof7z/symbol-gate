@@ -250,6 +250,11 @@ fn capture(workspace: &Workspace, force: bool) -> Result<EngineSnapshot> {
                 digest: scan.policy_digest,
                 changed_since_signed: policy_changed,
                 changed_fields: Vec::new(),
+                // The live policy, not the signed one. The signed policy is not
+                // recoverable — `approved/` keeps only its digest — and the
+                // live one is the right answer anyway: it is the rule that
+                // decided which symbols in *this* session got a review item.
+                reviewable: workspace.policy().reviewable.clone(),
             };
 
             return Ok(EngineSnapshot { session, current: scan.surface, approved, policy });

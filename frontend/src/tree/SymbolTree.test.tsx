@@ -14,7 +14,13 @@ import {
   unresolvedItemIds,
 } from "./rowModel";
 import { SymbolTree } from "./SymbolTree";
-import type { ReviewItemView, ShapeForm, SymbolKind, TreeNode } from "./types";
+import type {
+  ReviewItemView,
+  ReviewPolicyState,
+  ShapeForm,
+  SymbolKind,
+  TreeNode,
+} from "./types";
 
 interface Fixture {
   nodes: TreeNode[];
@@ -25,7 +31,7 @@ const nip29 = rustNip29.session as unknown as Fixture;
 const edge = edgeCases.session as unknown as Fixture;
 /** The fixture's own readiness, for proving the filter never touches it. */
 const nip29Readiness = (rustNip29.session as unknown as {
-  readiness: { ready: boolean; pending: string[] };
+  readiness: { ready: boolean; pending: string[]; feedback_requested: string[] };
 }).readiness;
 
 /** Everything expanded, with a window wide enough to render every row. */
@@ -817,6 +823,159 @@ describe("expand actions", () => {
         document.querySelector(`[role="treeitem"][data-key="${key}"]`),
       ).not.toBeInTheDocument();
     }
+  });
+});
+
+describe("review policy", () => {
+  /** `ReviewablePolicy::default()`, as a live server sends it. */
+  const DEFAULT_POLICY: ReviewPolicyState = {
+    excluded_kinds: ["parameter", "enum_variant"],
+    exclude_non_public: true,
+  };
+  /** The fixture's four excluded symbols that carry no item. */
+  const excluded = [
+    "rust::pkg:nmp-nip29/mod:group/enum:Membership/variant:Joined",
+    "rust::pkg:nmp-nip29/mod:group/enum:Membership/variant:Banned",
+    "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl/method:connect/param:timeout_ms",
+    "rust::pkg:nmp-nip29/mod:store/trait:GroupStore/method:load/param:group_id",
+  ];
+
+  function renderWithPolicy(
+    fixture: Fixture,
+    policy: ReviewPolicyState | null,
+    selectedKey: string | null = null,
+  ) {
+    return render(
+      <SymbolTree
+        nodes={fixture.nodes}
+        items={fixture.items}
+        collapsed={new Set<string>()}
+        selectedKey={selectedKey}
+        overscan={fixture.nodes.length}
+        reviewPolicy={policy}
+      />,
+    );
+  }
+
+  it("gives a symbol the policy excludes no row at all", () => {
+    renderWithPolicy(nip29, DEFAULT_POLICY);
+
+    for (const key of excluded) {
+      expect(document.querySelector(`[data-key="${key}"]`)).toBeNull();
+    }
+    expect(rows().length).toBe(nip29.nodes.length - excluded.length);
+  });
+
+  it("shows every row again when the session states no policy", () => {
+    renderWithPolicy(nip29, null);
+    expect(rows().length).toBe(nip29.nodes.length);
+  });
+
+  it("leaves every review item with exactly one row", () => {
+    renderWithPolicy(nip29, DEFAULT_POLICY);
+
+    const rendered = rows().map((row) => row.dataset.key);
+    const itemIds = rendered
+      .map((key) => nip29.nodes.find((n) => n.key === key)!.item_id)
+      .filter((id): id is string => id !== null);
+    expect(new Set(itemIds).size).toBe(itemIds.length);
+    expect(new Set(itemIds)).toEqual(new Set(nip29.items.map((item) => item.id)));
+  });
+
+  it("lifts a private module's public child instead of dropping it", () => {
+    const base = nip29.nodes[0]!;
+    const nodes: TreeNode[] = [
+      { ...base, key: "pkg", parent_key: null, kind: "package", name: "fava", item_id: null, reviewable: false, has_children: true },
+      { ...base, key: "pkg/builder", parent_key: "pkg", kind: "module", name: "builder", visibility: "private", item_id: null, reviewable: false, has_children: true },
+      { ...base, key: "pkg/builder/B", parent_key: "pkg/builder", kind: "struct", name: "FavaBuilder", visibility: "public", item_id: null, reviewable: false, has_children: false },
+    ];
+    render(
+      <SymbolTree
+        nodes={nodes}
+        items={[]}
+        collapsed={new Set<string>()}
+        overscan={nodes.length}
+        reviewPolicy={DEFAULT_POLICY}
+      />,
+    );
+
+    expect(rows().map((row) => row.dataset.key)).toEqual(["pkg", "pkg/builder/B"]);
+    // No indentation gap where the private module used to be.
+    expect(rowByKey("pkg/builder/B").getAttribute("aria-level")).toBe("2");
+    expect(rowByKey("pkg/builder/B").getAttribute("aria-setsize")).toBe("1");
+  });
+
+  it("describes the elided hierarchy in ARIA, never the real one", () => {
+    renderWithPolicy(nip29, DEFAULT_POLICY);
+
+    // `Membership` declares three variants. Two are item-less and elided; the
+    // one the core still emitted an item for keeps its row, and it is now an
+    // only child — the sibling count ARIA reports is the elided one.
+    const surviving = rowByKey(
+      "rust::pkg:nmp-nip29/mod:group/enum:Membership/variant:Invited",
+    );
+    expect(surviving.getAttribute("aria-setsize")).toBe("1");
+    expect(surviving.getAttribute("aria-posinset")).toBe("1");
+    // And no indentation gap: it is still one level under its enum.
+    const enumLevel = Number(
+      rowByKey("rust::pkg:nmp-nip29/mod:group/enum:Membership").getAttribute(
+        "aria-level",
+      ),
+    );
+    expect(Number(surviving.getAttribute("aria-level"))).toBe(enumLevel + 1);
+  });
+
+  it("selects an elided symbol without inventing a row for it", () => {
+    // This is the inspector path: a resolved type reference or a search result
+    // can name a symbol the policy elided, and the reviewer must still be able
+    // to look at it. Selection lands, the inspector reads it from `nodes`, and
+    // the tree stays exactly as it was.
+    const target = excluded[0]!;
+    renderWithPolicy(nip29, DEFAULT_POLICY, target);
+
+    expect(document.querySelector(`[data-key="${target}"]`)).toBeNull();
+    expect(rows().length).toBe(nip29.nodes.length - excluded.length);
+    expect(screen.queryAllByRole("treeitem", { selected: true })).toHaveLength(0);
+  });
+
+  it("composes with the kind filter without losing or duplicating a row", () => {
+    const kinds = new Set<SymbolKind>(["struct", "method", "enum", "enum_variant"]);
+    render(
+      <SymbolTree
+        nodes={nip29.nodes}
+        items={nip29.items}
+        collapsed={new Set<string>()}
+        overscan={nip29.nodes.length}
+        kindFilter={kinds}
+        reviewPolicy={DEFAULT_POLICY}
+      />,
+    );
+
+    const rendered = rows().map((row) => row.dataset.key!);
+    // Each rule's removals, unioned — never a row twice, never one the other
+    // rule already took away.
+    const expected = nip29.nodes
+      .filter((n) => kinds.has(n.kind))
+      .filter((n) => n.item_id !== null || !excluded.includes(n.key))
+      .map((n) => n.key);
+    expect(rendered).toEqual(expected);
+    expect(new Set(rendered).size).toBe(rendered.length);
+  });
+
+  it("never changes what the session requires", () => {
+    renderWithPolicy(nip29, DEFAULT_POLICY);
+
+    // Elision is presentation. The unresolved set is read from `items`, never
+    // from the rendered rows, and the symbols themselves stay in the signed
+    // surface either way.
+    expect(unresolvedItemIds(nip29.items).size).toBe(
+      nip29Readiness.pending.length + nip29Readiness.feedback_requested.length,
+    );
+  });
+
+  it("has no axe violations with the policy applied", async () => {
+    const { container } = renderWithPolicy(nip29, DEFAULT_POLICY);
+    expect(await axe(container)).toHaveNoViolations();
   });
 });
 

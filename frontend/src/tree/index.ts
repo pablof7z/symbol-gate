@@ -47,11 +47,12 @@ export { ROW_HEIGHT, useVirtualRows } from "./useVirtualRows";
 export type { VirtualWindow } from "./useVirtualRows";
 
 export {
-  elideByKindFilter,
+  elideHiddenRows,
+  isPolicyReviewable,
   kindsPresent,
-  visibleByKindFilter,
-} from "./kindVisibility";
-export type { ElidedTree } from "./kindVisibility";
+  visibleRowKeys,
+} from "./rowVisibility";
+export type { ElidedTree, RowRules } from "./rowVisibility";
 
 export { KindFilter } from "./KindFilter";
 export type { KindFilterProps } from "./KindFilter";

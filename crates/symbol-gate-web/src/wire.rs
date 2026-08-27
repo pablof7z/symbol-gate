@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use symbol_gate_core::approval::ApprovalKind;
 use symbol_gate_core::error::{Error, ErrorDetail};
+use symbol_gate_core::policy::ReviewablePolicy;
 use symbol_gate_core::review::{ReviewItem, SigningReadiness};
 use symbol_gate_core::symbol::{CanonicalNode, Origin};
 
@@ -474,6 +475,56 @@ pub struct PolicyState {
     /// build does not recognize is rendered as itself rather than dropped —
     /// the same rule as a review item's dotted `changed_fields`.
     pub changed_fields: Vec<String>,
+    /// Which symbols this policy makes separately approvable, `null` when the
+    /// document predates the field.
+    ///
+    /// Absent is not "everything is approvable": it is "this document does not
+    /// say", and a client that is not told the rule must apply none of it.
+    #[serde(default)]
+    pub review: Option<ReviewPolicyState>,
+}
+
+/// Which symbols the signed policy makes separately approvable at all.
+///
+/// A row's `reviewable` says an item exists **now**; this says one ever
+/// **could**. Nothing else on the wire separates the two, and they are not the
+/// same kind of row: an unchanged public module is context worth showing, while
+/// a symbol nobody can ever approve is noise in a review tree. Both arrive with
+/// `reviewable: false` and no `item_id`.
+///
+/// Sent as the policy's own two rules rather than as a flag per row, because
+/// the answer is a pure function of a row's `kind` and `visibility` and every
+/// row already carries both. A boolean per node would repeat those two facts
+/// forty thousand times to say something the client can derive.
+///
+/// The symbol stays in the surface either way. The surface is signed, so a
+/// private symbol changing silently is precisely what the signature exists to
+/// catch; this decides what gets a *row*, and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewPolicyState {
+    /// Kinds that are extracted and signed but are never their own review item.
+    pub excluded_kinds: Vec<SymbolKind>,
+    /// Whether a symbol whose declared visibility is *known* private is excluded.
+    ///
+    /// Only known. A symbol whose visibility an extractor does not report stays
+    /// reviewable — scip-typescript reports none for anything, so treating
+    /// absence as private would silently stop reviewing an entire language.
+    pub exclude_non_public: bool,
+}
+
+impl ReviewPolicyState {
+    /// Project the core's review policy onto the wire.
+    ///
+    /// Destructured exhaustively on purpose: a rule added to
+    /// [`ReviewablePolicy`] must break this build rather than reach the browser
+    /// as a rule the client silently does not apply.
+    pub fn from_core(policy: &ReviewablePolicy) -> ReviewPolicyState {
+        let ReviewablePolicy { excluded_kinds, exclude_non_public } = policy;
+        ReviewPolicyState {
+            excluded_kinds: excluded_kinds.clone(),
+            exclude_non_public: *exclude_non_public,
+        }
+    }
 }
 
 /// Why the webapp cannot show a tree at all.
@@ -1744,10 +1795,11 @@ mod tests {
             digest: "bbb".into(),
             changed_since_signed: false,
             changed_fields: Vec::new(),
+            review: Some(ReviewPolicyState::from_core(&ReviewablePolicy::default())),
         };
         assert_eq!(
             serde_json::to_string(&unchanged).unwrap(),
-            r#"{"digest":"bbb","changed_since_signed":false,"changed_fields":[]}"#
+            r#"{"digest":"bbb","changed_since_signed":false,"changed_fields":[],"review":{"excluded_kinds":["parameter","enum_variant"],"exclude_non_public":true}}"#
         );
 
         // A policy field name this build has never seen is carried through as
@@ -1756,11 +1808,39 @@ mod tests {
             digest: "ccc".into(),
             changed_since_signed: true,
             changed_fields: vec!["unindexed_files".into(), "extractors.rust.env".into()],
+            review: None,
         };
         assert_eq!(
             serde_json::to_string(&changed).unwrap(),
-            r#"{"digest":"ccc","changed_since_signed":true,"changed_fields":["unindexed_files","extractors.rust.env"]}"#
+            r#"{"digest":"ccc","changed_since_signed":true,"changed_fields":["unindexed_files","extractors.rust.env"],"review":null}"#
         );
+    }
+
+    /// A session document written before `review` existed still parses, and
+    /// says so — `None`, not a fabricated default. A client that is not told
+    /// which symbols the policy excludes must elide none of them, and it can
+    /// only make that choice if absence stays distinguishable.
+    #[test]
+    fn a_policy_state_without_a_review_rule_parses_as_unstated() {
+        let parsed: PolicyState = serde_json::from_str(
+            r#"{"digest":"bbb","changed_since_signed":false,"changed_fields":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.review, None);
+    }
+
+    /// The wire projection is the core policy, whole. Every rule the core uses
+    /// to decide what is separately approvable reaches the browser, so the two
+    /// cannot answer the same question differently.
+    #[test]
+    fn the_review_policy_reaches_the_wire_intact() {
+        let core = ReviewablePolicy {
+            excluded_kinds: vec![SymbolKind::Field, SymbolKind::Parameter],
+            exclude_non_public: false,
+        };
+        let wire = ReviewPolicyState::from_core(&core);
+        assert_eq!(wire.excluded_kinds, core.excluded_kinds);
+        assert_eq!(wire.exclude_non_public, core.exclude_non_public);
     }
 
     #[test]
@@ -1783,6 +1863,7 @@ mod tests {
                 digest: "bbb".into(),
                 changed_since_signed: false,
                 changed_fields: Vec::new(),
+                review: Some(ReviewPolicyState::from_core(&ReviewablePolicy::default())),
             },
             readiness: Readiness::from_core(&readiness(&[], &[], &[])),
             nodes: Vec::new(),
@@ -1790,7 +1871,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&SessionResponse::ready(session)).unwrap(),
-            r#"{"state":"ready","schema_version":1,"api_version":1,"session":{"repository":{"id":"repo-1","display_name":"nmp"},"mode":"change","revision":7,"surface_digest":"aaa","policy":{"digest":"bbb","changed_since_signed":false,"changed_fields":[]},"readiness":{"ready":true,"pending":[],"feedback_requested":[],"incomplete":[],"blocking_reason":null},"nodes":[],"items":[]}}"#
+            r#"{"state":"ready","schema_version":1,"api_version":1,"session":{"repository":{"id":"repo-1","display_name":"nmp"},"mode":"change","revision":7,"surface_digest":"aaa","policy":{"digest":"bbb","changed_since_signed":false,"changed_fields":[],"review":{"excluded_kinds":["parameter","enum_variant"],"exclude_non_public":true}},"readiness":{"ready":true,"pending":[],"feedback_requested":[],"incomplete":[],"blocking_reason":null},"nodes":[],"items":[]}}"#
         );
     }
 
@@ -2109,6 +2190,7 @@ mod tests {
                 digest: "b".into(),
                 changed_since_signed: true,
                 changed_fields: vec!["unindexed_files".into()],
+                review: Some(ReviewPolicyState::from_core(&ReviewablePolicy::default())),
             },
             readiness: Readiness::from_core(&readiness(&[], &[], &[])),
             nodes: Vec::new(),

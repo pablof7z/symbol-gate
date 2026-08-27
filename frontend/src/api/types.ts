@@ -396,6 +396,40 @@ export interface PolicyState {
    * same rule as a review item's dotted `changed_fields`.
    */
   changed_fields: string[];
+  /**
+   * Which symbols this policy makes separately approvable at all.
+   *
+   * `null` — or absent — means the document does not state the rule, not that
+   * every symbol is approvable. A session written before the field existed says
+   * nothing here, and a client that was not told the rule applies none of it.
+   */
+  review?: ReviewPolicyState | null;
+}
+
+/**
+ * Which symbols the signed policy makes separately approvable at all.
+ *
+ * A different question from whether a row has a review item *now*. A row with
+ * `reviewable: false` is one of two unrelated things, and nothing else on the
+ * wire separates them:
+ *
+ * - the policy includes it, so it could have had an item and simply did not
+ *   change — unchanged context, worth a row;
+ * - the policy excludes it, so nobody can ever approve it — noise in a review
+ *   tree, and elided.
+ *
+ * The symbol stays in `nodes`, in search, and in the signed surface either way.
+ * The surface is signed precisely so that a private symbol cannot change
+ * silently; this decides only what gets a *row*.
+ *
+ * Mirrors `symbol_gate_core::policy::ReviewablePolicy`, which is the source of
+ * truth for the rule {@link isPolicyReviewable} applies.
+ */
+export interface ReviewPolicyState {
+  /** Kinds that are extracted and signed but are never their own review item. */
+  excluded_kinds: SymbolKind[];
+  /** Whether a symbol whose declared visibility is *known* private is excluded. */
+  exclude_non_public: boolean;
 }
 
 /** How a repository identifies itself to the browser. */

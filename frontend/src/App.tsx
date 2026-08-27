@@ -35,12 +35,12 @@ import {
   useShortcuts,
 } from "@/decisions";
 import type { FeedbackComposerHandle } from "@/decisions";
-import { Inspector, SplitLayout } from "@/inspector";
+import { Inspector, SplitLayout, useInspectorSheet } from "@/inspector";
 import type { InspectorSubject, InspectorTab } from "@/inspector";
 import { LabelEditor, LabelList } from "@/labels";
 import { NotesTab } from "@/notes";
 import { SearchPalette, useTypeNavigation } from "@/search";
-import { useSelectedProjectedKey, useSelectionActions } from "@/state/selection";
+import { useSelectedKey, useSelectedProjectedKey, useSelectionActions } from "@/state/selection";
 import type { FatalReason, SessionStore } from "@/state/session";
 import {
   sessionStore,
@@ -104,6 +104,17 @@ function ReviewShell({ store }: { store: SessionStore }) {
   const selection = useSelectionActions();
   const selectedKey = useSelectedProjectedKey();
 
+  // The whole selection, projected row or symbol reached by a type reference:
+  // that is what the inspector describes, and therefore what the narrow-viewport
+  // Sheet is a view of. Below the breakpoint the inspector has no pane to live
+  // in, so without this the reviewer selects a symbol and sees nothing at all.
+  const inspectorKey = useSelectedKey();
+  const {
+    open: sheetIsOpen,
+    onOpenChange: onSheetOpenChange,
+    show: showInspector,
+  } = useInspectorSheet(inspectorKey);
+
   const [searchOpen, setSearchOpen] = useState(false);
   const [tab, setTab] = useState<InspectorTab>("review");
   const feedbackRef = useRef<FeedbackComposerHandle>(null);
@@ -125,15 +136,35 @@ function ReviewShell({ store }: { store: SessionStore }) {
   const selectKey = useCallback(
     (key: string) => {
       selection.select({ kind: "projected", key });
+      // Selecting what is already selected is a no-op in the store, so the key
+      // alone cannot report it — and tapping the row again is exactly how a
+      // reviewer asks for an inspector they dismissed back.
+      showInspector();
     },
-    [selection],
+    [selection, showInspector],
   );
 
   const navigate = useCallback(
     (symbolKey: string) => {
+      showInspector();
       void navigation.navigate(symbolKey);
     },
-    [navigation],
+    [navigation, showInspector],
+  );
+
+  /**
+   * The palette drives navigation itself, so choosing a result is the one route
+   * to a selection this file does not otherwise sit on.
+   */
+  const searchNavigation = useMemo(
+    () => ({
+      ...navigation,
+      reveal: (symbolKey: string) => {
+        showInspector();
+        return navigation.reveal(symbolKey);
+      },
+    }),
+    [navigation, showInspector],
   );
 
   /** Move selection to the next or previous review item, skipping context. */
@@ -237,6 +268,16 @@ function ReviewShell({ store }: { store: SessionStore }) {
 
   const revision = index.session.revision;
 
+  // A Sheet over an empty panel would be a door onto nothing. `sheetIsOpen`
+  // already says a symbol is selected; this says the panel can describe it.
+  const sheetOpen = sheetIsOpen && subject.kind !== "empty";
+  const subjectName =
+    subject.kind === "node"
+      ? subject.node.name
+      : subject.kind === "symbol"
+        ? subject.symbol.name
+        : null;
+
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
       <Header
@@ -259,6 +300,15 @@ function ReviewShell({ store }: { store: SessionStore }) {
 
       <SplitLayout
         className="min-h-0 flex-1"
+        // Below the breakpoint the same inspector element is shown in a Sheet.
+        // Open state is a view concern and lives here; the selection store is
+        // untouched by it, so dismissing the Sheet keeps the selection and the
+        // next selection moves the Sheet rather than closing it.
+        sheetOpen={sheetOpen}
+        onSheetOpenChange={onSheetOpenChange}
+        // The Sheet is a dialog: name it after what it is showing rather than
+        // after the region, which the panel inside already names.
+        {...(subjectName !== null ? { sheetTitle: subjectName } : {})}
         tree={
           <SymbolTree
             nodes={index.nodes}
@@ -328,7 +378,7 @@ function ReviewShell({ store }: { store: SessionStore }) {
 
       <SearchPalette
         nodes={index.nodes}
-        navigation={navigation}
+        navigation={searchNavigation}
         open={searchOpen}
         onOpenChange={setSearchOpen}
         // `/` and `Cmd/Ctrl+K` belong to the one shortcut layer above, which

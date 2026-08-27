@@ -1,7 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, renderHook, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as React from "react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 
 import { resetPreferenceCacheForTests } from "@/state/preferences";
@@ -11,6 +11,7 @@ import { Inspector } from "./Inspector";
 import { MIN_INSPECTOR_SIZE, MIN_TREE_SIZE, SplitLayout } from "./SplitLayout";
 import type { SessionFixture } from "./testSupport";
 import { installResizeObserver, itemForNode, nodeForKey } from "./testSupport";
+import { useInspectorSheet } from "./useInspectorSheet";
 
 installResizeObserver();
 
@@ -120,6 +121,26 @@ describe("SplitLayout", () => {
     expect(screen.getByTestId("inspector")).toHaveAttribute("data-symbol-key", FIRST);
   });
 
+  it("reports a dismissal and changes nothing itself", async () => {
+    const onSheetOpenChange = vi.fn();
+    render(
+      <SplitLayout
+        narrow
+        sheetOpen
+        onSheetOpenChange={onSheetOpenChange}
+        tree={<div>tree</div>}
+        inspector={<div>inspector</div>}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    // Controlled: the layout asks its host to close and leaves the decision —
+    // and everything that hangs off the selection — to it.
+    expect(onSheetOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.getByTestId("inspector-sheet")).toBeInTheDocument();
+  });
+
   it("has no accessibility violations in the split layout", async () => {
     const { container } = render(
       <SplitLayout
@@ -198,5 +219,64 @@ describe("Inspector inside the layout", () => {
 
     expect(screen.queryByTestId("symbol-ancestors")).not.toBeInTheDocument();
     expect(screen.getByTestId("symbol-name")).toHaveTextContent("RelayUrl");
+  });
+});
+
+describe("useInspectorSheet", () => {
+  it("opens on whatever symbol is selected", () => {
+    const { result, rerender } = renderHook(({ key }) => useInspectorSheet(key), {
+      initialProps: { key: null as string | null },
+    });
+
+    expect(result.current.open).toBe(false);
+
+    rerender({ key: FIRST });
+    expect(result.current.open).toBe(true);
+  });
+
+  it("follows the selection to the next symbol instead of closing", () => {
+    const { result, rerender } = renderHook(({ key }) => useInspectorSheet(key), {
+      initialProps: { key: FIRST as string | null },
+    });
+
+    act(() => {
+      result.current.onOpenChange(false);
+    });
+    expect(result.current.open).toBe(false);
+
+    // What the advance after a decision does, and what `J` does.
+    rerender({ key: SECOND });
+    expect(result.current.open).toBe(true);
+  });
+
+  it("dismisses one symbol and nothing else", () => {
+    const { result, rerender } = renderHook(({ key }) => useInspectorSheet(key), {
+      initialProps: { key: FIRST as string | null },
+    });
+
+    act(() => {
+      result.current.onOpenChange(false);
+    });
+
+    // The selected key is this hook's *input*, and it is untouched: dismissing
+    // is a view action with no way to reach the selection at all.
+    rerender({ key: FIRST });
+    expect(result.current.open).toBe(false);
+  });
+
+  it("shows a dismissed symbol again when it is asked for again", () => {
+    const { result } = renderHook(() => useInspectorSheet(FIRST));
+
+    act(() => {
+      result.current.onOpenChange(false);
+    });
+    expect(result.current.open).toBe(false);
+
+    // Tapping the row that is already selected: no key changes, so the act
+    // itself has to say so.
+    act(() => {
+      result.current.show();
+    });
+    expect(result.current.open).toBe(true);
   });
 });

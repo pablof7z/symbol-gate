@@ -30,6 +30,9 @@ export {
 } from "./SplitLayout";
 export type { SplitLayoutProps } from "./SplitLayout";
 
+export { useInspectorSheet } from "./useInspectorSheet";
+export type { InspectorSheet } from "./useInspectorSheet";
+
 export {
   ABSENT_VALUE_TEXT,
   CANONICAL_FIELD_LABELS,

@@ -9,6 +9,7 @@
  */
 
 import type { ReviewItemView, TreeNode } from "./deps";
+import { NARROW_VIEWPORT_QUERY } from "./SplitLayout";
 
 export type { CanonicalChange, ReviewItemView, SymbolView, TreeNode } from "./deps";
 
@@ -74,4 +75,32 @@ export function itemForNode(fixture: SessionFixture, node: TreeNode): ReviewItem
   const item = fixture.session.items.find((candidate) => candidate.id === node.item_id);
   if (item === undefined) throw new Error(`fixture has no item ${node.item_id}`);
   return item;
+}
+
+/**
+ * Make `matchMedia` answer as a narrow or a wide viewport, and return the
+ * restore function.
+ *
+ * `SplitLayout` resolves the breakpoint itself, so a test that renders the shell
+ * has no prop to reach for: the media query *is* the shell's answer, and
+ * `vitest.setup.ts` installs an always-false stub, which is the wide layout.
+ * Only {@link NARROW_VIEWPORT_QUERY} is answered `true`; every other query — the
+ * coarse-pointer one `react-resizable-panels` reads on mount — keeps saying no.
+ */
+export function installViewport(narrow: boolean): () => void {
+  const previous = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      matches: narrow && query === NARROW_VIEWPORT_QUERY,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }) as unknown as MediaQueryList) as typeof window.matchMedia;
+  return () => {
+    window.matchMedia = previous;
+  };
 }

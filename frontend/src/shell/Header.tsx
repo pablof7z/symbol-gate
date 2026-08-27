@@ -1,8 +1,12 @@
 /**
  * The application header.
  *
- * Two things, and there is no third: the repository's short display name and
- * an unobtrusive search trigger.
+ * The repository's short display name, and — right-aligned — the tree's
+ * per-kind filter immediately to the left of an unobtrusive search trigger.
+ * The filter is optional and owned by `ReviewShell`, not by this component:
+ * it still narrows only the tree's own rows, the same as it always has, and
+ * lives here purely because that is where the reviewer's eye already goes for
+ * the other control that changes what the tree shows.
  *
  * `Sign` deliberately lives at the foot of the application rather than here.
  * Review is one decision per symbol, and signing is the single act that follows
@@ -19,6 +23,8 @@
  * The header renders no session state of its own, which is what keeps a counter
  * from ever growing back into it: it has nothing to count.
  */
+
+import type { ReactNode } from "react";
 
 import { Search } from "lucide-react";
 
@@ -38,28 +44,38 @@ export interface HeaderProps {
   displayName: string;
   /** Open the search/command palette. Also bound to `/` at the shell level. */
   onOpenSearch: () => void;
+  /**
+   * The tree's kind filter, rendered immediately to the left of search.
+   * Omitted (not merely `null`) when the session has no kinds to filter by —
+   * `KindFilter` itself renders nothing then, but the slot stays optional so
+   * this component never has to know that.
+   */
+  filter?: ReactNode;
 }
 
-/** The repository identity and search access. */
-export function Header({ displayName, onOpenSearch }: HeaderProps) {
+/** The repository identity, the tree's kind filter, and search access. */
+export function Header({ displayName, onOpenSearch, filter }: HeaderProps) {
   return (
     <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-sg-gutter">
       <h1 className="font-mono text-sg-name">{displayName}</h1>
 
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="ml-auto h-8 w-8 text-muted-foreground"
-        // The one keyboard hint in the shell, attached to the control it
-        // describes. A cheat-sheet bar listing every shortcut is chrome.
-        aria-keyshortcuts="/"
-        onClick={onOpenSearch}
-      >
-        <Search aria-hidden="true" />
-        <span className="sr-only">{SEARCH_TRIGGER_LABEL}</span>
-      </Button>
+      <div className="ml-auto flex items-center gap-1">
+        {filter}
 
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8 text-muted-foreground"
+          // The one keyboard hint in the shell, attached to the control it
+          // describes. A cheat-sheet bar listing every shortcut is chrome.
+          aria-keyshortcuts="/"
+          onClick={onOpenSearch}
+        >
+          <Search aria-hidden="true" />
+          <span className="sr-only">{SEARCH_TRIGGER_LABEL}</span>
+        </Button>
+      </div>
     </header>
   );
 }

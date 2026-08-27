@@ -78,3 +78,21 @@ describe("Header", () => {
     expect(await axe(container)).toHaveNoViolations();
   });
 });
+
+describe("with a filter", () => {
+  it("places the filter immediately to the left of search, not in a row of its own", () => {
+    render(
+      <Header
+        displayName="nostr-mesh-protocol"
+        onOpenSearch={() => {}}
+        filter={<button type="button">Filter by kind</button>}
+      />,
+    );
+
+    const banner = screen.getByRole("banner");
+    const buttons = banner.querySelectorAll("button");
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]).toHaveTextContent("Filter by kind");
+    expect(buttons[1]).toHaveAccessibleName(SEARCH_TRIGGER_LABEL);
+  });
+});

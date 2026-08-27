@@ -13,6 +13,9 @@ export type {
 export { CanonicalFacts, FactList, FactRow, FactValue } from "./CanonicalFacts";
 export type { CanonicalFactsProps, FactListProps, TypeNavigation } from "./CanonicalFacts";
 
+export { SymbolMembers, memberKindFor, selectMembers } from "./SymbolMembers";
+export type { SymbolMembersProps } from "./SymbolMembers";
+
 export { SymbolHeader } from "./SymbolHeader";
 export type { SymbolHeaderProps } from "./SymbolHeader";
 

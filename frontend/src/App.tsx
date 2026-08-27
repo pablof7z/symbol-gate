@@ -225,6 +225,16 @@ function ReviewShell({ store }: { store: SessionStore }) {
         ? { kind: "node", node: selectedNode, item: selectedItem }
         : { kind: "empty" };
 
+  // A callable's parameters and an enum's variants are shown on the symbol
+  // itself. They are parts of its declaration, not declarations of their own,
+  // so the panel reads them from the tree rather than from a decision.
+  const members =
+    selectedNode === null
+      ? undefined
+      : (index.childKeysByParent.get(selectedNode.key) ?? EMPTY_KEYS)
+          .map((key) => index.nodeByKey.get(key))
+          .filter((node): node is TreeNode => node !== undefined);
+
   const revision = index.session.revision;
 
   return (
@@ -265,6 +275,7 @@ function ReviewShell({ store }: { store: SessionStore }) {
             tab={tab}
             onTabChange={setTab}
             onNavigateToSymbol={navigate}
+            {...(members !== undefined ? { members } : {})}
             {...(navigation.canGoBack
               ? {
                   onNavigateBack: () => {
@@ -368,3 +379,5 @@ function nextPending(
 
 const EMPTY_NODES_BY_KEY: ReadonlyMap<string, TreeNode> = new Map<string, TreeNode>();
 const EMPTY_NODES: readonly TreeNode[] = [];
+/** No children, shared so an empty member list keeps a stable identity. */
+const EMPTY_KEYS: readonly string[] = [];

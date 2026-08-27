@@ -23,6 +23,7 @@ import type { TypeResolver } from "./factFormat";
 import { InspectorTabs } from "./InspectorTabs";
 import type { InspectorTab } from "./InspectorTabs";
 import { SymbolDocs } from "./SymbolDocs";
+import { SymbolMembers } from "./SymbolMembers";
 import { SymbolHeader } from "./SymbolHeader";
 
 /** What the panel is currently describing. */
@@ -108,6 +109,15 @@ export interface InspectorProps {
    * previous surface. It is consulted after the local references.
    */
   resolveType?: TypeResolver;
+  /**
+   * The selected node's direct children, when the subject is a tree node.
+   *
+   * The panel shows a callable's parameters and an enum's variants here,
+   * because those are parts of the declaration rather than declarations of
+   * their own — there is no row for them and no decision to make about one.
+   * The Inspector does not read the session, so the caller supplies them.
+   */
+  members?: readonly TreeNode[];
   /** Opens a symbol by canonical key. Type names are inert without it. */
   onNavigateToSymbol?: (symbolKey: string) => void;
   /**
@@ -230,6 +240,7 @@ export function Inspector({
   tab,
   onTabChange,
   resolveType,
+  members,
   onNavigateToSymbol,
   onNavigateBack,
   backLabel = "Back",
@@ -306,6 +317,14 @@ export function Inspector({
           ? { onNavigateToSymbol: navigation.onNavigateToSymbol }
           : {})}
       />
+
+      {members !== undefined ? (
+        <SymbolMembers
+          subjectKind={resolved.symbolKind}
+          candidates={members}
+          {...navigation}
+        />
+      ) : null}
 
       {item !== null && item.changes.length > 0 ? (
         <CanonicalFacts changes={item.changes} {...navigation} />

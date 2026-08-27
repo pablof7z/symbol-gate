@@ -77,7 +77,9 @@ investigation:
 - `https://react.dev/errors/` inside React's minified error message text;
 - `preconnect` / `dns-prefetch` as the names of React DOM's
   `ReactDOM.preconnect` / `ReactDOM.prefetchDNS` APIs, which this application
-  never calls.
+  never calls;
+- `https://github.com/highlightjs/...` inside highlight.js's own minified
+  warning/error message text, never fetched.
 
 Anything else is a regression.
 

@@ -58,6 +58,14 @@
     --sg-secondary: 220 9% 44%;
     --sg-muted: 220 8% 50%;
 
+    /* Rust example syntax highlighting. Comments and attributes read as
+       --sg-muted, matching their visual weight everywhere else in the app. */
+    --sg-code-keyword: 262 38% 36%;
+    --sg-code-string: 152 40% 28%;
+    --sg-code-number: 24 55% 34%;
+    --sg-code-function: 210 46% 32%;
+    --sg-code-type: 190 40% 30%;
+
     /* Change type. Colour is redundant; the glyph is required. */
     --sg-added: 148 48% 26%;
     --sg-removed: 0 56% 38%;
@@ -110,6 +118,12 @@
       --sg-secondary: 220 9% 62%;
       --sg-muted: 220 8% 56%;
 
+      --sg-code-keyword: 262 46% 74%;
+      --sg-code-string: 152 42% 62%;
+      --sg-code-number: 26 58% 64%;
+      --sg-code-function: 210 50% 72%;
+      --sg-code-type: 190 44% 66%;
+
       --sg-added: 146 44% 62%;
       --sg-removed: 2 62% 68%;
       --sg-changed: 36 66% 62%;
@@ -153,6 +167,12 @@
     --sg-type: 212 38% 74%;
     --sg-secondary: 220 9% 62%;
     --sg-muted: 220 8% 56%;
+
+    --sg-code-keyword: 262 46% 74%;
+    --sg-code-string: 152 42% 62%;
+    --sg-code-number: 26 58% 64%;
+    --sg-code-function: 210 50% 72%;
+    --sg-code-type: 190 44% 66%;
 
     --sg-added: 146 44% 62%;
     --sg-removed: 2 62% 68%;
@@ -264,6 +284,42 @@
   }
   .sg-marker-feedback::before {
     content: var(--sg-glyph-feedback);
+  }
+
+  /*
+   * Rust example highlighting, driven by highlight.js's own class names
+   * (see src/inspector/highlightRustExample.ts). Punctuation, variables, and
+   * generic symbols are left in the surrounding text colour on purpose: only
+   * the token kinds a reviewer scans for get a colour.
+   */
+  .hljs-rust .hljs-comment,
+  .hljs-rust .hljs-meta {
+    color: hsl(var(--sg-muted));
+    font-style: italic;
+  }
+
+  .hljs-rust .hljs-keyword,
+  .hljs-rust .hljs-literal {
+    color: hsl(var(--sg-code-keyword));
+  }
+
+  .hljs-rust .hljs-string {
+    color: hsl(var(--sg-code-string));
+  }
+
+  .hljs-rust .hljs-number {
+    color: hsl(var(--sg-code-number));
+  }
+
+  .hljs-rust .hljs-title.function_,
+  .hljs-rust .hljs-built_in {
+    color: hsl(var(--sg-code-function));
+  }
+
+  .hljs-rust .hljs-title.class_,
+  .hljs-rust .hljs-type,
+  .hljs-rust .hljs-symbol {
+    color: hsl(var(--sg-code-type));
   }
 }
 

@@ -111,6 +111,43 @@ describe("examples", () => {
   });
 });
 
+describe("syntax highlighting", () => {
+  it("highlights a rust example without changing what it says", () => {
+    render(<SymbolDocs extended={null} examples={[EXAMPLE]} />);
+    const code = screen.getByTestId("symbol-example").querySelector("code");
+    expect(code?.querySelector(".hljs-keyword")).toHaveTextContent("let");
+    expect(code?.textContent).toBe(EXAMPLE.code);
+  });
+
+  it("treats a bare fence and rustdoc directives as rust", () => {
+    for (const info_string of ["", "rust", "no_run", "rust,no_run"]) {
+      const { unmount } = render(
+        <SymbolDocs extended={null} examples={[{ info_string, code: "let x = 1;" }]} />,
+      );
+      const code = screen.getByTestId("symbol-example").querySelector("code");
+      expect(code?.querySelector(".hljs-keyword")).toHaveTextContent("let");
+      unmount();
+    }
+  });
+
+  it("leaves a fence naming another language unhighlighted", () => {
+    render(<SymbolDocs extended={null} examples={[{ info_string: "text", code: "let x = 1;" }]} />);
+    const code = screen.getByTestId("symbol-example").querySelector("code");
+    expect(code?.querySelector("[class^='hljs-']")).toBeNull();
+    expect(code).toHaveTextContent("let x = 1;");
+  });
+
+  it("never turns example text into markup", () => {
+    // The escaped source could itself claim to be an element; the assertion
+    // is that highlighting only ever adds hljs-* spans around escaped text.
+    const code = '"<img src=x onerror=alert(1)>"';
+    render(<SymbolDocs extended={null} examples={[{ info_string: "rust", code }]} />);
+    const el = screen.getByTestId("symbol-example").querySelector("code");
+    expect(el?.querySelector("img")).toBeNull();
+    expect(el).toHaveTextContent(code);
+  });
+});
+
 describe("intra-doc links", () => {
   it("offers a resolved link as a real control and follows it", async () => {
     const onNavigateToSymbol = vi.fn();

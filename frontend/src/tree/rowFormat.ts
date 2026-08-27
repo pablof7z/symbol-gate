@@ -10,6 +10,7 @@ import type {
   Decision,
   DiffOp,
   ReviewItemView,
+  ShapeForm,
   SymbolKind,
   TreeNode,
   TypeRefRole,
@@ -87,6 +88,19 @@ export interface RowContent {
   summaryMissing: boolean;
   /** `approved` / `feedback_requested`; null for pending and for context. */
   decision: Exclude<Decision, "pending"> | null;
+  /**
+   * The declaring type, shown only when no ancestor row carries it.
+   *
+   * A row's context normally comes from the rows above it. A symbol whose
+   * declared parent is not in the tree — a trait implemented for a type this
+   * repository does not own — has no such row, and without this it renders
+   * identically to every sibling impl of the same trait. `IntoContactAuthors`
+   * is implemented seven times in one crate; all seven produced the same row.
+   *
+   * Read from the symbol's own key, so it names what the source says and
+   * invents nothing.
+   */
+  owner: string | null;
 }
 
 /**
@@ -256,15 +270,67 @@ export function shapeSlots(node: TreeNode): ShapeSlot[] {
 /**
  * The subtle kind annotation, or null when the shape already conveys it.
  *
- * `publish -> PublishRequest` is unmistakably a callable and
- * `MissingEventId(EventId)` unmistakably a variant, so repeating the kind there
- * is noise competing with the name.
+ * Suppressed only where the shape leaves nothing to say. `MissingEventId(EventId)`
+ * can be an enum variant and nothing else, so repeating "enum variant" there is
+ * noise competing with the name.
+ *
+ * A return arrow does **not** qualify, though it looks as though it should.
+ * `delivery_policy -> Self` says the symbol is callable, but not whether it is a
+ * method called on a value or a free function called standalone — and that
+ * changes how a reviewer would invoke it. The design suppresses the kind when
+ * "the syntax alone is insufficient" is false; for callables it is not false,
+ * because `->` distinguishes callable from non-callable and stops there.
  */
 export function kindLabel(node: TreeNode): string | null {
   const { kind, shape } = node;
-  if (CALLABLE_KINDS.has(kind) && shape.return_type) return null;
   if (kind === "enum_variant" && shape.payload) return null;
+  return kindWords(kind);
+}
+
+/**
+ * A symbol kind as prose, independent of any one node's shape: `enum_variant`
+ * reads `enum variant`. {@link kindLabel} is the row-anatomy rule built on top
+ * of this — it additionally suppresses the label where a node's own shape
+ * already says it. A caller with only a `SymbolKind`, not a node, wants this
+ * function instead — the kind-filter checkbox list is the first one.
+ */
+export function kindWords(kind: SymbolKind): string {
   return kind.replace(/_/g, " ");
+}
+
+/**
+ * The Tailwind class carrying one hue per {@link ShapeForm} bucket, applied to
+ * a row's name text.
+ *
+ * Each class bundles the same size and weight as `text-sg-name` with its own
+ * colour — see `tailwind.config.ts`'s `fontSize`/`colors.sg` entries and the
+ * note atop `SymbolRow.tsx` for why a size+colour combination is a single
+ * named class rather than two classes composed through `cn`. `unclassified`
+ * has no bucket colour of its own: it renders as the plain `text-sg-name`
+ * colour rather than inventing a ninth arbitrary hue for a bucket that means
+ * "none of the above."
+ *
+ * This is decorative context, not state: it must stay visually distinct from
+ * the change-type/decision-state colours the same row also carries (see
+ * `globals.css`'s `--sg-added`/`--sg-removed`/`--sg-changed`/`--sg-approved`/
+ * `--sg-feedback`), which remain the only colours a reviewer must treat as
+ * meaningful without reading the row's glyph or accessible name.
+ */
+const SHAPE_FORM_COLOR_CLASS: Readonly<Record<ShapeForm, string>> = {
+  container: "text-sg-form-container",
+  type_decl: "text-sg-form-type-decl",
+  contract_decl: "text-sg-form-contract-decl",
+  callable: "text-sg-form-callable",
+  data_member: "text-sg-form-data-member",
+  variant: "text-sg-form-variant",
+  parameter_decl: "text-sg-form-parameter-decl",
+  macro_decl: "text-sg-form-macro-decl",
+  unclassified: "text-sg-name",
+};
+
+/** The name's colour class for one node, keyed to its declaration-role bucket. */
+export function shapeFormColorClass(form: ShapeForm): string {
+  return SHAPE_FORM_COLOR_CLASS[form];
 }
 
 /** The change marker, or null for unchanged context. */
@@ -342,6 +408,9 @@ export function rowAccessibleName(
   const parts: string[] = [];
   if (content.changeType) parts.push(CHANGE_WORD[content.changeType]);
   parts.push(content.name + content.slots.map(shapeSlotText).join(""));
+  // Screen-reader users have the same problem sighted ones do: seven impls
+  // of one trait announce identically without the declaring type.
+  if (content.owner) parts.push(`on ${content.owner}`);
   if (content.kindLabel) parts.push(content.kindLabel);
   if (content.labels.length > 0) parts.push(`labels ${content.labels.join(" ")}`);
   if (content.summaryMissing) parts.push("summary missing");
@@ -352,6 +421,28 @@ export function rowAccessibleName(
 }
 
 /** Assemble everything one row renders. */
+/**
+ * The declaring type named in a key's second-to-last segment.
+ *
+ * Only for a row with no parent in the tree: everything else gets its context
+ * from the ancestors above it, and repeating it would be the redundant
+ * qualified path the design refuses.
+ */
+export function ownerFromKey(node: TreeNode): string | null {
+  if (node.parent_key !== null) return null;
+
+  const segments = node.key.split("/");
+  const parent = segments[segments.length - 2];
+  if (parent === undefined) return null;
+
+  // `<kind-tag>:<name>`, and the name may itself contain a colon — `&'a Vec`
+  // will not, but a TypeScript type can — so split once only.
+  const at = parent.indexOf(":");
+  if (at < 0) return null;
+  const name = parent.slice(at + 1);
+  return name.length > 0 ? name : null;
+}
+
 export function formatRow(
   node: TreeNode,
   item: ReviewItemView | undefined,
@@ -370,5 +461,6 @@ export function formatRow(
     summary: hasSummary && showsSummaryInRow(node) ? node.summary : null,
     summaryMissing,
     decision,
+    owner: ownerFromKey(node),
   };
 }

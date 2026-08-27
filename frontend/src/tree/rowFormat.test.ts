@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { SHAPE_FORMS } from "@/api/types";
+
 import rustNip29 from "../../fixtures/rust-nip29.json";
 import {
   CONTEXT_BEARING_KINDS,
@@ -9,6 +11,7 @@ import {
   rowAccessibleName,
   sanitizeShapeText,
   segmentizeType,
+  shapeFormColorClass,
   shapeSlotText,
   shapeSlots,
   showsSummaryInRow,
@@ -94,12 +97,19 @@ describe("declaration shape", () => {
 });
 
 describe("kind annotation", () => {
-  it("is suppressed where the shape already says it", () => {
-    expect(kindLabel(find("publish", "method"))).toBeNull();
+  it("is suppressed only where the shape leaves nothing to say", () => {
+    // A payload can belong to an enum variant and nothing else.
     expect(kindLabel(find("Invited", "enum_variant"))).toBeNull();
   });
 
-  it("is present where the shape does not", () => {
+  it("survives a return arrow, which says less than it appears to", () => {
+    // `publish -> PublishRequest` says the symbol is callable. It does not say
+    // whether it is a method called on a value or a free function called
+    // standalone, and that changes how a reviewer would invoke it.
+    expect(kindLabel(find("publish", "method"))).toBe("method");
+  });
+
+  it("is present where the shape does not say it", () => {
     expect(kindLabel(find("nmp-nip29", "package"))).toBe("package");
     expect(kindLabel(byKey(PARAM_RELAY))).toBe("parameter");
     expect(kindLabel(find("T", "type_parameter"))).toBe("type parameter");
@@ -257,6 +267,35 @@ describe("change and decision state", () => {
   });
 });
 
+describe("shapeFormColorClass", () => {
+  it("gives every ShapeForm bucket a class", () => {
+    for (const form of SHAPE_FORMS) {
+      expect(shapeFormColorClass(form).length).toBeGreaterThan(0);
+    }
+  });
+
+  it("gives every bucket a distinct class, except unclassified", () => {
+    const classified = SHAPE_FORMS.filter((form) => form !== "unclassified");
+    const classes = classified.map(shapeFormColorClass);
+    expect(new Set(classes).size).toBe(classified.length);
+  });
+
+  it("falls back to the plain name colour for unclassified, inventing no ninth hue", () => {
+    expect(shapeFormColorClass("unclassified")).toBe("text-sg-name");
+  });
+
+  it("names every bucket class after its form, so it never collides with a state-role class", () => {
+    for (const form of SHAPE_FORMS) {
+      const cls = shapeFormColorClass(form);
+      expect(cls).not.toBe("text-sg-added");
+      expect(cls).not.toBe("text-sg-removed");
+      expect(cls).not.toBe("text-sg-changed");
+      expect(cls).not.toBe("text-sg-approved");
+      expect(cls).not.toBe("text-sg-feedback");
+    }
+  });
+});
+
 describe("rowAccessibleName", () => {
   it("states change type, decision, and missing summary as words", () => {
     const content = formatRow(byKey(PARAM_RELAY), undefined);
@@ -289,5 +328,56 @@ describe("rowAccessibleName", () => {
     expect(rowAccessibleName({ ...content, summaryMissing: true })).toContain(
       "summary missing",
     );
+  });
+});
+
+describe("the declaring type on an orphan row", () => {
+  /**
+   * Seven impls of one trait, for seven types this repository does not own.
+   * Their keys differ; their rows did not, because the only thing separating
+   * them lived in a parent row that does not exist.
+   */
+  const FOREIGN = [
+    "rust::pkg:fava-nip02/mod:query/other:&'a Vec/method:into_contact_authors#IntoContactAuthors",
+    "rust::pkg:fava-nip02/mod:query/other:PublicKey/method:into_contact_authors#IntoContactAuthors",
+    "rust::pkg:fava-nip02/mod:query/other:[PublicKey; N]/method:into_contact_authors#IntoContactAuthors",
+  ];
+
+  function orphan(key: string): TreeNode {
+    return {
+      ...find("send", "method"),
+      key,
+      name: "into_contact_authors",
+      parent_key: null,
+    };
+  }
+
+  it("distinguishes rows that would otherwise be identical", () => {
+    const owners = FOREIGN.map((key) => formatRow(orphan(key), undefined).owner);
+    expect(owners).toEqual(["&'a Vec", "PublicKey", "[PublicKey; N]"]);
+    expect(new Set(owners).size).toBe(FOREIGN.length);
+  });
+
+  it("says nothing on a row whose parent is in the tree", () => {
+    // Every other row's context is the rows above it; repeating it here would
+    // be the qualified path the design refuses.
+    for (const node of session.nodes) {
+      if (node.parent_key === null) continue;
+      const item = node.item_id === null ? undefined : byId.get(node.item_id);
+      expect(formatRow(node, item).owner, node.key).toBeNull();
+    }
+  });
+
+  it("says nothing on a package root, which has no declaring type", () => {
+    const root = session.nodes.find(
+      (n) => n.parent_key === null && n.kind === "package",
+    );
+    expect(root, "the fixture has a package root").toBeDefined();
+    expect(formatRow(root!, undefined).owner).toBeNull();
+  });
+
+  it("announces the declaring type to a screen reader", () => {
+    const content = formatRow(orphan(FOREIGN[0]!), undefined);
+    expect(rowAccessibleName(content)).toContain("on &'a Vec");
   });
 });

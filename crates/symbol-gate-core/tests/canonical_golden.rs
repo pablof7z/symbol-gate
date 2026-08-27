@@ -209,6 +209,7 @@ fn golden_surface() -> Surface {
 fn golden_policy() -> Policy {
     Policy {
         include_test_code: false,
+        reviewable: Default::default(),
         format_version: POLICY_FORMAT_VERSION,
         repository_id: "sg-0123456789abcdef0123456789abcdef".into(),
         normalization_version: NORMALIZATION_VERSION,
@@ -305,9 +306,9 @@ const GOLDEN_SURFACE_DIGEST: &str =
 
 /// The canonical policy projection. Same warning as the surface golden: this
 /// digest is bound into every approval statement ever signed.
-const GOLDEN_POLICY_JSON: &str = r##"{"exclude":["**/target/**"],"extractors":[{"claims":["**/*.rs"],"command":["rust-analyzer","scip","."],"id":"rust","language":"rust","output_path":".symbol-gate/work/rust.scip","pinned_version":"rust-analyzer 1.84.0","preset":"rust-analyzer","protocol":"scip","timeout_secs":900,"unindexed_files":"fail","version_command":["rust-analyzer","--version"]},{"claims":["**/*.ts"],"command":["scip-typescript","index"],"env":[["NODE_ENV","production"]],"id":"ts","language":"ts","output_path":".symbol-gate/work/ts.scip","pinned_version":"0.3.14","preset":"scip-typescript","protocol":"scip","timeout_secs":900,"unindexed_files":"fail","version_command":["scip-typescript","--version"]}],"format_version":1,"generated_code":"include","include_test_code":false,"labels":[{"symbol_key":"rust::pkg:nmp-query","values":["core"]},{"symbol_key":"rust::pkg:nmp-query/struct:ReadSource","values":["public-api","stable"]}],"normalization_version":1,"repository_id":"sg-0123456789abcdef0123456789abcdef","roots":["crates","src"],"source_globs":["**/*.rs","**/*.ts"],"symbol_kinds":{"included":["field","package","struct"]}}"##;
+const GOLDEN_POLICY_JSON: &str = r##"{"exclude":["**/target/**"],"extractors":[{"claims":["**/*.rs"],"command":["rust-analyzer","scip","."],"id":"rust","language":"rust","output_path":".symbol-gate/work/rust.scip","pinned_version":"rust-analyzer 1.84.0","preset":"rust-analyzer","protocol":"scip","timeout_secs":900,"unindexed_files":"fail","version_command":["rust-analyzer","--version"]},{"claims":["**/*.ts"],"command":["scip-typescript","index"],"env":[["NODE_ENV","production"]],"id":"ts","language":"ts","output_path":".symbol-gate/work/ts.scip","pinned_version":"0.3.14","preset":"scip-typescript","protocol":"scip","timeout_secs":900,"unindexed_files":"fail","version_command":["scip-typescript","--version"]}],"format_version":1,"generated_code":"include","include_test_code":false,"labels":[{"symbol_key":"rust::pkg:nmp-query","values":["core"]},{"symbol_key":"rust::pkg:nmp-query/struct:ReadSource","values":["public-api","stable"]}],"normalization_version":1,"repository_id":"sg-0123456789abcdef0123456789abcdef","reviewable":{"exclude_non_public":true,"excluded_kinds":["parameter","enum_variant"]},"roots":["crates","src"],"source_globs":["**/*.rs","**/*.ts"],"symbol_kinds":{"included":["field","package","struct"]}}"##;
 const GOLDEN_POLICY_DIGEST: &str =
-    "dffd47331af25b0109e26720e5b76f978819202ddf2353db68414957390a28ba";
+    "b24eef81ea9d6893431edf0f5c152444c56e677bbcf52f752b3ac77954c6eaca";
 
 /// The exact bytes a private key signs. Same warning again.
 const GOLDEN_STATEMENT_JSON: &str = r##"{"approval_kind":"change","format_version":1,"policy_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","previous_surface_sha256":"1111111111111111111111111111111111111111111111111111111111111111","repository_id":"sg-0123456789abcdef0123456789abcdef","sequence":7,"signer_hint":"symbol-gate 0.1.0","surface_sha256":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"}"##;

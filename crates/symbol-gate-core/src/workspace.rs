@@ -235,7 +235,9 @@ impl Workspace {
 
         let empty = Surface::empty(self.policy.normalization_version);
         let signed = approved.as_ref().map_or(&empty, |state| &state.surface);
-        let (added, removed, changed) = SurfaceDiff::compute(signed, &scan.surface)?.counts();
+        let (added, removed, changed) =
+            SurfaceDiff::compute_reviewable(signed, &scan.surface, &self.policy.reviewable)?
+                .counts();
 
         // Both halves of the binding must hold: a surface that still matches
         // while the policy that produced it has moved was approved under rules
@@ -335,7 +337,11 @@ impl Workspace {
         let approved = self.approved()?;
         let empty = Surface::empty(self.policy.normalization_version);
         let signed = approved.as_ref().map(|state| &state.surface);
-        let diff = SurfaceDiff::compute(signed.unwrap_or(&empty), &scan.surface)?;
+        let diff = SurfaceDiff::compute_reviewable(
+            signed.unwrap_or(&empty),
+            &scan.surface,
+            &self.policy.reviewable,
+        )?;
 
         let mut session = ReviewSession::derive(
             &self.policy.repository_id,
@@ -1030,6 +1036,7 @@ mod tests {
         fn policy(&self) -> Policy {
             Policy {
                 include_test_code: false,
+                reviewable: Default::default(),
                 format_version: POLICY_FORMAT_VERSION,
                 repository_id: "sg-workspace-test".into(),
                 normalization_version: NORMALIZATION_VERSION,

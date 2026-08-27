@@ -197,6 +197,7 @@ fn scaffold(
         symbol_kinds: SymbolKindPolicy::default(),
         generated_code: GeneratedCodePolicy::default(),
         include_test_code: false,
+        reviewable: Default::default(),
         labels: Vec::new(),
     }
     .normalized();

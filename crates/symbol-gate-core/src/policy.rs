@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::canonical::{digest_of, NORMALIZATION_VERSION};
 use crate::error::{Error, ErrorCode, ErrorDetail, Result};
-use crate::symbol::{SymbolKey, SymbolKind};
+use crate::symbol::{SymbolKey, SymbolKind, Visibility};
 
 /// Format version of the policy document.
 pub const POLICY_FORMAT_VERSION: u32 = 1;
@@ -133,6 +133,55 @@ impl SymbolKindPolicy {
     }
 }
 
+/// Which symbols a human is asked to approve, one at a time.
+///
+/// Separate from [`SymbolKindPolicy`], which decides what enters the surface at
+/// all. A symbol can be fully extracted, signed, and navigable while not being
+/// something anyone approves on its own line: a parameter is what makes its
+/// callable judgeable, not a separate decision, and 1,397 parameter rows on a
+/// real workspace are read less carefully rather than more.
+///
+/// A non-reviewable symbol's changes are attributed to its nearest reviewable
+/// ancestor, whose review item then covers them — so nothing escapes review, it
+/// moves to the thing it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewablePolicy {
+    /// Kinds that are extracted and signed but never their own review item.
+    pub excluded_kinds: Vec<SymbolKind>,
+    /// Whether a symbol whose declared visibility is known non-public is excluded.
+    ///
+    /// Only *known*: a symbol whose visibility an extractor does not report stays
+    /// reviewable. scip-typescript reports none for anything, so treating absence
+    /// as private would silently stop reviewing an entire language.
+    pub exclude_non_public: bool,
+}
+
+impl Default for ReviewablePolicy {
+    fn default() -> Self {
+        Self {
+            excluded_kinds: vec![SymbolKind::Parameter, SymbolKind::EnumVariant],
+            exclude_non_public: true,
+        }
+    }
+}
+
+impl ReviewablePolicy {
+    /// Whether a symbol is something a human approves on its own.
+    ///
+    /// Visibility is judged on the symbol's own declaration and never inherited:
+    /// a private module can re-export public API, so an ancestor walk would hide
+    /// real API behind a private container.
+    pub fn includes(&self, node: &crate::symbol::CanonicalNode) -> bool {
+        if self.excluded_kinds.contains(&node.kind) {
+            return false;
+        }
+        if self.exclude_non_public && node.visibility == Visibility::Private {
+            return false;
+        }
+        true
+    }
+}
+
 /// The complete signed extraction policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
@@ -163,6 +212,9 @@ pub struct Policy {
     /// Treatment of repository-owned generated declarations.
     #[serde(default)]
     pub generated_code: GeneratedCodePolicy,
+    /// Which symbols are separately approvable.
+    #[serde(default)]
+    pub reviewable: ReviewablePolicy,
     /// Whether test code is reviewable vocabulary.
     ///
     /// Off by default. A test name is not part of a codebase's declared
@@ -413,6 +465,7 @@ mod tests {
     fn sample() -> Policy {
         Policy {
             include_test_code: false,
+            reviewable: Default::default(),
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-test".into(),
             normalization_version: NORMALIZATION_VERSION,

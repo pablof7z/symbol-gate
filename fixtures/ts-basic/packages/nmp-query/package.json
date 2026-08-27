@@ -1,0 +1,10 @@
+{
+  "name": "@nmp/query",
+  "version": "0.1.0",
+  "description": "Query planning over NIP-29 groups, depending on @nmp/nip29 for relay types.",
+  "license": "Apache-2.0",
+  "main": "src/index.ts",
+  "dependencies": {
+    "@nmp/nip29": "0.1.0"
+  }
+}

@@ -290,21 +290,23 @@ impl Repo {
         self.tool("extractor-ran")
     }
 
-    /// Generate a throwaway ed25519 keypair inside the tools directory.
+    /// The reproducible test signer and the public key that accepts it.
+    ///
+    /// Returns the signer command and a trusted-key file **outside** the
+    /// repository, since a key inside it carries no authority. No external tool
+    /// and no randomness, so these tests never skip.
     fn keypair(&self, name: &str) -> Option<(PathBuf, PathBuf)> {
-        if Command::new("ssh-keygen").arg("-?").output().is_err() {
-            eprintln!("skipping: ssh-keygen is not available on this machine");
+        let signer = test_signer_binary();
+        if !signer.is_file() {
+            eprintln!("skipping: build the test-signer example first ({})", signer.display());
             return None;
         }
-        let private = self.tool(name);
-        let status = Command::new("ssh-keygen")
-            .args(["-t", "ed25519", "-N", "", "-C", "symbol-gate-cli-test", "-q", "-f"])
-            .arg(&private)
-            .status()
-            .expect("run ssh-keygen");
-        assert!(status.success(), "ssh-keygen failed");
-        let public = self.tool(&format!("{name}.pub"));
-        Some((private, public))
+        // A name other than "id" gets a genuinely different key, so a test
+        // asking for a stranger gets one rather than the same key twice.
+        let npub = if name == "id" { TEST_SIGNER_NPUB } else { STRANGER_NPUB };
+        let public = self.tool(&format!("{name}.npub"));
+        std::fs::write(&public, format!("{npub}\n")).expect("write trusted key");
+        Some((signer, public))
     }
 
     /// Approve every item in the current session, driven entirely by JSON.
@@ -327,12 +329,29 @@ impl Repo {
             "review",
             "sign",
             "--baseline",
-            "--signer-key",
+            "--signer-command",
             &private.display().to_string(),
         ])
         .expect_ok()
         .result()
     }
+}
+
+/// The npub of the deterministic key `examples/test-signer` signs with.
+const TEST_SIGNER_NPUB: &str =
+    "npub1cqw3d2zukxu95s83pyd9wpmp9esns03z4c8hscrcx2ukgl5g9zxq82rgyk";
+
+/// The npub of a different key, for tests that need an unauthorized signer.
+///
+/// `examples/test-signer` signs with this one under `SYMBOL_GATE_TEST_SEED=99`.
+const STRANGER_NPUB: &str =
+    "npub1lwwc2xmd52alchrceh8hf7vglv2mt6c44vfjcu7695qpmteh5ktqg77kqs";
+
+/// The built `test-signer` example, beside the binary under test.
+fn test_signer_binary() -> PathBuf {
+    let mut path = PathBuf::from(env!("CARGO_BIN_EXE_symbol-gate"));
+    path.pop();
+    path.join("examples").join("test-signer")
 }
 
 #[derive(Default)]
@@ -569,7 +588,7 @@ fn the_whole_review_loop_runs_from_json_output_alone() {
             "review",
             "sign",
             "--baseline",
-            "--signer-key",
+            "--signer-command",
             &private.display().to_string(),
         ])
         .expect_ok()
@@ -577,7 +596,8 @@ fn the_whole_review_loop_runs_from_json_output_alone() {
     assert_eq!(signed["surface_digest"], surface_digest.as_str());
     assert_eq!(signed["sequence"], 1);
     assert_eq!(signed["statement"]["approval_kind"], "baseline");
-    assert!(signed["signer_fingerprint"].as_str().unwrap().starts_with("SHA256:"));
+    // A key is named by its npub, which identifies a key and not a person.
+    assert!(signed["signer_fingerprint"].as_str().unwrap().starts_with("npub1"));
 
     let verified = repo
         .run(&["--json", "verify", "--trusted-key", &public.display().to_string()])
@@ -586,7 +606,8 @@ fn the_whole_review_loop_runs_from_json_output_alone() {
     assert_eq!(verified["surface_digest"], surface_digest.as_str());
     assert_eq!(verified["sequence"], 1);
     assert_eq!(verified["repository_id"], repo.repository_id.as_str());
-    assert_eq!(verified["signature"]["namespace"], "symbol-gate-v1");
+    // The namespace defense is the event kind plus the marker tag now.
+    assert_eq!(verified["signature"]["namespace"], "kind 29999 / symbol-gate");
     assert_eq!(verified["covered_files"], SOURCE_FILES.len());
     // The proof note claims key possession and nothing about a person.
     let note = verified["proof_note"].as_str().unwrap();
@@ -645,23 +666,15 @@ fn a_tampered_signature_exits_four() {
     let Some((private, public)) = repo.keypair("id") else { return };
     repo.sign_baseline(&private);
 
-    let signature = repo.root().join(".symbol-gate/approved/statement.sig");
-    let original = std::fs::read_to_string(&signature).unwrap();
-    // Flip one base64 character inside the armor, leaving the PEM frame intact.
-    let tampered: String = original
-        .lines()
-        .map(|line| {
-            if line.starts_with("-----") || line.len() < 8 {
-                line.to_string()
-            } else {
-                let mut chars: Vec<char> = line.chars().collect();
-                chars[3] = if chars[3] == 'A' { 'B' } else { 'A' };
-                chars.into_iter().collect()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    std::fs::write(&signature, format!("{tampered}\n")).unwrap();
+    // Flip one hex character of the signature, leaving the event well-formed so
+    // the failure is a signature check and not a parse error.
+    let event_path = repo.root().join(".symbol-gate/approved/statement.event.json");
+    let mut event: Value =
+        serde_json::from_str(&std::fs::read_to_string(&event_path).unwrap()).unwrap();
+    let sig = event["sig"].as_str().unwrap().to_string();
+    let flipped = if sig.starts_with('a') { 'b' } else { 'a' };
+    event["sig"] = Value::String(format!("{flipped}{}", &sig[1..]));
+    std::fs::write(&event_path, serde_json::to_string(&event).unwrap()).unwrap();
 
     let run = repo.run(&["--json", "verify", "--trusted-key", &public.display().to_string()]);
     let code = run.error_code();
@@ -920,7 +933,7 @@ fn signing_a_fresh_repository_requires_an_explicit_baseline() {
         "--json",
         "review",
         "sign",
-        "--signer-key",
+        "--signer-command",
         &private.display().to_string(),
     ]);
     assert_eq!(run.error_code(), "no_baseline");
@@ -939,7 +952,7 @@ fn a_second_baseline_is_refused() {
         "review",
         "sign",
         "--baseline",
-        "--signer-key",
+        "--signer-command",
         &private.display().to_string(),
     ]);
     assert_eq!(run.error_code(), "invalid_argument");
@@ -957,7 +970,7 @@ fn signing_refuses_while_anything_is_undecided_and_names_the_blockers() {
     repo.run(&["--json", "review", "start"]).expect_ok();
     let listed = repo.run(&["--json", "review", "list"]).expect_ok().result();
     let items = listed["items"].as_array().unwrap().clone();
-    let run = repo.run(&["--json", "review", "sign", "--baseline", "--signer-key", &key]);
+    let run = repo.run(&["--json", "review", "sign", "--baseline", "--signer-command", &key]);
     assert_eq!(run.error_code(), "not_ready_to_sign");
     run.expect_code(2);
 
@@ -971,7 +984,7 @@ fn signing_refuses_while_anything_is_undecided_and_names_the_blockers() {
     repo.run(&["--json", "review", "feedback", &blocked, "Not", "yet."])
         .expect_ok();
 
-    let run = repo.run(&["--json", "review", "sign", "--baseline", "--signer-key", &key]);
+    let run = repo.run(&["--json", "review", "sign", "--baseline", "--signer-command", &key]);
     assert_eq!(run.error_code(), "not_ready_to_sign");
     run.expect_code(2);
     let error = run.error();
@@ -1131,7 +1144,7 @@ fn trust_list_reports_zero_keys_before_anything_is_trusted() {
     let listed = repo.run(&["--json", "trust", "list"]).expect_ok().result();
     let keys = listed["keys"].as_array().unwrap();
     assert_eq!(keys.len(), 1);
-    assert!(keys[0]["fingerprint"].as_str().unwrap().starts_with("SHA256:"));
+    assert!(keys[0]["fingerprint"].as_str().unwrap().starts_with("npub1"));
 
     // Adding the same key again is idempotent, not a duplicate row.
     let again = repo
@@ -1158,7 +1171,16 @@ fn the_user_trust_store_is_an_alternative_to_the_command_line() {
         .result();
     assert!(added.is_object(), "{added}");
 
-    let verified = repo.run(&["--json", "verify"]).expect_ok().result();
+    // A populated store is still not consulted implicitly. The store is shared
+    // by every repository on this machine and an extractor runs unsandboxed as
+    // the user, so reviewing one hostile repository could leave a key there that
+    // a later verify of an unrelated repository would accept.
+    repo.run(&["--json", "verify"]).expect_code(4);
+
+    let verified = repo
+        .run(&["--json", "verify", "--trusted-store"])
+        .expect_ok()
+        .result();
     assert_eq!(verified["sequence"], 1);
     // The outcome says where the authority came from.
     assert!(verified["signature"]["trusted_key_source"].is_string());
@@ -1198,7 +1220,7 @@ fn every_command_works_from_outside_the_repository_with_dash_c() {
             "review",
             "sign",
             "--baseline",
-            "--signer-key",
+            "--signer-command",
             &private.display().to_string(),
         ],
     )

@@ -1,0 +1,7 @@
+{
+  "name": "@nmp/relaypool",
+  "version": "0.1.0",
+  "description": "Pooled relay connections, added by the add-symbols mutation.",
+  "license": "Apache-2.0",
+  "main": "src/index.ts"
+}

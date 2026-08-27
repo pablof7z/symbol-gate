@@ -1,0 +1,48 @@
+# Symbol Gate enforcement on GitLab CI.
+#
+# Same check, different runner. Nothing about Symbol Gate is GitHub-specific:
+# the verifier is a binary, the evidence is a detached OpenSSH signature in the
+# repository, and the authority is a public key supplied from outside it. This
+# file exists to make that concrete.
+#
+# As with the GitHub workflow, deleting this file removes enforcement here and
+# nothing else. It cannot make a failing tree pass.
+#
+# Copy this into .gitlab-ci.yml, or `include:` it.
+
+symbol-gate:
+  stage: test
+  image: rust:1.96.0
+  variables:
+    # The pinned extractor version is part of the signed policy digest, so the
+    # toolchain is pinned twice: once by the image tag, once here so the rustup
+    # shim ignores the repository's own rust-toolchain.toml.
+    RUSTUP_TOOLCHAIN: "1.96.0"
+    # Where the verifier and the key live — both outside $CI_PROJECT_DIR.
+    SYMBOL_GATE_BIN: /usr/local/symbol-gate/bin/symbol-gate
+    GIT_DEPTH: "1"
+  before_script:
+    - rustup component add rust-analyzer
+    # In a repository other than this one, install a pinned symbol-gate release
+    # rather than building the verifier out of the code it is auditing.
+    - cargo install --path crates/symbol-gate --locked --root /usr/local/symbol-gate
+  script:
+    - sh examples/ci/verify.sh
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# The trusted key comes from a project or group CI/CD variable named
+# SYMBOL_GATE_TRUSTED_KEY, of type "File". GitLab writes a File variable to a
+# path beside the checkout rather than inside it, and sets the variable to that
+# path — which is exactly the shape verify.sh wants, and exactly why verify.sh
+# refuses a path under $CI_PROJECT_DIR. A key committed to the repository would
+# be a key chosen by the code it approves.
+#
+# Set it at the group level and protect it, so a single project cannot swap the
+# authority that judges it. Nothing here reads the GitLab API, and the
+# verification step needs no network access at all.
+#
+# For --min-sequence, add a protected CI/CD variable SYMBOL_GATE_MIN_SEQUENCE
+# and call verify-strict.sh instead. Keep it protected: a floor a merge request
+# can edit is not a floor.

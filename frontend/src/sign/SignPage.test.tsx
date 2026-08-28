@@ -27,9 +27,9 @@ import { RETRY_LABEL, SignPage, UNTRUSTED_NOTE } from "./SignPage";
 
 const SHA = "8f14e45fceea167a5a36dedd4bea2543f7b3a8c1";
 const SEARCH = `?repo=https%3A%2F%2Fgithub.com%2Facme%2Fwidgets&commit=${SHA}`;
-const RELAY_URL = "nmp_nip29::RelayUrl";
+const RELAY_URL = "symbol_gate_core::workspace::SymbolDeclaration";
 const RELAY_DECLARATION = "pub struct RelayUrl {\n    pub host: String,\n    pub secure: bool,\n}";
-const PARSE = "nmp_nip29::parse";
+const PARSE = "symbol_gate_core::workspace::Workspace::declarations";
 const PARSE_DECLARATION = "pub fn parse(text: &str) -> Result<RelayUrl>";
 
 /** The sticky comment body, with whatever payload a test wants inside it. */
@@ -49,15 +49,23 @@ function stickyComment(payload: unknown): string {
 }
 
 /** A payload listing both declarations. */
-function payload(): Record<string, unknown> {
+function payload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const unsigned =
+    "unsigned" in overrides
+      ? overrides["unsigned"]
+      : [
+          { symbol: RELAY_URL, declaration: RELAY_DECLARATION },
+          { symbol: PARSE, declaration: PARSE_DECLARATION },
+        ];
   return {
     schema_version: 1,
     repository: "https://github.com/acme/widgets",
     commit: SHA,
-    unsigned: [
-      { symbol: RELAY_URL, declaration: RELAY_DECLARATION },
-      { symbol: PARSE, declaration: PARSE_DECLARATION },
-    ],
+    policy_signed: true,
+    total: Array.isArray(unsigned) ? unsigned.length : 0,
+    complete: true,
+    unsigned,
+    ...overrides,
   };
 }
 
@@ -203,11 +211,15 @@ describe("reading the pull request", () => {
     render(<SignPage search={SEARCH} fetcher={githubAnswering({ bodies: ["nothing here"] })} />);
     await settled();
 
-    expect(screen.getByTestId("sign-blocked").textContent).toContain("no Symbol Gate comment");
+    const blocked = screen.getByTestId("sign-blocked").textContent ?? "";
+    expect(blocked).toContain("no Symbol Gate comment");
+    // A fork's pull request gets a read-only token and no comment at all, so an
+    // absent comment must not read as "this branch is clean".
+    expect(blocked).toContain("fork");
   });
 
   it("says so when the comment lists nothing left to sign", async () => {
-    const empty = { ...payload(), unsigned: [] };
+    const empty = payload({ unsigned: [], total: 0 });
     render(<SignPage search={SEARCH} fetcher={githubAnswering({ bodies: [stickyComment(empty)] })} />);
     await settled();
 
@@ -215,8 +227,48 @@ describe("reading the pull request", () => {
     expect(screen.queryByTestId("unsigned-declaration")).toBeNull();
   });
 
+  it("does not read a payload too large to fit the comment as nothing to sign", async () => {
+    // The same empty array as the test above, and the opposite situation. Only
+    // `complete` separates them, and reading this one as "nothing to sign"
+    // would report a clean pull request that has four hundred unsigned
+    // declarations in it.
+    const truncated = payload({ unsigned: [], total: 400, complete: false });
+    render(
+      <SignPage search={SEARCH} fetcher={githubAnswering({ bodies: [stickyComment(truncated)] })} />,
+    );
+    await settled();
+
+    expect(screen.queryByTestId("nothing-unsigned")).toBeNull();
+    const blocked = screen.getByTestId("sign-blocked").textContent ?? "";
+    expect(blocked).toContain("400");
+    expect(blocked).toContain("symbol-gate serve");
+  });
+
+  it("says an unsigned policy fails the check whatever is signed here", async () => {
+    const unsignedPolicy = payload({ policy_signed: false });
+    render(
+      <SignPage
+        search={SEARCH}
+        fetcher={githubAnswering({ bodies: [stickyComment(unsignedPolicy)] })}
+      />,
+    );
+    await settled();
+
+    expect(screen.getByTestId("policy-unsigned").textContent).toContain("symbol-gate serve");
+    // And the declarations stay signable: those signatures are real evidence
+    // and keep counting once somebody signs the policy.
+    expect(screen.getAllByTestId("declaration-sign")).toHaveLength(2);
+  });
+
+  it("says nothing about the policy when a trusted key has signed it", async () => {
+    render(<SignPage search={SEARCH} fetcher={githubAnswering({ bodies: [stickyComment(payload())] })} />);
+    await settled();
+
+    expect(screen.queryByTestId("policy-unsigned")).toBeNull();
+  });
+
   it("mentions a comment that describes a different commit than the link", async () => {
-    const drifted = { ...payload(), commit: "0".repeat(40) };
+    const drifted = payload({ commit: "0".repeat(40) });
     render(
       <SignPage search={SEARCH} fetcher={githubAnswering({ bodies: [stickyComment(drifted)] })} />,
     );
@@ -239,10 +291,9 @@ describe("a comment it cannot read", () => {
   });
 
   it("refuses the whole payload when one entry is malformed", async () => {
-    const half = {
-      ...payload(),
+    const half = payload({
       unsigned: [{ symbol: RELAY_URL, declaration: RELAY_DECLARATION }, { symbol: PARSE }],
-    };
+    });
     render(<SignPage search={SEARCH} fetcher={githubAnswering({ bodies: [stickyComment(half)] })} />);
     await settled();
 

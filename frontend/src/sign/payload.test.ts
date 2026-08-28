@@ -23,13 +23,23 @@ function comment(payload: unknown, before = "Two declarations need a signature.\
   return `${COMMENT_MARKER}\n\n${before}\`\`\`json symbol-gate\n${JSON.stringify(payload, null, 2)}\n\`\`\`\n\nOpen the signing page.\n`;
 }
 
-/** A well-formed payload. */
+/**
+ * A well-formed payload.
+ *
+ * `total` follows whatever list the test supplied, because a complete payload
+ * counts what it carries; a test that wants them to disagree overrides it.
+ */
 function payload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const unsigned =
+    "unsigned" in overrides ? overrides["unsigned"] : [{ symbol: SYMBOL, declaration: DECLARATION }];
   return {
     schema_version: 1,
     repository: "https://github.com/acme/widgets",
     commit: "8f14e45fceea167a5a36dedd4bea2543f7b3a8c1",
-    unsigned: [{ symbol: SYMBOL, declaration: DECLARATION }],
+    policy_signed: true,
+    total: Array.isArray(unsigned) ? unsigned.length : 0,
+    complete: true,
+    unsigned,
     ...overrides,
   };
 }
@@ -38,6 +48,52 @@ function payload(overrides: Record<string, unknown> = {}): Record<string, unknow
 function view(body: string, updatedAt: string, id = 1): CommentView {
   return { id, body, updatedAt };
 }
+
+/**
+ * The comment body the workflow posts, copied from
+ * `.github/scripts/symbol-gate-pr-comment.sh`'s own example.
+ *
+ * Kept verbatim rather than reduced to the payload, because the parts that
+ * could break the read are the parts a reduction would drop: the four-backtick
+ * prose fences that quote declarations containing backticks, and the
+ * `<details>` wrapper the payload sits inside.
+ */
+const REAL_COMMENT = [
+  COMMENT_MARKER,
+  "### Symbol Gate: 2 declarations need a signature",
+  "",
+  "Below is the exact text a reviewer signs, byte for byte.",
+  "",
+  "**`symbol_gate_core::workspace::SymbolDeclaration`**",
+  "",
+  "````",
+  "/// One symbol and the declaration a signature would have to cover.",
+  "pub struct SymbolDeclaration {",
+  "    pub symbol: String,",
+  "    pub declaration: String,",
+  "}",
+  "````",
+  "",
+  "**`symbol_gate_core::workspace::Workspace::declarations`**",
+  "",
+  "````",
+  "/// Every symbol a human is expected to approve, with its declaration.",
+  "pub fn declarations(&self, scan: &ScanResult) -> Vec<SymbolDeclaration>",
+  "````",
+  "",
+  "[Review and sign these declarations](https://sign.f7z.io/?repo=https%3A%2F%2Fgithub.com%2Fpablof7z%2Fsymbol-gate&commit=9f1c0a2b3d4e5f60718293a4b5c6d7e8f9012345)",
+  "",
+  "<details>",
+  "<summary>Machine-readable payload — what the signing page reads</summary>",
+  "",
+  "```json symbol-gate",
+  '{"schema_version":1,"repository":"https://github.com/pablof7z/symbol-gate","commit":"9f1c0a2b3d4e5f60718293a4b5c6d7e8f9012345","policy_signed":true,"total":2,"complete":true,"unsigned":[{"symbol":"symbol_gate_core::workspace::SymbolDeclaration","declaration":"/// One symbol and the declaration a signature would have to cover.\\npub struct SymbolDeclaration {\\n    pub symbol: String,\\n    pub declaration: String,\\n}"},{"symbol":"symbol_gate_core::workspace::Workspace::declarations","declaration":"/// Every symbol a human is expected to approve, with its declaration.\\npub fn declarations(&self, scan: &ScanResult) -> Vec<SymbolDeclaration>"}]}',
+  "```",
+  "",
+  "</details>",
+  "",
+  "<sub>Anyone can edit this comment, and it changes nothing.</sub>",
+].join("\n");
 
 describe("finding the comment", () => {
   it("recognises the marker and ignores every other comment", () => {
@@ -96,9 +152,40 @@ describe("reading the payload", () => {
     expect(result.kind === "payload" && result.payload.declarations[0]?.declaration).toBe(inner);
   });
 
-  it("reads an empty list as an empty list, not as a failure", () => {
-    const result = readPayload(comment(payload({ unsigned: [] })));
-    expect(result.kind === "payload" && result.payload.declarations).toEqual([]);
+  it("reads an empty complete list as nothing left to sign, not as a failure", () => {
+    const result = readPayload(comment(payload({ unsigned: [], total: 0 })));
+    expect(result.kind).toBe("payload");
+    if (result.kind !== "payload") return;
+    expect(result.payload.declarations).toEqual([]);
+    expect(result.payload.total).toBe(0);
+  });
+
+  it("carries whether the policy is signed, which no signature here can fix", () => {
+    const unsignedPolicy = readPayload(comment(payload({ policy_signed: false })));
+    expect(unsignedPolicy.kind === "payload" && unsignedPolicy.payload.policySigned).toBe(false);
+    expect(
+      readPayload(comment(payload())).kind === "payload" &&
+        (readPayload(comment(payload())) as { payload: { policySigned: boolean } }).payload
+          .policySigned,
+    ).toBe(true);
+  });
+
+  it("reads the body the workflow actually posts, wrapper and prose fences included", () => {
+    const result = readPayload(REAL_COMMENT);
+
+    expect(result.kind).toBe("payload");
+    if (result.kind !== "payload") return;
+    expect(result.payload.declarations.map((entry) => entry.symbol)).toEqual([
+      "symbol_gate_core::workspace::SymbolDeclaration",
+      "symbol_gate_core::workspace::Workspace::declarations",
+    ]);
+    // The declaration is the source's own bytes, newlines and all — not the
+    // four-backtick block the prose renders it in.
+    expect(result.payload.declarations[1]?.declaration).toBe(
+      "/// Every symbol a human is expected to approve, with its declaration.\npub fn declarations(&self, scan: &ScanResult) -> Vec<SymbolDeclaration>",
+    );
+    expect(result.payload.policySigned).toBe(true);
+    expect(result.payload.total).toBe(2);
   });
 });
 
@@ -175,5 +262,33 @@ describe("what it refuses", () => {
   it("ignores a fenced block that is not the payload block", () => {
     const body = `${COMMENT_MARKER}\n\n\`\`\`json\n{"schema_version": 1, "unsigned": []}\n\`\`\`\n`;
     refusal(body);
+  });
+
+  it("refuses a payload that does not say whether it carries every declaration", () => {
+    // The dangerous one. The emitter drops the list to fit GitHub's comment
+    // limit, so an empty list means either "nothing to sign" or "four hundred
+    // things to sign, none of which fit". Without `complete` they are the same
+    // bytes, and reading the second as the first would report a clean pull
+    // request that is not clean.
+    expect(refusal(comment(payload({ complete: undefined })))).toContain("every declaration");
+  });
+
+  it("refuses a truncated payload, and says how many did not fit", () => {
+    const message = refusal(comment(payload({ unsigned: [], total: 400, complete: false })));
+    expect(message).toContain("400");
+    expect(message).toContain("symbol-gate serve");
+  });
+
+  it("refuses a payload that does not say how many are unsigned", () => {
+    expect(refusal(comment(payload({ total: undefined })))).toContain("how many");
+    expect(refusal(comment(payload({ total: -1 })))).toContain("how many");
+  });
+
+  it("refuses a complete payload whose count disagrees with its list", () => {
+    expect(refusal(comment(payload({ total: 7 })))).toContain("7 declarations");
+  });
+
+  it("refuses a payload that does not say whether the policy is signed", () => {
+    expect(refusal(comment(payload({ policy_signed: undefined })))).toContain("policy is signed");
   });
 });

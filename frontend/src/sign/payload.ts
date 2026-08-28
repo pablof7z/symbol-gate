@@ -28,12 +28,17 @@ import type { CommentView } from "@/api/github";
 /**
  * The hidden marker the workflow writes into its sticky comment.
  *
- * Shared with the job that emits the comment. It is an HTML comment, so it is
- * invisible in the rendered thread and survives GitHub's Markdown untouched.
- * Finding the comment by marker rather than by author or position means a
- * thread with a hundred other comments in it costs nothing.
+ * Shared with `.github/scripts/symbol-gate-pr-comment.sh`, which writes it as
+ * the literal first line of the body. It is an HTML comment, so it is invisible
+ * in the rendered thread and survives GitHub's Markdown untouched. Finding the
+ * comment by marker rather than by author or position means a thread with a
+ * hundred other comments in it costs nothing.
+ *
+ * It does not say "unsigned": the same comment is edited down to a payload with
+ * nothing left to sign rather than being deleted, so the marker names the
+ * comment rather than its current contents.
  */
-export const COMMENT_MARKER = "<!-- symbol-gate:unsigned:v1 -->";
+export const COMMENT_MARKER = "<!-- symbol-gate:pr-comment:v1 -->";
 
 /** The payload schema this page can read. A newer one is refused, not guessed at. */
 export const PAYLOAD_SCHEMA_VERSION = 1;
@@ -52,6 +57,18 @@ export interface UnsignedPayload {
   repository: string | null;
   /** The commit the declarations were extracted from, when it named one. */
   commit: string | null;
+  /**
+   * Whether a trusted key has signed the current extraction policy.
+   *
+   * `false` is a blocker no signature produced here can clear. The policy is
+   * signed as its own event whose content is the canonical policy projection,
+   * `verify` refuses before running an extractor without it, and that
+   * projection is not in this payload — so the page cannot construct the event
+   * and cannot offer to sign it. It says so and names the command that can.
+   */
+  policySigned: boolean;
+  /** How many declarations the comment says are unsigned. */
+  total: number;
   /** The declarations, in the order the comment listed them. */
   declarations: UnsignedDeclaration[];
 }
@@ -124,9 +141,52 @@ export function readPayload(body: string): PayloadResult {
     };
   }
 
+  // `complete` is load-bearing and is therefore required rather than defaulted.
+  // The emitter drops the declaration list to fit GitHub's 65536-character
+  // comment limit, and an empty list means two opposite things: nothing is left
+  // to sign, or four hundred things are and none of them fit. A payload with no
+  // `complete` cannot be told apart, so it is refused rather than guessed at.
+  const complete = record["complete"];
+  if (typeof complete !== "boolean") {
+    return {
+      kind: "unreadable",
+      message:
+        "The comment's symbol-gate block does not say whether it carries every declaration.",
+    };
+  }
+  const total = record["total"];
+  if (typeof total !== "number" || !Number.isInteger(total) || total < 0) {
+    return {
+      kind: "unreadable",
+      message: "The comment's symbol-gate block does not say how many declarations are unsigned.",
+    };
+  }
+  if (!complete) {
+    return {
+      kind: "unreadable",
+      message: `This pull request has ${total} unsigned declarations, too many for one GitHub comment to carry. Review them with symbol-gate serve in a checkout.`,
+    };
+  }
+
+  const policySigned = record["policy_signed"];
+  if (typeof policySigned !== "boolean") {
+    return {
+      kind: "unreadable",
+      message: "The comment's symbol-gate block does not say whether the policy is signed.",
+    };
+  }
+
   const entries = record["unsigned"];
   if (!Array.isArray(entries)) {
     return { kind: "unreadable", message: "The comment's symbol-gate block lists no declarations." };
+  }
+  if (entries.length !== total) {
+    // A complete payload counts what it carries. A disagreement means somebody
+    // edited one of the two, and there is no way to tell which.
+    return {
+      kind: "unreadable",
+      message: `The comment says ${total} declarations are unsigned and lists ${entries.length}.`,
+    };
   }
 
   const declarations: UnsignedDeclaration[] = [];
@@ -156,6 +216,8 @@ export function readPayload(body: string): PayloadResult {
     payload: {
       repository: optionalString(record["repository"]),
       commit: optionalString(record["commit"]),
+      policySigned,
+      total,
       declarations,
     },
   };

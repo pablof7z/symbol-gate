@@ -77,6 +77,30 @@ Two things are specific to it:
   so, says when GitHub said it returns, and waits for the reviewer to press
   `Try again`.
 
+The comment format is shared with
+`.github/scripts/symbol-gate-pr-comment.sh`, which owns the emitting side.
+`src/sign/payload.ts` is the whole reader, and three of its rules exist because
+getting them wrong would report a clean pull request that is not clean:
+
+- **`complete: false` is refused, not read as an empty list.** The emitter drops
+  the declaration list to fit GitHub's 65536-character comment limit, so
+  `unsigned: []` means either "nothing to sign" or "four hundred things to sign,
+  none of which fit". `complete` is the only thing separating them, and a
+  payload without it is refused rather than guessed at.
+- **`policy_signed: false` is stated and does not block.** `verify` refuses
+  before running an extractor without a trusted signature over the current
+  policy, and that policy event's content is the canonical policy projection —
+  which the comment does not carry, so this page cannot offer to sign it. The
+  declarations stay signable because those signatures keep counting once
+  somebody signs the policy with `symbol-gate serve`.
+- **The `symbol` field goes on the event's tag verbatim.** It is
+  `symbol_path()` output (`symbol_gate_core::workspace::SymbolDeclaration`), not
+  the internal `SymbolKey`. Nothing here reconstructs it from a shape.
+
+An absent comment never means "nothing to sign": a pull request from a fork gets
+a read-only token and no comment at all, and a run whose `review list` failed
+posts none either.
+
 ## How the bundle reaches the Rust binary
 
 `crates/symbol-gate-web/build.rs` (owned by W-ASSETS) reads `frontend/dist` and

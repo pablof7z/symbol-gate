@@ -50,9 +50,9 @@ import { NO_LINK_MESSAGE, readLocator, sameCommit } from "./locator";
  * interrupt anything.
  */
 export const UNTRUSTED_NOTE =
-  "This text was read from a pull request comment, which anyone with write access can edit. " +
-  "symbol-gate verify re-derives every declaration from the source, so a signature over text " +
-  "that does not match the source covers nothing.";
+  "This is what the Symbol Gate check reported into a pull request comment, which anyone with " +
+  "write access can edit. symbol-gate verify re-derives every declaration from the source and " +
+  "decides there, so a signature over text that does not match the source covers nothing.";
 
 /** The page's heading. */
 export const PAGE_TITLE = "Sign declarations from a pull request";
@@ -62,6 +62,24 @@ export const LOADING_MESSAGE = "Reading the pull request comment…";
 
 /** What the retry control says. Pressing it is the only thing that re-requests. */
 export const RETRY_LABEL = "Try again";
+
+/**
+ * What an unsigned extraction policy means for the reviewer.
+ *
+ * `verify` requires a trusted signature over the current policy before it runs
+ * an extractor at all, because the policy decides which symbols are reviewable
+ * in the first place. Without one the check fails however many declarations get
+ * signed here — and the policy cannot be signed here: its event's content is
+ * the canonical policy projection, which the comment does not carry.
+ *
+ * The declarations stay signable anyway. Those signatures are real evidence and
+ * keep counting once the policy is signed, so throwing the reviewer out would
+ * waste a trip they have already made.
+ */
+export const POLICY_UNSIGNED_NOTE =
+  "No trusted key has signed this repository's extraction policy, so symbol-gate verify fails " +
+  "whatever is signed here. Signing the policy needs symbol-gate serve in a checkout; the " +
+  "signatures below still count once someone has.";
 
 /** Props for {@link SignPage}. */
 export interface SignPageProps {
@@ -177,6 +195,15 @@ function Declarations({
         {UNTRUSTED_NOTE}
       </p>
 
+      {payload.policySigned ? null : (
+        <p
+          className="mt-2 text-sg-secondary text-[hsl(var(--destructive))]"
+          data-testid="policy-unsigned"
+        >
+          {POLICY_UNSIGNED_NOTE}
+        </p>
+      )}
+
       {drifted ? (
         <p className="mt-2 text-sg-secondary" data-testid="commit-drift">
           The comment describes commit {payload.commit?.slice(0, 12)}, and this link names{" "}
@@ -257,7 +284,11 @@ export function failureMessage(result: LoadResult): string {
     case "no_pull_request":
       return "GitHub names no pull request containing this commit. Add &pr=<number> to the link to say which one.";
     case "no_comment":
-      return `Pull request #${result.pullRequest} has no Symbol Gate comment in the comments this page read.`;
+      return (
+        `Pull request #${result.pullRequest} has no Symbol Gate comment in the comments this ` +
+        "page read. A pull request from a fork gets no comment at all, and neither does one " +
+        "whose check could not run."
+      );
     case "unreadable":
       return result.message;
   }

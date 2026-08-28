@@ -17,7 +17,6 @@ import { expect, test } from "../harness/test.ts";
 import type { AppPage } from "../harness/test.ts";
 import { RUST } from "../harness/keys.ts";
 import { declarationFor, loadSession } from "../harness/fixtures.ts";
-import { STORED_NOTE } from "../harness/stub-server.ts";
 
 /** A reviewable row near the top of the fixture's pre-order. */
 const TARGET = RUST.membership;
@@ -269,21 +268,6 @@ test.describe("the server decides nothing", () => {
 
     await reveal(app, RUST.crate, RUST.groupModule);
     expect(await app.tree.isSigned(TARGET)).toBe(false);
-  });
-
-  test("the sign response says storing is not verifying, in its own words", async ({
-    app,
-    stub,
-  }) => {
-    await app.installSigner();
-    await app.page.reload();
-    await app.tree.root.waitFor({ state: "visible" });
-
-    await reveal(app, RUST.crate, RUST.groupModule);
-    await sign(app, TARGET);
-
-    await expect.poll(() => stub.requestsTo("/sign").length).toBe(1);
-    expect(STORED_NOTE).toContain("not verified");
   });
 });
 

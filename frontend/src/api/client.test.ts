@@ -44,7 +44,7 @@ function signedEvent(): SignedEvent {
   };
 }
 
-const OK_SIGN = { schema_version: 1, api_version: 1, stored: 1, note: "Stored, not verified." };
+const OK_SIGN = { schema_version: 1, api_version: 1, stored: 1 };
 const OK_ASK = { schema_version: 1, api_version: 1, note: "Run symbol-gate ask." };
 
 let fetchMock: ReturnType<typeof vi.fn>;

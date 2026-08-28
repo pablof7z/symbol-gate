@@ -266,12 +266,7 @@ const _signedEvent: SignedEvent = {
 /** The whole request body: the events, and nothing that could be stale. */
 const _sign: SignRequest = { events: [_signedEvent] };
 
-const _signResult: SignResult = {
-  schema_version: 1,
-  api_version: 1,
-  stored: 1,
-  note: "Stored, not verified. Run symbol-gate verify against a trusted key.",
-};
+const _signResult: SignResult = { schema_version: 1, api_version: 1, stored: 1 };
 
 const _ask: AskRequest = {
   symbol: "rust::ReadSource",

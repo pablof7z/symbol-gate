@@ -449,11 +449,14 @@ pub struct SignRequest {
     pub events: Vec<SignedEventView>,
 }
 
-/// The honest limit of what storing an approval establishes.
-pub const STORED_NOTE: &str = "stored, not verified. Nothing here checked a signature or consulted \
-a key. Run `symbol-gate verify --trusted-key <path>` for an answer that means something.";
-
 /// The result of `POST /sign`.
+///
+/// No `note`: the caller already knows storing is not verifying — the extension
+/// says so at the point where it means something (`SignButton`'s own toast,
+/// `docs/getting-started.md`), and a disclaimer riding along on every 200 that
+/// nothing in the frontend ever read was inert weight on the wire, not a
+/// safeguard. `symbol-gate verify` remains the only answer that means anything;
+/// this endpoint still decides nothing about the signature.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignResult {
     /// Payload schema version.
@@ -462,19 +465,12 @@ pub struct SignResult {
     pub api_version: u32,
     /// How many events were written into the repository.
     pub stored: usize,
-    /// What storing did and did not establish.
-    pub note: String,
 }
 
 impl SignResult {
     /// A successful store.
     pub fn stored(stored: usize) -> SignResult {
-        SignResult {
-            schema_version: SCHEMA_VERSION,
-            api_version: API_VERSION,
-            stored,
-            note: STORED_NOTE.to_string(),
-        }
+        SignResult { schema_version: SCHEMA_VERSION, api_version: API_VERSION, stored }
     }
 }
 
@@ -764,10 +760,11 @@ mod tests {
 
     /// Storing is not verifying, and the response says so in the response.
     #[test]
-    fn a_sign_result_states_what_storing_did_not_establish() {
+    fn a_sign_result_carries_only_the_count_and_the_versions() {
         let json = serde_json::to_string(&SignResult::stored(3)).unwrap();
         assert!(json.contains(r#""stored":3"#), "{json}");
-        assert!(json.contains("not verified"), "{json}");
+        // No disclaimer riding along: nothing ever read it off this response.
+        assert!(!json.contains("note"), "{json}");
     }
 
     #[test]

@@ -437,7 +437,13 @@ export interface SignRequest {
   events: SignedEvent[];
 }
 
-/** The result of `POST /sign`. */
+/**
+ * The result of `POST /sign`.
+ *
+ * No `note`: storing was never verifying, but nothing here ever read a
+ * disclaimer carried on this response to say so — `SignButton`'s own toast
+ * (`VERIFY_NOTE`) says it where a reviewer actually sees it.
+ */
 export interface SignResult {
   /** Payload schema version. */
   schema_version: 1;
@@ -445,14 +451,6 @@ export interface SignResult {
   api_version: 1;
   /** How many events were written into the repository. */
   stored: number;
-  /**
-   * What storing did and did not establish.
-   *
-   * The server says, in the response, that storing is not verifying. A client
-   * that reported "approved" after a 200 would be claiming something no part of
-   * the exchange established.
-   */
-  note: string;
 }
 
 /** The body of `POST /ask`. */

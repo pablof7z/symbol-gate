@@ -111,13 +111,13 @@ export type SignFailure = "no_extension" | "declined" | "write_failed" | "nothin
  * paint "Signing…" onto whatever declaration they moved to next.
  *
  * `stored` deliberately does not say "approved". Storing an event is not
- * verifying it: nothing in the round consulted a trusted key, and the server
- * says as much in its own response.
+ * verifying it: nothing in the round consulted a trusted key. `SignButton`
+ * says so in its own toast; this status carries no note of its own to repeat it.
  */
 export type SigningStatus =
   | { kind: "idle" }
   | { kind: "in_progress"; key: string }
-  | { kind: "stored"; key: string; stored: number; note: string }
+  | { kind: "stored"; key: string; stored: number }
   | { kind: "failed"; key: string; reason: SignFailure; message: string };
 
 /** Everything a component can read. One immutable object per change. */
@@ -481,7 +481,7 @@ export function createSessionStore(options: SessionStoreOptions = {}): SessionSt
 
       try {
         const result = await api.sign({ events: [event] });
-        setState({ signing: { kind: "stored", key, stored: result.stored, note: result.note } });
+        setState({ signing: { kind: "stored", key, stored: result.stored } });
         // The row's own `signed` flag comes from the next complete session and
         // from nowhere else. The store never marks its own work as landed: it
         // asks, and reports what the server says on the way back.

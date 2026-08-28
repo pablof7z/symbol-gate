@@ -1,8 +1,8 @@
 # Getting started
 
 A linear walkthrough: install, initialize, configure extractors, scan, review,
-sign a baseline, and verify independently. Roughly twenty minutes on a repository
-you already have an indexer for.
+sign, and verify independently. Roughly twenty minutes on a repository you
+already have an indexer for.
 
 Read [trust-model.md](trust-model.md) before you put this in front of anyone. The
 guarantees are specific, and the ones people assume are not the ones it makes.
@@ -51,8 +51,8 @@ symbol-gate init
 ```
 
 This creates `.symbol-gate/policy.toml` with a fresh repository identity, detected
-source roots, and detected extractors. **It creates no approval.** Adopting an
-existing repository is a separate, explicit baseline signature — step 8.
+source roots, and detected extractors. **It creates no approval.** Every
+declaration in an existing repository starts unsigned — step 8.
 
 `init` refuses to overwrite an existing configuration and reports the existing
 `repository_id` instead.
@@ -63,7 +63,8 @@ or an ambiguous source root, is a decision it will not make for you.
 ## 4. Configure extractors
 
 Open `.symbol-gate/policy.toml` and confirm the extraction scope. This file is
-signed — every field in it is covered by the approval statement.
+signed — every field in it is covered by an event of its own, separate from every
+declaration's.
 
 ```toml
 format_version = 1
@@ -183,14 +184,20 @@ Approval is a signature by a Nostr key. **Symbol Gate never reads, stores, or
 transmits a secret key**, so there is no key file to point it at and no command
 that takes one. Something else holds the key and signs on request.
 
-There are two ways to arrange that, and **only one of them works in this build.**
+There are two ways to arrange that. Use the first unless you are automating.
 
-**An external signer command — the only path available today.** Record it once; it
-is stored in user-local state, never in the repository, because nothing in a
-repository may choose how its own approval is signed:
+**Through NIP-07 in the review application — the primary path.** A browser
+extension (Alby, nos2x, or another NIP-07 signer) holds the key. `symbol-gate serve`
+opens a page that shows each declaration, hands the unsigned event to the extension
+when you sign, and stores what comes back. The key never reaches the page or Symbol
+Gate. Nothing to configure: if the extension is installed, the page finds it.
+
+**An external signer command — the headless path.** For CI, or for a NIP-46 bunker.
+Record it once; it is stored in user-local state, never in the repository, because
+nothing in a repository may choose how its own approval is signed:
 
 ```sh
-symbol-gate signer set --command /usr/local/bin/approve-sign --profile release
+symbol-gate signer set --command /usr/local/bin/approve-sign
 ```
 
 `--command` consumes the rest of the line, so put it last. The command receives the
@@ -198,22 +205,9 @@ symbol-gate signer set --command /usr/local/bin/approve-sign --profile release
 its environment, and writes the signed event as JSON to stdout. It must not alter
 `content`, `tags`, `kind`, or `created_at` — the signature binds an id computed from
 all four, so re-serializing any of them invalidates it. Symbol Gate verifies the
-returned event before storing it: recomputed id, kind, marker tag, and signature
-against the returned key. A signer that returns something unverifiable fails with
+returned event before storing it: recomputed id, kind, and signature against the
+returned key. A signer that returns something unverifiable fails with
 `signer_failed`.
-
-That contract is what a NIP-46 bunker or a CI signer holding an `nsec` plugs into,
-without Symbol Gate ever handling the key itself.
-
-**Through NIP-07 in the review web application — designed, not yet built.** The
-intended primary path is a browser extension (Alby, nos2x, or another NIP-07
-signer) holding the key: the review page builds the unsigned event, hands it to the
-extension, and gets the signed event back, so the key never reaches the page or
-Symbol Gate. That application is a separate change and is not in this build —
-`symbol-gate serve` exists as a reserved entry point behind a `web` feature that is
-not wired to a crate here, and fails if you run it. See
-[scope.md](scope.md#no-browser-ui-in-this-change). Until it lands, the signer
-command above is how approvals get signed.
 
 Without `SYMBOL_GATE_HOME`, user-local state lives in the platform data directory
 plus `symbol-gate/`: `~/.local/share/symbol-gate` on Linux,
@@ -223,25 +217,41 @@ on Windows.
 `review sign --signer-command ARGV...` overrides the recorded configuration for one
 invocation.
 
-### Where the human checkpoint actually is
+### What you are signing when the prompt appears
 
-Worth being precise about, because it is easy to build the wrong mental model.
+Worth being precise about, because the answer used to be "nobody can tell" and is
+now the opposite.
 
-Whatever holds the key shows you something before it signs — a NIP-07 extension
-shows the event, a bunker shows a prompt. What is in that event is a repository id,
-two 64-character hex digests, and a sequence number. Nobody can look at `a3f2c1…`
-and tell whether it matches the change they just reviewed. The prompt confirms that
-*something* asked for a signature; it cannot confirm *what*.
+The event's `content` is the declaration itself, as text:
 
-So the meaningful human checkpoint is the review itself, and the last screen that
-lists the changed symbols in a form a person can actually read. The signing prompt
-is the last chance to say no, not the place the decision is made. Design around
-that, and do not treat a signing prompt as review — it is the single easiest thing
-to get wrong when the web application arrives.
+```
+pub enum Scope {
+    Author { pubkey: String, relay: RelayUrl },
+    Everything,
+    Relays(Vec<RelayUrl>),
+}
+```
 
-A hardware signer helps with a different problem: it makes each signature cost a
+Its only tag names the symbol: `["symbol", "nmp_query::query::filters::Scope"]`.
+There is no digest in it, and nothing to cross-reference. Whatever holds the key
+shows you the event before it signs, and what it shows you is the declaration you
+just read — so the signing prompt is a real second look rather than a hex string
+you have to take on faith.
+
+Two things still follow from that, and they cut in opposite directions.
+
+**The prompt is a genuine checkpoint.** A signer that displays event content is
+displaying the reviewed text, so an event you did not expect is one you can
+actually recognize as wrong.
+
+**It is a signature over the declaration, not over your understanding of it.** The
+signature proves a trusted key signed exactly that text. It does not prove anyone
+read it carefully, and Symbol Gate says so in its own output rather than letting
+the cryptography imply otherwise.
+
+A hardware signer helps with a third problem: it makes each signature cost a
 deliberate physical act, which is the one step an autonomous process cannot perform
-on its own. It still cannot tell you what you are signing.
+on its own.
 
 ## 7. Populate the trust store
 
@@ -274,69 +284,83 @@ that is not the repository under test. Anywhere except the repository being
 verified. A key a repository names has no authority, which is what stops an agent
 from approving its own work by writing a public key into the tree.
 
-## 8. Review and sign the baseline
+## 8. Review and sign
+
+See what has no signature yet, and read the exact text a signature would cover:
 
 ```sh
-symbol-gate review start
 symbol-gate review list
 ```
 
-The session contains one item per symbol in the surface — a first baseline is all
-additions. Each item carries the canonical node, its actual ancestor chain as
-context, and a digest.
-
-Approve items one at a time:
+**In the browser — the normal path:**
 
 ```sh
-symbol-gate review approve item-c6aad8058396f1f0fc145eec55cdb132
+symbol-gate serve
 ```
 
-Approval binds to that exact item digest and nothing else. Approving a package does
-not approve its modules; approving a struct does not approve its fields; approving
-a method does not approve its parameters. There is no inherited approval anywhere.
+This opens a page listing the surface. Selecting a symbol shows its declaration;
+signing hands that declaration to your NIP-07 extension and stores the event that
+comes back. Sign as many as you like in a sitting, and stop whenever — there is no
+session to finish and nothing to submit at the end. A symbol you did not get to is
+simply one with no signature yet.
 
-Where a name is wrong, ask for a change instead of rejecting:
+**Headless:**
 
 ```sh
-symbol-gate review feedback item-883d467b59fcb6e793113163c04bc7ef \
-  "Say what it is, not what was done to it."
+symbol-gate review sign
 ```
 
-The message needs no quoting — the remaining words are joined with single spaces.
-Feedback blocks signing until it is resolved, and the agent working the repository
-can read it; see [agents.md](agents.md).
+This rescans first, then signs every declaration not already covered, using the
+signer command from step 6. Running it twice is not running it twice.
 
-A new or changed context-bearing symbol — package, module, type, trait, interface —
-with no source-owned summary is **not approvable**. Its completeness reads
-`missing_summary` and approval fails with `summary_missing`. Write a doc comment in
-the source, rescan, and the item becomes approvable. The one exception is the
-initial baseline, which may grandfather omissions that already existed; changes to
-those symbols afterwards are subject to the normal requirement.
+There is no baseline flag and no separate adoption step. A first run signs
+everything because nothing is signed yet; a later run signs whatever changed. The
+two are the same operation.
 
-When every item is approved and nothing carries unresolved feedback:
+**What is signed is the declaration.** One event per symbol, whose `content` is the
+declaration text and whose only tag is the symbol's path. The extraction policy is
+signed too, as its own event — it decides which symbols are reviewable at all, so
+leaving it unsigned would let an edit quietly remove symbols from review while CI
+still passed. Keeping it in a separate event is what stops a policy change from
+invalidating a declaration nobody touched.
+
+Approval is per symbol and nothing inherits it. Signing a package does not sign its
+modules; signing a struct does not sign its fields. A field, a parameter and a
+variant have no signature of their own at all — they are part of the declaration
+that contains them, so changing a field reopens its struct and reopens nothing else.
+
+The events land under `.symbol-gate/approved/`:
+
+```
+.symbol-gate/approved/index.json                     symbol path -> event files
+.symbol-gate/approved/events/brave-indigo-ladder.json
+.symbol-gate/approved/events/steady-olive-kettle.json
+…
+```
+
+Commit them. They are the evidence, and they are meant to be public. The store is
+append-only and the file names carry no structure — nothing is derived from the
+symbol, so a rename never has to move a file. Events are never published anywhere;
+Symbol Gate has no network code at all. Each is a signing envelope that happens to
+be a well-formed Nostr event, so a standard signer can produce it.
+
+A symbol with no doc comment is marked undocumented in the review application, and
+you can sign it anyway. Documentation is not signed and never blocks a signature —
+which is the same fact from the other side: an agent writing a doc comment can
+never invalidate one.
+
+### Answering a reviewer's question
+
+A reviewer who cannot tell what a declaration is for asks in the application
+instead of guessing. The agent working the repository reads the question with:
 
 ```sh
-symbol-gate review sign --baseline
+symbol-gate feedback
 ```
 
-`--baseline` is required for a repository's **first** signature — without it,
-signing fails with `no_baseline` — and refused with `invalid_argument` once one
-exists. Adopting an existing surface is never implicit in either direction. Every
-signature after this is a plain `symbol-gate review sign`.
-
-This rescans, refuses to sign if the item set moved underneath you, and otherwise
-signs. Approve the signature when your signer asks. Three files appear together:
-
-```
-.symbol-gate/approved/surface.json
-.symbol-gate/approved/statement.json
-.symbol-gate/approved/statement.event.json
-```
-
-Commit them. They are the evidence, and they are meant to be public. The event is
-never published anywhere — Symbol Gate has no network code at all. It is a signing
-envelope that happens to be a well-formed Nostr event, so a standard signer can
-produce it.
+It prints what was asked and the note file to write the answer into, and prints
+nothing when nothing was asked. Asking changes no signature and blocks nothing;
+see [agents.md](agents.md).
 
 ## 9. Verify
 
@@ -372,35 +396,55 @@ an enforcement point rather than a trust root.
 Someone changes the code. Then:
 
 ```sh
-symbol-gate status          # what moved (compares stored evidence; does not check a signature)
-symbol-gate review start    # one item per changed symbol
-symbol-gate review list
-symbol-gate review approve <item-id>   # …for each
-symbol-gate review sign
+symbol-gate status          # what is covered (compares stored events; checks no signature)
+symbol-gate review list     # the declarations with no signature, and their text
+symbol-gate serve           # …or sign them in the browser
 ```
 
 Every command takes `--json` for one machine-readable value on stdout, and
 `-C <path>` to run as if from another directory.
 
-Approved something by mistake? `symbol-gate review unapprove <item-id>` returns
-that one item to pending. It is not a general undo — it touches exactly the item
-named.
+There is nothing to undo. Approval is derived per symbol on every run, never
+recorded, so there is no decision sitting somewhere to reverse. A signature you
+regret is answered by changing the declaration, not by retracting anything.
+
+Implementation-body edits, reformatting, and rebases change no declaration and need
+no signature at all. Names, hierarchy, kinds, visibility, parameter order, and
+declared types each reopen exactly the symbol whose text they changed.
+
+**Reverting a declaration restores its earlier signature.** Change a struct, sign
+the new form, change it back, and the original signature covers it again — it
+always did, because a signature covers a text rather than a point in time. This is
+deliberate, and `reverting_a_declaration_restores_its_earlier_approval` in
+`crates/symbol-gate-core/tests/approval_lifecycle.rs` pins it so it cannot change
+by accident. It also means Symbol Gate offers no defence against a rollback to an
+older approved surface; see [OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).
 
 ## Labels
 
-A label is a short signed annotation on one exact symbol, for cross-cutting
-vocabulary a reviewer wants to filter or track:
+A label is a short annotation on one exact symbol, for cross-cutting vocabulary a
+reviewer wants to filter or track. There is no `label` command — labels live in the
+signed policy, and you add them by editing it. `init` writes `labels = []`, so fill
+that key in rather than adding a `[[labels]]` table, which TOML rejects as a
+duplicate:
 
-```sh
-symbol-gate label set 'rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl' public-api wire-format
-symbol-gate label list
-symbol-gate label clear 'rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl'
+```toml
+labels = [
+    { symbol_key = "rust::pkg:nmp-nip29/mod:relay/struct:RelayUrl", values = ["public-api", "wire-format"] },
+]
 ```
 
-Two things happen at once, and the output says both. The policy digest moves, so
-`verify` answers `policy_changed` until you sign; and the labelled symbol reopens
-for review, because a label is part of that symbol's canonical content. One
-signature covers both.
+`symbol_key` is the full canonical key, not the readable symbol path that events
+and `status` use. No CLI command prints it today; read it from the review
+application's session, where each node carries `key` beside `symbol`, or build it
+from the grammar in
+[canonical-surface.md](canonical-surface.md#the-canonical-key-grammar). A key that
+matches no symbol is not an error — the label simply attaches to nothing.
+
+Editing the policy moves its digest, so `verify` answers `policy_changed` until the
+policy is signed again. Signing it reopens no declaration: adding a label to a
+signed repository re-signs the policy and reports `signed 0 declarations`, because
+a label is policy, not declaration.
 
 A label never creates a parent, a grouping, or a node. Labelling three packages
 `groups` gives you a filter, not a layer.
@@ -408,23 +452,12 @@ A label never creates a parent, a grouping, or a node. Labelling three packages
 ## Notes across a rename
 
 A rename is a removal plus an addition, and Symbol Gate never guesses that the two
-are the same declaration. To carry a symbol's note across, say so:
+are the same declaration. A note written against the old symbol stays under
+`.symbol-gate/notes/`, and the new symbol starts with none.
 
-```sh
-symbol-gate notes migrate 'rust::…/struct:RelayUrl' 'rust::…/struct:RelayAddress'
-```
-
-The original stays on disk as history, and an existing destination note is refused
-rather than overwritten. Running this records your assertion that the two symbols
-are connected; it changes no decision and approves nothing.
-
-Implementation-body edits, reformatting, and rebases produce an empty diff and need
-no signature at all. Names, hierarchy, kinds, visibility, summaries, labels,
-parameter order, and declared types produce exactly one item each.
-
-Decisions survive a rescan only where the item digest is unchanged. Edit the symbol
-again after approving it and it returns to pending — the thing you approved is no
-longer the thing that is there.
+There is no migrate command. If the answer still applies, copy the file's contents
+into the note the reviewer's next question opens against the new symbol. Nothing
+about a note affects a signature in either direction.
 
 ## Wiring CI
 
@@ -517,23 +550,28 @@ Run it from a cron job, a pre-receive hook, a release pipeline, or a laptop with
 network unplugged. The result is identical because the inputs are: the source, the
 policy, the evidence, and a public key.
 
-### Guarding against rollback
+### Rollback is not defended against
 
-By default, `verify` accepts any surface a trusted key validly signed for this
-repository — including an older one, because it really was approved. To refuse a
-rewind, pass the minimum acceptable statement sequence, held outside the
-repository:
+`verify` accepts any declaration a trusted key signed, including one signed long
+ago. Revert a declaration to an earlier approved form and its original signature
+covers it again, so CI passes.
 
-```sh
-symbol-gate verify --trusted-key "$KEY" --min-sequence "$EXPECTED_SEQUENCE"
-```
+**There is no flag for this and no plan for one.** Approval is per symbol and
+derived from the text, with no sequence number, no statement chain, and no notion
+of a newest approved state to compare against — the model has nowhere to put a
+"this is older than what you had" check. Adding one would mean reintroducing the
+ordering the per-symbol model deleted on purpose.
 
-`--expect-surface <digest>` is the stricter form: accept exactly one known surface
-digest and nothing else.
+What this does and does not expose: a rollback restores a declaration a trusted
+reviewer really did approve, so it cannot introduce an unreviewed API. It can
+restore an API that was deliberately changed — a widened permission, a removed
+deprecation. If that matters for your repository, detect it where rollbacks are
+visible as rollbacks, in the version-control history, rather than expecting
+`verify` to notice.
 
-A rollback then fails with `approval_stale`. Keep `EXPECTED_SEQUENCE` in CI
-configuration or a deployment record. A number read from the repository is a number
-an agent can lower.
+The behaviour is pinned by `reverting_a_declaration_restores_its_earlier_approval`
+so it cannot drift silently, and recorded as a closed question in
+[OPEN-QUESTIONS.md](OPEN-QUESTIONS.md).
 
 ## Troubleshooting
 
@@ -548,9 +586,11 @@ configuration does not include it. Add the crate to the workspace, or the file t
 `tsconfig.json`. Loosening `unindexed_files` to `allow_unreported` hides the problem
 and should be reserved for an indexer known to omit symbol-free documents.
 
-**`summary_missing`** — a new or changed context-bearing symbol has no doc comment.
-Write one in the source and rescan. This cannot be waived outside an initial
-baseline.
+**`surface_mismatch`** — the ordinary outcome when someone changed a declaration.
+The message names each symbol and says which of the two cases it is: `never signed`
+for a declaration that is new, or `the declaration changed since it was signed` for
+one that moved. Review those symbols and sign them. This is exit code 2, and it is
+what CI is for.
 
 **`signer_untrusted`** — the signature is valid but the key is not in the trusted
 set. Check which key signed and which key the verifier loaded; `verify` reports
@@ -560,18 +600,18 @@ both the fingerprint and where the trusted key came from, as `<path>:<line>`.
 named (pass `--trusted-key` or `--trusted-store`), or the one you named resolves
 inside the repository being verified, which carries no authority.
 
-**`policy_changed` when signing** — you edited the extraction policy and no review
-item covers it, because the diff compares surfaces. Re-run with
-`symbol-gate review sign --policy-change` once you have looked at what changed.
+**`policy_changed`** — the extraction policy is not covered by any stored event.
+Every `review sign` signs the policy alongside the declarations, so this normally
+means you edited the policy and have not signed since. Look at what changed, then
+sign. There is no separate flag for it.
 
-**`approval_evidence_invalid` with "incomplete"** — one of the three files under
-`approved/` is missing. A partial set is never treated as "no baseline", because
-deleting one file would otherwise downgrade an approved repository to an unapproved
-one.
+**A symbol you did not touch is listed as unsigned** — check the end of the
+message for `stored event file(s) could not be read`. A damaged file under
+`approved/events/` is reported rather than skipped, and one unreadable event does
+not make the other symbols unverifiable.
 
-**`session_stale` or `note_stale`** — something else changed the session or the
-note between your read and your write. Re-read it and retry. Both are concurrency
-guards, not failures of the review itself.
-
-**An empty diff after a large refactor** — correct, if you only moved
+**An empty result after a large refactor** — correct, if you only moved
 implementation code. The surface holds declarations, not bodies.
+
+**Nothing reopened after rewriting the documentation** — also correct, and
+deliberate. Documentation is never signed, so no amount of it changes a signature.

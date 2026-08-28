@@ -346,11 +346,22 @@ variant must be a compile error, never a silent 500:
 | core code | HTTP | why |
 |---|---|---|
 | `invalid_argument`, `malformed` | 400 | the request was wrong |
-| `item_not_found` | 404 | nothing by that name |
-| `summary_missing`, `not_ready_to_sign` | 422 | refused on the current state's merits |
 | `signer_failed` | 502 | an external process this server delegated to failed |
 | `io` | 500 | genuine local failure |
 | everything else | 409 | stored evidence disagrees with the current state, or the repository cannot be read: a finding, not a fault |
+
+"Everything else" is the remaining fifteen: `not_initialized`,
+`already_initialized`, `policy_invalid`, `policy_changed`, `coverage_uncovered`,
+`coverage_duplicate_claim`, `coverage_unindexed`, `coverage_unsupported`,
+`extraction_failed`, `extraction_incomplete`, `signature_invalid`,
+`signer_untrusted`, `trusted_key_missing`, `approval_evidence_invalid`, and
+`surface_mismatch`. `status_for` in `wire.rs` matches them by name rather than with
+a wildcard, so adding a core variant fails to compile here.
+
+Nothing maps to 404 or 422 any more. Both existed for the review-session model: 404
+for an item id that named nothing, 422 for a state-dependent refusal like
+`summary_missing` or `not_ready_to_sign`. There are no items and no such refusals —
+a declaration is signable whenever it exists — so those codes went with the model.
 
 **No response body may ever contain**: private key material, a signer command's
 raw stdout/stderr beyond a sanitized one-line reason, or an absolute filesystem

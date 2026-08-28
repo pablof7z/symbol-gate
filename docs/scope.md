@@ -1,35 +1,31 @@
 # V1 scope
 
 What Symbol Gate does: extracts a repository's declared vocabulary into a
-deterministic canonical surface, makes one review item per changed symbol, and
-accepts the result only when an externally trusted public key verifies a detached
-signature over that exact surface and policy.
+deterministic canonical surface and accepts each symbol only when an externally
+trusted public key has signed exactly that symbol's current declaration.
 
 Everything below is deliberately outside V1. Each is a decision, not an oversight,
 and each has a reason worth stating — a tool whose boundaries are vague gets used
 for things it cannot do.
 
-## No browser UI in this change
+## ~~No browser UI in this change~~ — shipped
 
-This change is a library and a CLI. It ships no web application, no server, no
-desktop client, and no daemon. A default build of `symbol-gate` contains no HTTP
-code at all.
+This entry no longer describes the build. `symbol-gate serve` runs a local review
+application: `crates/symbol-gate-web/` is the server and `frontend/` is the page it
+serves. NIP-07 signing in the browser is the primary approval path, and the
+command-line signer is the headless alternative.
 
-The approval web application is a separate product specification. What this change
-provides is the engine and the stable JSON contracts that application will consume:
-canonical surface, policy, statement, review session, feedback export, and note
-format, all documented in [canonical-surface.md](canonical-surface.md), plus the
-`Workspace` façade the application can link against.
+Kept because the boundary it drew still holds. The server is local, started by a
+command, and bound to loopback; it is not a hosted service, an account system, or a
+daemon — see [no hosted service or daemon](#no-hosted-service-or-daemon), which
+remains true. And the browser is a client with no authority: it holds no private
+key, stores no decision, and the server it talks to validates nothing and decides
+nothing. Every question about whether a symbol is approved is answered by
+re-deriving it, in the core, from signatures and declaration text.
 
-The CLI does reserve the entry points — `symbol-gate serve`, and `symbol-gate
-review` with no subcommand — behind an optional `web` feature. That feature is not
-wired to a crate here, so in a default build both commands fail and say to rebuild
-with the feature or drive the review from the command line. The reservation is
-deliberate: the command a user will eventually type should not change when the
-application arrives.
-
-Browser-specific behavior stays out of the core, so the same library serves a web
-client, a terminal, and a CI job without any of them being privileged.
+Browser-specific behaviour stays out of the core, so the same library serves the web
+client, a terminal, and a CI job without any of them being privileged. The wire
+contract between the two halves is [REVIEW-API.md](REVIEW-API.md).
 
 ## No local variables or closure-local bindings
 
@@ -106,10 +102,11 @@ reference is not evidence that a type is unused — see
 Nothing derives a layer, a boundary, or a rule from them.
 
 Labels are the nearest thing, and they are deliberately weak. A label attaches to
-an exact symbol key, is signed, reopens review when it changes, and can be queried
-across the tree with `symbol-gate label list`. It never creates a parent, a group
-node, or a synthetic container — labelling three packages `groups` does not create
-a `groups` layer, and Symbol Gate will not pretend it did.
+an exact symbol key and is part of the signed policy, edited by hand there; there
+is no label command. It never creates a parent, a group node, or a synthetic
+container — labelling three packages `groups` does not create a `groups` layer, and
+Symbol Gate will not pretend it did. Adding one moves the policy digest and reopens
+no declaration, because a label is policy rather than declaration.
 
 ## No semantic rename detection
 
@@ -122,11 +119,10 @@ A heuristic that guesses right most of the time is worse than no heuristic here:
 would silently carry approval across a rename that was actually a replacement,
 which is the exact failure the tool exists to prevent.
 
-The reviewer sees both items and decides. `symbol-gate notes migrate <from> <to>`
-carries a symbol's Markdown note across explicitly: it refuses to overwrite an
-existing note, and the old one stays on disk as history. Running it records the
-reviewer's assertion that two symbols are connected. It is not Symbol Gate claiming
-they are the same declaration.
+The reviewer sees the old declaration disappear and the new one arrive unsigned,
+and decides. The old symbol's note stays on disk as history and the new symbol
+starts with none; there is no migrate command, and carrying an answer across is a
+file copy the person doing it can justify.
 
 ## No hosted service or daemon
 
@@ -162,23 +158,25 @@ For contrast, and because the boundary is easier to see from both sides:
 - Packages, modules, namespaces, named types, traits and interfaces, functions,
   methods, constructors, fields, properties, constants, statics, enum variants,
   macros, **named callable parameters**, and named generic and lifetime parameters
-  — each as its own review item, in its real source hierarchy.
-- Source-owned one-line summaries, required for new or changed context-bearing
-  symbols.
+  — in their real source hierarchy. Each is signed on its own, except the ones
+  written *inside* another declaration — a parameter, a field, a variant — which
+  are covered by the declaration that contains them.
+- Source-owned one-line summaries, shown beside every symbol and never signed, so
+  writing one cannot invalidate an approval.
 - Type references linking declaration types to symbol nodes across packages, with
   external and unresolved occurrences kept visible rather than discarded.
 - Deterministic canonicalization: identical source and policy produce byte-identical
   surfaces on any machine.
-- Exact per-item digests, so approval binds to one item's exact content and nothing
-  inherits it.
-- Approval signed as a Nostr event (BIP-340 Schnorr, kind `29999`, tagged
-  `["symbol-gate", "v1"]`) — through NIP-07 in the review web application, or
-  through a generic external-signer command for headless use. Symbol Gate never
-  reads, stores, or transmits a secret key.
+- Approval derived per symbol on every run and never recorded, so nothing inherits
+  it and a change to one declaration leaves every other declaration's answer
+  untouched.
+- Approval signed as a Nostr event (BIP-340 Schnorr, kind `29999`) whose content is
+  the declaration text and whose only tag is the symbol path — through NIP-07 in
+  the review application, or through a generic external-signer command for headless
+  use. Symbol Gate never reads, stores, or transmits a secret key.
 - Independent verification against an externally supplied `npub`, with no network
   access: the workspace has no networking dependency and the event is never
   published.
-- Stable JSON for every command, for coding agents and for the web application to
-  come.
+- Stable JSON for every command, for coding agents and for the review application.
 - First-party presets for Rust (`rust-analyzer scip`) and TypeScript/JavaScript
   (`scip-typescript`), with conformance fixtures.

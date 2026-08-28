@@ -355,6 +355,52 @@ fn without_json_the_result_is_human_text_on_stdout() {
     assert!(stdout.contains("no approval was created"), "{stdout}");
 }
 
+/// Every command `init` tells the user to run next must be a command that exists.
+///
+/// This line is the last thing printed by the first command anyone runs, and it
+/// spent the removal of the review-session model naming `review start` and
+/// `review sign --baseline` — a subcommand and a flag that were both deleted.
+/// Nothing failed, because no test read the words. So this one does: it pulls
+/// every backticked token out of `init`'s output and asks the grammar to parse
+/// it. A hint that names a command the binary does not have is a broken hint,
+/// and the person reading it is by definition new.
+#[test]
+fn init_only_suggests_commands_that_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let out = symbol_gate(&repo, &home, &["init"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+
+    // Taken from the grammar, not written down, so a renamed command narrows or
+    // widens what this test polices without anyone remembering to edit it.
+    let ours: Vec<String> =
+        Cli::command().get_subcommands().map(|c| c.get_name().to_string()).collect();
+
+    let mut checked = 0;
+    for token in stdout.split('`').skip(1).step_by(2) {
+        let argv: Vec<&str> = token
+            .split_whitespace()
+            .skip_while(|word| *word == "symbol-gate")
+            .collect();
+        // `init` also suggests shell commands that are not ours — installing an
+        // indexer, say. Those are not this test's business.
+        let Some(first) = argv.first() else { continue };
+        if !ours.iter().any(|name| name == first) {
+            continue;
+        }
+        checked += 1;
+        Cli::try_parse_from(std::iter::once("symbol-gate").chain(argv.iter().copied()))
+            .unwrap_or_else(|err| {
+                panic!("init suggests `{token}`, which the CLI does not accept: {err}")
+            });
+    }
+    assert!(checked > 0, "init suggests no next command at all:\n{stdout}");
+}
+
 #[test]
 fn the_directory_flag_relocates_the_working_directory() {
     let dir = tempfile::tempdir().unwrap();

@@ -541,6 +541,20 @@ That is deliberate. The path names where the declaration a signature covers is
 written; an import route is a different fact, and one that can change without the
 declaration changing at all.
 
+#### A crate root is a module, and reads oddly the first time
+
+`rust-analyzer` reports a crate's root module — its `lib.rs` — as `mod:crate`, so
+its symbol path is `nmp_query::crate` and its rendered declaration is `mod crate`.
+Beside it sits the package node, `nmp_query`, whose declaration is
+`package nmp-query`.
+
+Two entries whose names look almost the same, and they are genuinely two
+declarations: one is the package, one is the module written in `lib.rs`. Under the
+old path function both collapsed to `nmp_query`, which is part of why a package and
+its four modules printed as five identical lines. Nothing to fix — it is what the
+indexer reports and what the reviewer signs — but it is the first thing in the
+output that looks like a bug and is not.
+
 ## What the first-party presets supply
 
 SCIP is a wide format and real indexers fill in different parts of it. Observed
@@ -877,6 +891,29 @@ a field is also excluded by being a *member* — part of the declaration that
 contains it — which is a structural fact about the language rather than a policy
 choice, and is not configurable. See
 [members](#members-inside-the-declaration-never-beside-it).
+
+What that looks like on the wire: a non-reviewable node is still a full node, and
+says so by carrying nothing signable. `client_tag`, a module-private helper in
+`fixtures/rust-basic`, reaches the review application as
+
+```json
+{
+  "key": "rust::pkg:nmp-query/fn:client_tag",
+  "name": "client_tag",
+  "kind": "function",
+  "visibility": "private",
+  "summary": "Module-private helper, exercising a third visibility level.",
+  "reviewable": false,
+  "symbol": null,
+  "declaration": null,
+  "signed": false
+}
+```
+
+Readable, navigable, and part of the tree — with no symbol path to file an approval
+under and no declaration text to sign. That is why the fixture's session carries 34
+nodes and 33 signable declarations. `exclude_non_public` is doing the work here:
+turn it off and `client_tag` becomes a thirty-fourth thing to sign.
 
 The policy is signed like any declaration: one event, tagged `policy`, whose
 content is the canonical projection. `verify` checks it **before** it runs a single

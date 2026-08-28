@@ -55,7 +55,7 @@ pub fn run(ctx: &Ctx, args: &InitArgs) -> Result<Outcome> {
             }
         }
     }
-    lines.push("no approval was created; run `review start` then `review sign --baseline`".into());
+    lines.push("no approval was created; run `scan`, then `serve` to review and sign in a browser".into());
 
     Outcome::lines(&outcome, lines)
 }

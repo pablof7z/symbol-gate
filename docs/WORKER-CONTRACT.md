@@ -1,5 +1,19 @@
 # Symbol Gate — implementation worker contract
 
+> **Historical.** This is the brief that was handed to the workers who built the
+> initial implementation, kept as the record of what they were told. Its premise is
+> finished — no `todo!()` remains in the workspace — and the layout and CLI surface
+> it describes are the ones from that brief, not the ones that exist now. The
+> review-session model it names (`review start / approve / clear-feedback`,
+> `feedback list / export`, `notes path`, `approved/statement.json`) was removed
+> when approval became derived per symbol.
+>
+> For what is actually there: [cli.md](cli.md) for the command surface,
+> [canonical-surface.md](canonical-surface.md) for the documents and the key
+> grammar, [trust-model.md](trust-model.md) for what a signature proves. Read those
+> instead of this. The rules under "Absolute rules" below are the part that has
+> aged well and still describe how this codebase is written.
+
 Read this before touching anything. The workspace already compiles: every module
 has concrete public types and `todo!()` bodies. Your job is to replace the
 `todo!()`s **in the files you own** with real implementations.
@@ -94,6 +108,11 @@ docs/                     product documentation
 
 ## Storage layout (repository, untrusted)
 
+**Superseded.** `approved/` now holds `index.json` and one signed event per file
+under `events/`; there is no `statement.json`, no `feedback/`, and no user-local
+`session.json`. See
+[canonical-surface.md](canonical-surface.md) for the layout that exists.
+
 ```
 .symbol-gate/
   policy.toml
@@ -108,6 +127,9 @@ User-local (authoritative for review state, never for verification):
 `repos/<repository_id>/session.json`, `trusted_keys`, `signer.json`.
 
 ## CLI surface (worker W10 owns this)
+
+**Superseded.** This is the surface as briefed. Most of it no longer exists — see
+[cli.md](cli.md) for the nine commands that do.
 
 ```
 symbol-gate init | scan | status

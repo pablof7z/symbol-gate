@@ -9,8 +9,8 @@ by someone who cannot tell the difference between "nobody thought of this" and
 
 ## What has been verified by running it
 
-The full walkthrough — `init`, `scan`, `status`, `review list`, `review sign`,
-`feedback`, `signer set`, `serve`, `verify` — has been run against copies of both
+The full walkthrough — `init`, `scan`, `status`, `feedback`, `serve`, `verify` —
+has been run against copies of both
 `fixtures/rust-basic` (real `rust-analyzer scip`) and `fixtures/ts-basic` (real
 `scip-typescript`). Every JSON shape in [cli.md](cli.md)
 and [agents.md](agents.md) comes from that run or from the `Serialize` type behind
@@ -76,7 +76,8 @@ type is unused, and the docs say so wherever they mention navigation.
 **Closed by the surface settling, and by a test rather than by vigilance.**
 
 It moved much further than this entry anticipated: the entire review-session model
-— `review start / approve / unapprove / feedback / clear-feedback`, `--baseline`,
+— `review start / approve / unapprove / feedback / clear-feedback`, `review sign`,
+`signer set`, `--baseline`,
 `label set/list/clear`, `notes path/show/edit/migrate`, `feedback list/export`, and
 nine error codes — was deleted when approval became derived per symbol. Six
 documents went on describing it, and the README quickstart's third command did not

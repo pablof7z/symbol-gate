@@ -31,7 +31,6 @@ pub enum ErrorCode {
     /// Required canonical metadata (e.g. resolved kind) was absent.
     ExtractionIncomplete,
     /// The external signer failed or returned an unusable result.
-    SignerFailed,
     /// A signature is malformed, or does not verify against the statement bytes.
     SignatureInvalid,
     /// The signature verifies but the signing key is outside the trusted set.
@@ -70,7 +69,6 @@ impl ErrorCode {
             CoverageUnsupported => "coverage_unsupported",
             ExtractionFailed => "extraction_failed",
             ExtractionIncomplete => "extraction_incomplete",
-            SignerFailed => "signer_failed",
             SignatureInvalid => "signature_invalid",
             SignerUntrusted => "signer_untrusted",
             TrustedKeyMissing => "trusted_key_missing",
@@ -98,8 +96,7 @@ impl ErrorCode {
             CoverageUnsupported,
             ExtractionFailed,
             ExtractionIncomplete,
-            SignerFailed,
-            SignatureInvalid,
+                    SignatureInvalid,
             SignerUntrusted,
             TrustedKeyMissing,
             ApprovalEvidenceInvalid,
@@ -232,7 +229,7 @@ mod tests {
     use super::*;
 
     /// Number of `ErrorCode` variants, pinned so that `all()` cannot fall behind.
-    const VARIANT_COUNT: usize = 19;
+    const VARIANT_COUNT: usize = 18;
 
     /// Position of a code in the enum's declaration order.
     ///
@@ -251,15 +248,14 @@ mod tests {
             CoverageUnsupported => 7,
             ExtractionFailed => 8,
             ExtractionIncomplete => 9,
-            SignerFailed => 10,
-            SignatureInvalid => 11,
-            SignerUntrusted => 12,
-            TrustedKeyMissing => 13,
-            ApprovalEvidenceInvalid => 14,
-            SurfaceMismatch => 15,
-            Io => 16,
-            Malformed => 17,
-            InvalidArgument => 18,
+            SignatureInvalid => 10,
+            SignerUntrusted => 11,
+            TrustedKeyMissing => 12,
+            ApprovalEvidenceInvalid => 13,
+            SurfaceMismatch => 14,
+            Io => 15,
+            Malformed => 16,
+            InvalidArgument => 17,
         }
     }
 

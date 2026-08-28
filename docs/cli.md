@@ -4,13 +4,9 @@
 symbol-gate init [--root PATH] [--preset ID]... [--source-root PATH]... [--force]
 symbol-gate scan
 symbol-gate status
-symbol-gate review list
-symbol-gate review sign [--signer-command ARGV...]
 symbol-gate feedback
 symbol-gate verify
-symbol-gate signer set --command ARGV...
 symbol-gate serve [--port PORT] [--no-open]
-symbol-gate review                       # same as serve, with a browser
 ```
 
 Eight commands, and the shape of the list is the product. There is nothing to
@@ -44,7 +40,7 @@ all.
 Success:
 
 ```json
-{"schema_version": 1, "command": "review sign", "result": { "…": "…" }}
+{"schema_version": 1, "command": "verify", "result": { "…": "…" }}
 ```
 
 Failure, on stdout, with a non-zero exit code:
@@ -64,7 +60,7 @@ Failure, on stdout, with a non-zero exit code:
 The envelope has exactly three keys in both directions. `schema_version` is the
 envelope contract version — currently `1` — and is bumped only when the envelope's
 own shape changes, never when a command's `result` gains a field. `command` is the
-command as typed, including its subcommand: `"review sign"`, `"signer set"`,
+command as typed, including its subcommand:
 `"verify"`.
 
 `code` is a stable snake_case string from the table below. **Never parse
@@ -99,7 +95,7 @@ and is part of the CI contract. Exit `0` means success.
 | Exit | Meaning | Codes |
 | --- | --- | --- |
 | `0` | Success | — |
-| `1` | Operational failure | `io`, `malformed`, `invalid_argument`, `signer_failed` |
+| `1` | Operational failure | `io`, `malformed`, `invalid_argument` |
 | `2` | Something is not approved | `surface_mismatch` |
 | `3` | Extraction or coverage failure | `coverage_uncovered`, `coverage_duplicate_claim`, `coverage_unindexed`, `coverage_unsupported`, `extraction_failed`, `extraction_incomplete` |
 | `4` | Approval evidence failure | `signature_invalid`, `signer_untrusted`, `trusted_key_missing`, `approval_evidence_invalid` |
@@ -123,7 +119,6 @@ Every code a command can currently produce:
 | `coverage_unsupported` | 3 | Policy requires a coverage class the extractor cannot supply. |
 | `extraction_failed` | 3 | Extractor process failed, timed out, or emitted malformed output. |
 | `extraction_incomplete` | 3 | Required canonical metadata was absent from a candidate. |
-| `signer_failed` | 1 | The external signer failed or returned an unusable result. |
 | `signature_invalid` | 4 | A signature is malformed or does not verify against the event bytes. |
 | `signer_untrusted` | 4 | The signature verifies but the key is outside the trusted set. |
 | `trusted_key_missing` | 4 | `.symbol-gate/trusted_keys` is absent or holds no key. |
@@ -303,78 +298,7 @@ all 1,342 would be roughly 202 KB, three times over the limit. Around 416 unsign
 entries fit in one comment. A caller that wants totals reads `symbols` and
 `signed` rather than running a second command.
 
-`review list` reports the same unsigned set in the same shape, without the policy
 and coverage fields; both derive it once, through `Workspace::status`.
-
-### `review list`
-
-Every declaration no stored event covers, with the exact text a signature would
-have to cover.
-
-```json
-{
-  "policy_signed": false,
-  "signed": 0,
-  "unsigned": [
-    {
-      "symbol": "nmp_nip29::RelayUrl",
-      "declaration": "pub struct RelayUrl {\n    pub host: String,\n    pub secure: bool,\n}"
-    },
-    {
-      "symbol": "nmp_query::query::filters::Scope",
-      "declaration": "pub enum Scope {\n    Author,\n    Everything,\n    Relays(Vec<RelayUrl>),\n}"
-    }
-  ],
-  "note": "this lists declarations no stored event covers; it checks no signature and consults no key. …"
-}
-```
-
-The human rendering prints each symbol with its declaration indented beneath it,
-which is what makes `review list` readable without `jq`.
-
-The `declaration` is the string, byte for byte, that goes in an approval event's
-`content`. It is what the review application shows and what `verify` re-renders and
-compares; there is one renderer, so what is displayed, what is signed, and what is
-checked cannot come apart.
-
-Like `status`, this checks no signature and consults no key.
-
-### `review sign`
-
-```
-symbol-gate review sign [--signer-command ARGV...]
-```
-
-Signs every declaration no stored event already covers, and the extraction policy
-if it is unsigned. Signs only what is not already covered, so running it twice is
-not running it twice.
-
-```json
-{ "symbols": 2, "policy": false, "signer_fingerprint": "npub1cqw3…" }
-```
-
-There is no `--baseline` and nothing to grandfather. A repository where nothing is
-signed is just a repository where every declaration is waiting for its first
-signature, and the first run signs them all — which is the same act as any other
-run, at a different scale.
-
-There is no `--policy-change` either. The policy is one more thing a key signs, in
-the same store, by the same rule.
-
-**Signing needs a Nostr key, and Symbol Gate never holds one.** The primary path is
-NIP-07 in the review web application — run `symbol-gate serve`. From the command
-line there is no signing path at all unless a signer command is configured, and
-`review sign` says so:
-
-```
-no signer is configured, and there is no command-line signing path without one:
-approval is signed with a Nostr key that Symbol Gate never holds. Run
-`symbol-gate serve` and sign with a NIP-07 browser extension, or configure a
-headless signer with `symbol-gate signer set --command <argv>...` and re-run.
-```
-
-`--signer-command` consumes the rest of the line, so put it last. It overrides the
-user-local configuration for this invocation only.
 
 ### `feedback`
 
@@ -527,26 +451,10 @@ The three reasons are distinct and none is interchangeable with another: never
 signed, the declaration changed since it was signed, or it was signed by a key
 nobody trusts.
 
-### `signer set --command ARGV...`
-
-Records how this user signs approvals headlessly, in user-local `signer.json`.
-`--command` consumes the rest of the line, so put it last.
-
-There is no key-path form. Symbol Gate never reads, stores, or transmits a secret
-key, so the only thing it can record is *who to ask*.
-
-```json
-{
-  "config_path": "/home/you/.local/share/symbol-gate/signer.json",
-  "signer": { "kind": "command", "argv": ["/usr/local/bin/approve-sign"], "timeout_secs": 300 }
-}
-```
-
-### `serve` and bare `review`
+### `serve`
 
 ```
 symbol-gate serve [--port PORT] [--no-open]
-symbol-gate review
 ```
 
 Both serve the review web application for this repository — `review` with no
@@ -588,31 +496,11 @@ signed events, what decides whether an approval counts lives in the repository a
 `trusted_keys`, and what a reviewer has picked but not yet signed lives in one
 browser tab for as long as that tab is open.
 
-`signer.json` has one form:
-
-```json
-{"kind": "command", "argv": ["/usr/local/bin/approve-sign"], "timeout_secs": 300}
-```
-
-There is no key-path variant, because there is no path by which Symbol Gate could
-use a secret key even if one were named.
-
-A `command` signer receives the **unsigned** Nostr event as JSON on stdin, with the
-contract version in `SYMBOL_GATE_SIGNER_CONTRACT` (currently `1`), and writes the
-signed event as JSON to stdout. It must not alter `content`, `tags`, `kind`, or
-`created_at`: the signature binds an id computed from all four, so re-serializing
-any of them invalidates it.
-
-Symbol Gate accepts only an event it can itself verify — it recomputes the id,
-checks the kind, and checks the signature against the key the event reports. A
-signer that returns something unverifiable fails with `signer_failed`, which is why
-a substituted `signer.json` cannot forge an approval.
-
 ## Repository layout
 
 ```
 .symbol-gate/
-  policy.toml                          extraction policy; signed like a declaration
+  policy.toml                          extraction policy; no signature covers it
   trusted_keys                         the keys verification accepts; one per line
   approved/events/<three-words>.json   one signed approval event per file, append-only
   approved/index.json                  symbol path → its event files, note file, open question

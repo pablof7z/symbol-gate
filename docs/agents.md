@@ -127,10 +127,10 @@ the reviewer asked for, say so in your report so the removal is not a surprise.
 
 ```sh
 symbol-gate scan            # rebuild the surface from source
-symbol-gate review list     # every declaration with no signature, and its text
+symbol-gate status --json   # every declaration with no signature, and its text
 ```
 
-`review list` prints the exact text a signature would cover, which is the direct
+`status --json` carries the exact text a signature would cover, which is the direct
 check: if your edit changed the declaration, the symbol is listed and the text
 shown is the new one. If it is not listed, your edit did not touch anything signed
 — usually because it was a body, a comment, or formatting, which is often exactly
@@ -168,14 +168,14 @@ exit code.
 | `symbol-gate feedback --json` | What was asked, and where to write each answer. |
 | `symbol-gate scan --json` | Rebuild the current surface after editing source. |
 | `symbol-gate status --json` | Count what is covered, and print the declaration text of everything that is not. |
-| `symbol-gate review list --json` | Every unsigned declaration, with the exact text. |
+| `symbol-gate status --json` | Every unsigned declaration, with the exact text. |
 
 `-C <path>` runs any of them as if from another directory.
 
 ## Commands that are not yours
 
-`review sign`, `serve`, `signer set`, and `verify` belong to the reviewer. Signing
-needs a key you do not have, and `signer set` records how the reviewer reaches it.
+`serve` and `verify` belong to the reviewer. Signing needs a key you do not have:
+it happens in the review application, through the reviewer's own extension.
 Running them on the reviewer's behalf is not something to attempt.
 
 **Never edit `.symbol-gate/trusted_keys`.** It is the list of keys whose signatures
@@ -202,7 +202,7 @@ Full table: [cli.md](cli.md#exit-codes).
 ## Reporting back
 
 When you finish, a useful report says: which symbols you changed, what you changed
-in the source, which of them now appear in `review list` and which do not, and
+in the source, which of them now appear in `status` and which do not, and
 whether anything you did was a rename — that is, a removal plus an addition the
 reviewer will see as two entries. That is what lets the reviewer confirm your work
 in one glance instead of re-deriving it.

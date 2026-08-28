@@ -127,7 +127,6 @@ export const CORE_ERROR_CODES = [
   "coverage_unsupported",
   "extraction_failed",
   "extraction_incomplete",
-  "signer_failed",
   "signature_invalid",
   "signer_untrusted",
   "trusted_key_missing",

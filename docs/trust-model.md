@@ -221,7 +221,7 @@ This is the largest limit, and it is structural rather than a defect.
 A configured extractor is an arbitrary command taken from `policy.toml` and run as
 you, in your session, with your privileges and no sandbox. Symbol Gate does not
 isolate it, and V1 does not attempt to. So `symbol-gate scan` — and every command
-that scans, which is `status`, `review list`, `review sign`, `serve`, and
+that scans, which is `status`, `serve`, and
 `verify` — is equivalent to running the repository under review.
 
 `feedback` is the exception: it reads the approval index and the note files and

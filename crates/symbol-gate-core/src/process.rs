@@ -395,7 +395,7 @@ pub(crate) mod tests {
             env: &[],
             stdin: Some(b"payload"),
             timeout_secs: 10,
-            failure_code: ErrorCode::SignerFailed,
+            failure_code: ErrorCode::ExtractionFailed,
             role: "signer",
             spawn_hint: None,
         })
@@ -417,7 +417,7 @@ pub(crate) mod tests {
             env: &[],
             stdin: None,
             timeout_secs: 1,
-            failure_code: ErrorCode::SignerFailed,
+            failure_code: ErrorCode::ExtractionFailed,
             role: "signer",
             spawn_hint: None,
         })
@@ -434,12 +434,12 @@ pub(crate) mod tests {
             env: &[],
             stdin: None,
             timeout_secs: 1,
-            failure_code: ErrorCode::SignerFailed,
+            failure_code: ErrorCode::ExtractionFailed,
             role: "signer",
             spawn_hint: None,
         })
         .unwrap_err();
-        assert_eq!(err.code, ErrorCode::SignerFailed);
+        assert_eq!(err.code, ErrorCode::ExtractionFailed);
         assert!(err.message.starts_with("cannot run signer `symbol-gate-no-such-executable`"));
     }
 }

@@ -641,7 +641,6 @@ pub fn status_for(code: ErrorCode) -> u16 {
     use ErrorCode::*;
     match code {
         InvalidArgument | Malformed => 400,
-        SignerFailed => 502,
         Io => 500,
         // Stored evidence disagrees with the current state, or the repository
         // cannot be read at all: a finding, not a fault.

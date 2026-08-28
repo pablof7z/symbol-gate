@@ -200,7 +200,6 @@ fn the_failure_envelope_carries_the_wire_code_and_the_ci_exit_code() {
         (ErrorCode::AlreadyInitialized, "already_initialized", 5),
         (ErrorCode::PolicyChanged, "policy_changed", 5),
         (ErrorCode::InvalidArgument, "invalid_argument", 1),
-        (ErrorCode::SignerFailed, "signer_failed", 1),
     ] {
         let error = Error::new(code, "something went wrong")
             .with_detail(ErrorDetail::Symbol("rust::struct:A".into()));

@@ -192,32 +192,6 @@ opens a page that shows each declaration, hands the unsigned event to the extens
 when you sign, and stores what comes back. The key never reaches the page or Symbol
 Gate. Nothing to configure: if the extension is installed, the page finds it.
 
-**An external signer command — the headless path.** For CI, or for a NIP-46 bunker.
-Record it once; it is stored in user-local state, never in the repository, because
-a signer names a way to reach the secret key and no repository should be able to
-redirect that:
-
-```sh
-symbol-gate signer set --command /usr/local/bin/approve-sign
-```
-
-`--command` consumes the rest of the line, so put it last. The command receives the
-**unsigned** Nostr event as JSON on stdin with `SYMBOL_GATE_SIGNER_CONTRACT=1` in
-its environment, and writes the signed event as JSON to stdout. It must not alter
-`content`, `tags`, `kind`, or `created_at` — the signature binds an id computed from
-all four, so re-serializing any of them invalidates it. Symbol Gate verifies the
-returned event before storing it: recomputed id, kind, and signature against the
-returned key. A signer that returns something unverifiable fails with
-`signer_failed`.
-
-Without `SYMBOL_GATE_HOME`, that configuration lives in the platform data
-directory plus `symbol-gate/`: `~/.local/share/symbol-gate` on Linux,
-`~/Library/Application Support/symbol-gate` on macOS, and `%APPDATA%\symbol-gate`
-on Windows. It is the only user-local state Symbol Gate keeps.
-
-`review sign --signer-command ARGV...` overrides the recorded configuration for one
-invocation.
-
 ### What you are signing when the prompt appears
 
 Worth being precise about, because the answer used to be "nobody can tell" and is
@@ -298,7 +272,7 @@ everywhere it is trusted.
 See what has no signature yet, and read the exact text a signature would cover:
 
 ```sh
-symbol-gate review list
+symbol-gate status
 ```
 
 **In the browser — the normal path:**
@@ -316,7 +290,7 @@ simply one with no signature yet.
 **Headless:**
 
 ```sh
-symbol-gate review sign
+symbol-gate serve
 ```
 
 This rescans first, then signs every declaration not already covered, using the
@@ -403,7 +377,7 @@ Someone changes the code. Then:
 
 ```sh
 symbol-gate status          # what is covered (compares stored events; checks no signature)
-symbol-gate review list     # the declarations with no signature, and their text
+symbol-gate status          # the declarations with no signature, and their text
 symbol-gate serve           # …or sign them in the browser
 ```
 
@@ -596,11 +570,6 @@ read from.
 
 **`trusted_key_missing`** — `.symbol-gate/trusted_keys` is absent or holds no key.
 Add the reviewer's `npub` to it and commit, as in step 7.
-
-**`policy_changed`** — the extraction policy is not covered by any stored event.
-Every `review sign` signs the policy alongside the declarations, so this normally
-means you edited the policy and have not signed since. Look at what changed, then
-sign. There is no separate flag for it.
 
 **A symbol you did not touch is listed as unsigned** — check the end of the
 message for `stored event file(s) could not be read`. A damaged file under

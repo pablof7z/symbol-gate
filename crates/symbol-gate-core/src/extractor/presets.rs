@@ -314,6 +314,7 @@ mod tests {
 
     fn policy_with(extractor: ExtractorConfig) -> Policy {
         Policy {
+            unsigned_allowance: Default::default(),
             include_test_code: false,
             reviewable: Default::default(),
             format_version: POLICY_FORMAT_VERSION,

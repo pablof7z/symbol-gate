@@ -126,6 +126,7 @@ impl Fixture {
         make_executable(&script);
 
         let policy = Policy {
+            unsigned_allowance: Default::default(),
             format_version: POLICY_FORMAT_VERSION,
             repository_id: "sg-approval-test".into(),
             normalization_version: NORMALIZATION_VERSION,

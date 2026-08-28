@@ -205,6 +205,174 @@ impl ReviewablePolicy {
     }
 }
 
+/// How much unsigned work a repository tolerates before the gate fails.
+///
+/// # A count, never a fraction
+///
+/// A percentage of the surface rewards size: signing a thousand declarations
+/// would earn a hundred free unsigned ones, so reviewing more would buy the
+/// right to review less. An absolute number means the same thing on the day it
+/// is signed and on the day the repository is ten times larger — and the day it
+/// stops meaning enough, somebody has to change it and sign that.
+///
+/// # Why it lives in the policy
+///
+/// This field is inside the policy digest, so raising the allowance is a policy
+/// change that a trusted key has to approve — the same act, and the same
+/// evidence, as widening what is reviewable at all. A tolerance a repository
+/// could raise without a signature would not be a control; it would be a
+/// suggestion, and [`crate::verify`] would have no way to tell the difference
+/// between one a human granted and one a commit granted itself.
+///
+/// # Why it expires
+///
+/// A standing allowance is a debt nobody comes back to. [`Self::expires`] is
+/// required whenever [`Self::count`] is non-zero, and past that date the
+/// allowance is zero: the repository must look at the number again and re-sign
+/// it, or return to signing everything. That re-signing is the only moment
+/// anything obliges a human to see the debt, which is why it is not optional.
+///
+/// This is the age of the *grant*, not of any particular unsigned declaration.
+/// Nothing here records when a declaration became unsigned — approval is derived
+/// and never recorded, which is the premise of [`crate::verify`] — and the only
+/// timestamps in the repository are `created_at` on stored events, which the
+/// repository writes and could set to anything. A gate that failed on
+/// repository-supplied time would be a gate the repository decides.
+///
+/// # Omitted when it is the default
+///
+/// A policy that grants nothing serializes without this section at all, so its
+/// canonical projection and digest are byte-identical to what they were before
+/// this field existed. Every policy signature already in the world stays valid;
+/// only a repository that opts in moves its digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UnsignedAllowance {
+    /// Reviewable declarations that may stand unsigned without failing `verify`.
+    #[serde(default)]
+    pub count: usize,
+    /// UTC `YYYY-MM-DD` date after which [`Self::count`] is treated as zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+}
+
+impl UnsignedAllowance {
+    /// Whether this grants nothing, which is the default and the strict gate.
+    ///
+    /// Names the condition under which the section is omitted from the canonical
+    /// projection; see the type's documentation for why that matters.
+    pub fn is_default(&self) -> bool {
+        self.count == 0 && self.expires.is_none()
+    }
+
+    /// The allowance in force on a given day: zero once the grant has expired.
+    ///
+    /// An expiry this build cannot parse counts as expired. `validate` rejects
+    /// those, so it should be unreachable — but the failure to be avoided is an
+    /// unreadable date reading as "no expiry" and granting the full count.
+    pub fn effective(&self, today: CivilDate) -> usize {
+        match &self.expires {
+            None => self.count,
+            Some(text) => match CivilDate::parse(text) {
+                Ok(expiry) if today <= expiry => self.count,
+                _ => 0,
+            },
+        }
+    }
+
+    /// Whole days until the grant expires, negative once it has.
+    pub fn days_remaining(&self, today: CivilDate) -> Option<i64> {
+        Some(CivilDate::parse(self.expires.as_deref()?).ok()?.days_since(today))
+    }
+}
+
+/// A UTC calendar date, held as days since 1970-01-01.
+///
+/// A date rather than an instant: an allowance expires on a day, everywhere. A
+/// timezone would let two machines running the same commit at the same moment
+/// disagree about whether the gate passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CivilDate(i64);
+
+impl CivilDate {
+    /// Parse an exact `YYYY-MM-DD`.
+    ///
+    /// Strict on purpose: no times, no offsets, no `2026-2-3`. One spelling
+    /// means a date inside a signed document cannot be read two ways.
+    pub fn parse(text: &str) -> Result<CivilDate> {
+        let invalid = || {
+            Error::new(
+                ErrorCode::PolicyInvalid,
+                format!("`{text}` is not a UTC calendar date; write it as YYYY-MM-DD"),
+            )
+        };
+        // Indexed as bytes throughout: slicing a `str` at fixed offsets panics
+        // when a multi-byte character straddles one.
+        let bytes = text.as_bytes();
+        if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+            return Err(invalid());
+        }
+        let year = parse_digits(&bytes[0..4]).ok_or_else(invalid)?;
+        let month = parse_digits(&bytes[5..7]).ok_or_else(invalid)?;
+        let day = parse_digits(&bytes[8..10]).ok_or_else(invalid)?;
+        if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
+            return Err(invalid());
+        }
+        Ok(CivilDate(days_from_civil(year, month, day)))
+    }
+
+    /// Today, in UTC, from the system clock.
+    ///
+    /// A clock this process cannot read is treated as far in the future, so
+    /// every allowance reads as expired. The alternative — falling back to the
+    /// epoch — would make an unreadable clock the most permissive state there
+    /// is.
+    pub fn today_utc() -> CivilDate {
+        match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(since) => CivilDate((since.as_secs() / 86_400) as i64),
+            Err(_) => CivilDate(i64::MAX / 86_400),
+        }
+    }
+
+    /// Whole days from `other` to `self`, negative when `self` is earlier.
+    pub fn days_since(self, other: CivilDate) -> i64 {
+        self.0 - other.0
+    }
+}
+
+/// A run of ASCII digits as a number, or `None` if it is anything else.
+fn parse_digits(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(bytes.iter().fold(0i64, |acc, b| acc * 10 + i64::from(b - b'0')))
+}
+
+/// Length of a proleptic Gregorian month.
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+/// Days from 1970-01-01 to a proleptic Gregorian date.
+///
+/// Howard Hinnant's `days_from_civil`, which is exact for every year in range
+/// and needs no table. The date is already known to be a real one.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let day_of_year =
+        (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let day_of_era =
+        year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
 /// The complete signed extraction policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
@@ -250,6 +418,12 @@ pub struct Policy {
     /// Signed labels, sorted by symbol key.
     #[serde(default)]
     pub labels: Vec<LabelBinding>,
+    /// How many reviewable declarations may stand unsigned without failing.
+    ///
+    /// Absent means zero, which is the gate as it has always been: every
+    /// reviewable declaration signed, or `verify` fails.
+    #[serde(default, skip_serializing_if = "UnsignedAllowance::is_default")]
+    pub unsigned_allowance: UnsignedAllowance,
 }
 
 fn default_format_version() -> u32 {
@@ -456,6 +630,48 @@ impl Policy {
                 ));
             }
         }
+        self.validate_unsigned_allowance()?;
+        Ok(())
+    }
+
+    /// Reject an allowance that would never come back for review.
+    ///
+    /// The two rejections are the same rule read from either side: an allowance
+    /// and an expiry only mean anything together. A count with no date is debt
+    /// with no end; a date with no count expires nothing and reads, in a signed
+    /// document, like a control that is doing something.
+    fn validate_unsigned_allowance(&self) -> Result<()> {
+        let allowance = &self.unsigned_allowance;
+        match &allowance.expires {
+            Some(expires) => {
+                CivilDate::parse(expires).map_err(|err| {
+                    Error::new(
+                        ErrorCode::PolicyInvalid,
+                        format!("unsigned_allowance.expires: {}", err.message),
+                    )
+                })?;
+                if allowance.count == 0 {
+                    return Err(Error::new(
+                        ErrorCode::PolicyInvalid,
+                        "unsigned_allowance sets `expires` with count = 0, which tolerates \
+                         nothing and so expires nothing; set a count or drop the date",
+                    ));
+                }
+            }
+            None if allowance.count > 0 => {
+                return Err(Error::new(
+                    ErrorCode::PolicyInvalid,
+                    format!(
+                        "unsigned_allowance.count = {} has no `expires`. An allowance with no \
+                         end is a debt nobody comes back to: give it a UTC YYYY-MM-DD date by \
+                         which this policy is re-signed or the repository returns to signing \
+                         every declaration",
+                        allowance.count
+                    ),
+                ));
+            }
+            None => {}
+        }
         Ok(())
     }
 
@@ -471,8 +687,9 @@ impl Policy {
     /// Lowercase hex SHA-256 of the canonical policy projection.
     ///
     /// Covers included paths, exclusions, source globs, symbol kinds, extractor
-    /// identities and versions, generated-code treatment, labels, and the
-    /// normalization version, so any of them changing forces reapproval.
+    /// identities and versions, generated-code treatment, labels, the unsigned
+    /// allowance, and the normalization version, so any of them changing forces
+    /// reapproval.
     pub fn digest(&self) -> Result<String> {
         digest_of(&self.clone().normalized())
     }
@@ -487,6 +704,7 @@ mod tests {
 
     fn sample() -> Policy {
         Policy {
+            unsigned_allowance: Default::default(),
             include_test_code: false,
             reviewable: Default::default(),
             format_version: POLICY_FORMAT_VERSION,
@@ -649,6 +867,98 @@ mod tests {
         let policy = sample().normalized();
         let text = toml::to_string_pretty(&policy).unwrap();
         let parsed: Policy = toml::from_str(&text).unwrap();
+        assert_eq!(policy.digest().unwrap(), parsed.normalized().digest().unwrap());
+    }
+
+    // -----------------------------------------------------------------------
+    // The unsigned-declaration allowance
+    // -----------------------------------------------------------------------
+
+    /// A policy that grants nothing must hash exactly as it did before this
+    /// field existed, or shipping the field would invalidate every policy
+    /// signature in the world.
+    #[test]
+    fn the_default_allowance_is_absent_from_the_signed_document() {
+        let document = sample().document().unwrap();
+        assert!(
+            !document.contains("unsigned_allowance"),
+            "a policy granting nothing must project as if the field did not exist:\n{document}"
+        );
+    }
+
+    /// And a policy that does grant something must move its digest, because a
+    /// widened gate is a policy change somebody has to sign.
+    #[test]
+    fn granting_an_allowance_moves_the_digest() {
+        let strict = sample();
+        let mut lenient = sample();
+        lenient.unsigned_allowance =
+            UnsignedAllowance { count: 5, expires: Some("2030-01-01".into()) };
+        assert_ne!(strict.digest().unwrap(), lenient.digest().unwrap());
+        assert!(lenient.document().unwrap().contains("unsigned_allowance"));
+    }
+
+    /// The count and the expiry only mean anything together.
+    #[test]
+    fn an_allowance_must_carry_an_expiry() {
+        let mut policy = sample();
+        policy.unsigned_allowance = UnsignedAllowance { count: 3, expires: None };
+        let err = policy.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCode::PolicyInvalid);
+        assert!(err.message.contains("no `expires`"), "{}", err.message);
+
+        let mut policy = sample();
+        policy.unsigned_allowance =
+            UnsignedAllowance { count: 0, expires: Some("2030-01-01".into()) };
+        let err = policy.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCode::PolicyInvalid);
+        assert!(err.message.contains("tolerates nothing"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_malformed_expiry_is_rejected() {
+        for bad in ["2030-1-1", "2030-01-01T00:00:00Z", "2030-02-30", "2030-13-01", "yesterday"] {
+            let mut policy = sample();
+            policy.unsigned_allowance =
+                UnsignedAllowance { count: 1, expires: Some(bad.into()) };
+            assert_eq!(
+                policy.validate().unwrap_err().code,
+                ErrorCode::PolicyInvalid,
+                "accepted expiry {bad:?}"
+            );
+        }
+    }
+
+    /// An expiry this build cannot read must not read as "no expiry". Nothing
+    /// reaches `effective` unvalidated today; the point is that if something
+    /// ever does, the unreadable case is the strict one.
+    #[test]
+    fn an_unreadable_expiry_grants_nothing() {
+        let broken = UnsignedAllowance { count: 9, expires: Some("whenever".into()) };
+        assert_eq!(broken.effective(CivilDate::today_utc()), 0);
+    }
+
+    #[test]
+    fn dates_are_ordered_across_month_and_leap_boundaries() {
+        let date = |text: &str| CivilDate::parse(text).unwrap();
+        assert!(date("2030-01-31") < date("2030-02-01"));
+        assert_eq!(date("2024-03-01").days_since(date("2024-02-28")), 2, "2024 is a leap year");
+        assert_eq!(date("2100-03-01").days_since(date("2100-02-28")), 1, "2100 is not");
+        assert_eq!(date("1970-01-01").days_since(date("1970-01-01")), 0);
+        assert_eq!(date("1970-01-02").days_since(date("1970-01-01")), 1);
+        assert!(CivilDate::parse("2024-02-29").is_ok());
+        assert!(CivilDate::parse("2100-02-29").is_err());
+    }
+
+    #[test]
+    fn an_allowance_survives_the_toml_round_trip() {
+        let mut policy = sample();
+        policy.unsigned_allowance =
+            UnsignedAllowance { count: 5, expires: Some("2030-06-01".into()) };
+        let policy = policy.normalized();
+        let text = toml::to_string_pretty(&policy).unwrap();
+        let parsed: Policy = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.unsigned_allowance, policy.unsigned_allowance);
         assert_eq!(policy.digest().unwrap(), parsed.normalized().digest().unwrap());
     }
 }

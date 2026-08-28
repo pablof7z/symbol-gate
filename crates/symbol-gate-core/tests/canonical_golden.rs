@@ -205,6 +205,7 @@ fn golden_surface() -> Surface {
 
 fn golden_policy() -> Policy {
     Policy {
+        unsigned_allowance: Default::default(),
         include_test_code: false,
         reviewable: Default::default(),
         format_version: POLICY_FORMAT_VERSION,

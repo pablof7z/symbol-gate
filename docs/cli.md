@@ -431,6 +431,8 @@ property of the model rather than a defect of this command; see
     }
   ],
   "covered_files": 8,
+  "tolerated": [],
+  "allowance": 0,
   "proof_note": "A trusted private key signed each of these declarations exactly as it now stands. This proves key possession, not that any particular person or account read them carefully. Reverting a declaration to a previously signed form makes that older signature valid again."
 }
 ```
@@ -443,6 +445,46 @@ independently of the CLI envelope.
 `<path>:<line>` it was loaded from, so an operator can see which key in the trust
 file decided the outcome. It is deliberately not a name, an email, or
 an account: a valid signature proves possession of a key.
+
+#### Tolerated unsigned declarations
+
+By default `allowance` is `0` and `tolerated` is empty: every reviewable
+declaration must be signed. A repository may sign an allowance into its policy —
+
+```toml
+[unsigned_allowance]
+count = 5
+expires = "2026-12-01"
+```
+
+— and then that many declarations nobody has reviewed yet may stand without
+failing the run. Three properties are what keep this from being a gate that is
+quietly switched off:
+
+- **It is a count, not a fraction.** A percentage would grow with the surface, so
+  signing more declarations would earn more unsigned ones.
+- **It is inside the policy digest.** Raising it moves the digest, and `verify`
+  fails with `policy_changed` (exit `5`) until a trusted key signs the new policy.
+  A repository cannot widen its own gate.
+- **It expires.** `expires` is required whenever `count` is non-zero, and past
+  that UTC date the allowance is zero — the failure names the date. Somebody has
+  to look at the number and sign it again.
+
+A signature by a key that is not trusted is never tolerated, at any allowance:
+that is bad evidence rather than a review backlog, and raising the number is not
+the fix for it.
+
+**The exit code is unchanged.** A run that spends allowance exits `0`, exactly
+like a clean one. A distinct code would turn red in every CI script that branches
+on non-zero, which is the thing the allowance exists to prevent. What a caller
+reads instead is `tolerated`, which names every symbol standing unsigned —
+`allowance` and `allowance_expires` state the ceiling and its date, and both are
+reported on every run, including runs with nothing owed, so the budget is visible
+long before it binds. A job that wants strictness checks `tolerated` is empty, or
+signs `count = 0`.
+
+Going past the allowance is an ordinary `surface_mismatch` (exit `2`), and the
+message says what the allowance was and when it expires.
 
 `proof_note` is the honest claim, shipped in the output rather than left to the
 reader — including the part nothing defends against: **reverting a declaration to a

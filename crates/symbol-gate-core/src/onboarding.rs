@@ -187,6 +187,7 @@ fn scaffold(
     extractors.sort_by(|a, b| a.id.cmp(&b.id));
 
     let policy = Policy {
+        unsigned_allowance: Default::default(),
         format_version: POLICY_FORMAT_VERSION,
         repository_id: repository_id.to_string(),
         normalization_version: NORMALIZATION_VERSION,

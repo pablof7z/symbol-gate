@@ -28,6 +28,25 @@
 //! declaration text approved once is approved wherever it appears. That is what
 //! the signature actually establishes, and claiming more would be a lie.
 //!
+//! # Tolerated debt
+//!
+//! By default every reviewable declaration must be signed. A repository may sign
+//! a [`crate::policy::UnsignedAllowance`] into its policy, and then that many
+//! *unreviewed* declarations — never one whose signature is untrusted — may
+//! stand without failing the run. Three things keep that from becoming a soft
+//! gate nobody reads:
+//!
+//! - it is a count, so it does not grow as the repository does;
+//! - it is inside the policy digest, so raising it needs a signature;
+//! - it expires, so somebody has to look at the number again and sign it.
+//!
+//! A run that spends allowance still succeeds, and still names every symbol it
+//! tolerated in [`VerificationOutcome::tolerated`]. The exit code is unchanged
+//! on purpose: the whole point of the allowance is that CI stays green, and a
+//! distinct code would turn red in every script that branches on non-zero. A
+//! caller that wants strictness reads `tolerated` — or signs `count = 0`, which
+//! is the default.
+//!
 //! # Rollback
 //!
 //! Reverting a declaration to any previously signed form makes that older
@@ -42,7 +61,7 @@ use serde::{Deserialize, Serialize};
 use crate::approval::{ApprovalStore, StoredApproval};
 use crate::declaration::{declaration_in, hosts_member, symbol_path};
 use crate::error::{Error, ErrorCode, ErrorDetail, Result};
-use crate::policy::{Policy, ReviewablePolicy};
+use crate::policy::{CivilDate, Policy, ReviewablePolicy, UnsignedAllowance};
 use crate::signing::{SignatureCheck, TrustedKeys};
 use crate::store::RepoPaths;
 use crate::surface::Surface;
@@ -72,6 +91,25 @@ pub struct VerificationOutcome {
     pub signers: Vec<SignatureCheck>,
     /// Number of in-scope source files that were classified and indexed.
     pub covered_files: usize,
+    /// Reviewable declarations standing unsigned within the policy's allowance.
+    ///
+    /// Empty under the default policy. Non-empty is a run that passed while
+    /// carrying debt, and every one of these is named rather than counted: a
+    /// number nobody can act on becomes a number nobody reads.
+    #[serde(default)]
+    pub tolerated: Vec<UnapprovedSymbol>,
+    /// The allowance in force for this run, after any expiry.
+    ///
+    /// Reported on success as well as failure, so the budget is visible on every
+    /// run long before it binds. `0` is the strict gate.
+    #[serde(default)]
+    pub allowance: usize,
+    /// The date the policy's allowance expires, when it sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowance_expires: Option<String>,
+    /// Whole days until that date, negative once it has passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowance_expires_in_days: Option<i64>,
     /// Honest statement of what the signatures do and do not prove.
     pub proof_note: String,
 }
@@ -104,6 +142,21 @@ pub enum UnapprovedReason {
 }
 
 impl UnapprovedReason {
+    /// Whether the policy's unsigned allowance is allowed to cover this.
+    ///
+    /// Only work nobody has reviewed yet. [`UnapprovedReason::UntrustedSigner`]
+    /// means somebody did sign this exact declaration, with a key the repository
+    /// does not trust — a statement about the evidence, not about a backlog.
+    /// Letting an allowance meant for unreviewed code absorb a rejected key
+    /// would turn "we owe five reviews" into "five bad signatures are fine", and
+    /// those are not the same debt.
+    pub fn is_tolerable(self) -> bool {
+        matches!(
+            self,
+            UnapprovedReason::NeverSigned | UnapprovedReason::DeclarationChanged
+        )
+    }
+
     /// One line a reader can act on.
     pub fn describe(self) -> &'static str {
         match self {
@@ -234,8 +287,19 @@ pub fn verify(paths: &RepoPaths) -> Result<VerificationOutcome> {
         }
     }
 
-    if !unapproved.is_empty() {
-        return Err(unapproved_error(&unapproved, approved, &store));
+    // 8. What the signed policy tolerates. Zero unless a trusted key approved a
+    //    dated allowance, in which case that many unreviewed declarations may
+    //    stand without failing the run — and are named in the outcome, so the
+    //    debt is on every run's output long before it binds.
+    let report = AllowanceReport::assess(&policy.unsigned_allowance, &unapproved);
+    let (tolerated, blocking): (Vec<UnapprovedSymbol>, Vec<UnapprovedSymbol>) =
+        unapproved.into_iter().partition(|entry| entry.reason.is_tolerable());
+
+    if !blocking.is_empty() || tolerated.len() > report.effective {
+        let mut all = tolerated;
+        all.extend(blocking);
+        all.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+        return Err(unapproved_error(&all, approved, &store, &report));
     }
 
     Ok(VerificationOutcome {
@@ -247,8 +311,82 @@ pub fn verify(paths: &RepoPaths) -> Result<VerificationOutcome> {
         // key fingerprints and claims nothing about who held them.
         signers,
         covered_files: scan_result.coverage.files.len(),
+        tolerated,
+        allowance: report.effective,
+        allowance_expires: report.expires,
+        allowance_expires_in_days: report.expires_in_days,
         proof_note: PROOF_NOTE.to_string(),
     })
+}
+
+/// What the signed policy tolerates, and how much of it this run needs.
+///
+/// Assembled once so the success path and the failure message answer from the
+/// same numbers. Everything here is derived from the policy and the day; nothing
+/// in the repository outside the signed policy contributes.
+struct AllowanceReport {
+    /// In force today, after expiry: what `tolerated` is compared against.
+    effective: usize,
+    /// What the policy grants before expiry is considered.
+    granted: usize,
+    /// Unsigned declarations an allowance could cover.
+    tolerable: usize,
+    /// Unsigned declarations no allowance covers, because the evidence is bad.
+    blocking: usize,
+    /// The policy's expiry date, when it sets one.
+    expires: Option<String>,
+    /// Whole days until that date, negative once it has passed.
+    expires_in_days: Option<i64>,
+}
+
+impl AllowanceReport {
+    fn assess(allowance: &UnsignedAllowance, unapproved: &[UnapprovedSymbol]) -> AllowanceReport {
+        let today = CivilDate::today_utc();
+        let tolerable = unapproved.iter().filter(|entry| entry.reason.is_tolerable()).count();
+        AllowanceReport {
+            effective: allowance.effective(today),
+            granted: allowance.count,
+            tolerable,
+            blocking: unapproved.len() - tolerable,
+            expires: allowance.expires.clone(),
+            expires_in_days: allowance.days_remaining(today),
+        }
+    }
+
+    /// Whether the policy granted an allowance that the calendar has since taken away.
+    fn expired(&self) -> bool {
+        self.granted > 0 && self.effective == 0
+    }
+
+    /// The sentence explaining the allowance, when there is one to explain.
+    fn sentence(&self) -> Option<String> {
+        let mut sentence = if self.expired() {
+            format!(
+                ". The signed policy's allowance of {} unsigned declaration(s) expired on {}, \
+                 so none is tolerated",
+                self.granted,
+                self.expires.as_deref().unwrap_or("its expiry date"),
+            )
+        } else if self.effective > 0 {
+            format!(
+                ". The signed policy tolerates {} unsigned declaration(s) until {}, and {} \
+                 stand unsigned",
+                self.effective,
+                self.expires.as_deref().unwrap_or("its expiry date"),
+                self.tolerable,
+            )
+        } else {
+            String::new()
+        };
+        if self.blocking > 0 && (self.effective > 0 || self.expired()) {
+            sentence.push_str(&format!(
+                ". {} of these are signed by a key that is not trusted, which no allowance \
+                 covers",
+                self.blocking
+            ));
+        }
+        (!sentence.is_empty()).then_some(sentence)
+    }
 }
 
 /// Every symbol a human is expected to approve on its own.
@@ -348,6 +486,7 @@ fn unapproved_error(
     unapproved: &[UnapprovedSymbol],
     approved: usize,
     store: &ApprovalStore,
+    allowance: &AllowanceReport,
 ) -> Error {
     let shown: Vec<&UnapprovedSymbol> = unapproved.iter().take(MAX_UNAPPROVED_DETAILS).collect();
     let elided = unapproved.len().saturating_sub(shown.len());
@@ -364,6 +503,9 @@ fn unapproved_error(
     );
     if elided > 0 {
         message.push_str(&format!("; and {elided} more"));
+    }
+    if let Some(sentence) = allowance.sentence() {
+        message.push_str(&sentence);
     }
     if !store.unreadable().is_empty() {
         // Worth saying: a damaged event file is a plausible explanation for a
@@ -590,9 +732,126 @@ mod tests {
                 reason: UnapprovedReason::NeverSigned,
             })
             .collect();
-        let err = unapproved_error(&many, 3, &store);
+        let err = unapproved_error(&many, 3, &store, &report(&UnsignedAllowance::default(), &many));
         assert_eq!(err.code, ErrorCode::SurfaceMismatch);
         assert!(err.message.contains("and 10 more"), "{}", err.message);
         assert_eq!(err.details.len(), MAX_UNAPPROVED_DETAILS);
+    }
+
+    // -----------------------------------------------------------------------
+    // The signed unsigned-declaration allowance
+    // -----------------------------------------------------------------------
+
+    fn report(allowance: &UnsignedAllowance, unapproved: &[UnapprovedSymbol]) -> AllowanceReport {
+        AllowanceReport::assess(allowance, unapproved)
+    }
+
+    fn unsigned(name: &str, reason: UnapprovedReason) -> UnapprovedSymbol {
+        UnapprovedSymbol { symbol: name.into(), reason }
+    }
+
+    /// A dated grant expiring `days` from today, as a policy would spell it.
+    fn allowance(count: usize, days: i64) -> UnsignedAllowance {
+        UnsignedAllowance { count, expires: Some(date_offset(days)) }
+    }
+
+    /// `YYYY-MM-DD` for the day `offset` days from today.
+    ///
+    /// The independent inverse of what `CivilDate::parse` computes — Hinnant's
+    /// `civil_from_days` against his `days_from_civil` — so a test asking for
+    /// "yesterday" cannot pass by making the same arithmetic mistake twice.
+    fn date_offset(offset: i64) -> String {
+        let epoch = CivilDate::parse("1970-01-01").expect("the epoch parses");
+        let z = CivilDate::today_utc().days_since(epoch) + offset + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let year = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = year + i64::from(month <= 2);
+        format!("{year:04}-{month:02}-{day:02}")
+    }
+
+    /// The default policy tolerates nothing, which is the gate as it was.
+    #[test]
+    fn the_default_allowance_tolerates_nothing() {
+        let none = UnsignedAllowance::default();
+        assert_eq!(none.effective(CivilDate::today_utc()), 0);
+        assert!(none.is_default());
+    }
+
+    /// A live grant covers unreviewed work up to its count and no further.
+    #[test]
+    fn a_live_allowance_covers_up_to_its_count() {
+        let granted = allowance(2, 30);
+        assert_eq!(granted.effective(CivilDate::today_utc()), 2);
+        assert_eq!(granted.days_remaining(CivilDate::today_utc()), Some(30));
+    }
+
+    /// The last day of the grant is still inside it; the next is not.
+    #[test]
+    fn the_grant_lapses_the_day_after_it_expires() {
+        assert_eq!(allowance(5, 0).effective(CivilDate::today_utc()), 5);
+        assert_eq!(allowance(5, -1).effective(CivilDate::today_utc()), 0);
+    }
+
+    /// A declaration signed by an untrusted key is bad evidence, not a backlog,
+    /// so no allowance may absorb it.
+    #[test]
+    fn an_untrusted_signature_is_never_tolerable() {
+        assert!(UnapprovedReason::NeverSigned.is_tolerable());
+        assert!(UnapprovedReason::DeclarationChanged.is_tolerable());
+        assert!(!UnapprovedReason::UntrustedSigner.is_tolerable());
+    }
+
+    /// The failure says what the allowance was and how far past it the run is,
+    /// so the reader is not left to work out why a tolerance did not apply.
+    #[test]
+    fn the_failure_reports_the_allowance_it_exceeded() {
+        let many: Vec<UnapprovedSymbol> = (0..7)
+            .map(|i| unsigned(&format!("a::S{i}"), UnapprovedReason::NeverSigned))
+            .collect();
+        let granted = allowance(5, 30);
+        let err = unapproved_error(&many, 0, &ApprovalStore::default(), &report(&granted, &many));
+        assert!(err.message.contains("tolerates 5"), "{}", err.message);
+        assert!(err.message.contains("7 stand unsigned"), "{}", err.message);
+        assert!(
+            err.message.contains(granted.expires.as_deref().unwrap()),
+            "the expiry date is what the reader has to act on: {}",
+            err.message
+        );
+    }
+
+    /// An expired grant fails with the date, not with silence: "you had five
+    /// until March" is a different instruction from "you never had any".
+    #[test]
+    fn an_expired_allowance_says_so_in_the_failure() {
+        let one = vec![unsigned("a::S", UnapprovedReason::NeverSigned)];
+        let granted = allowance(5, -1);
+        let err = unapproved_error(&one, 0, &ApprovalStore::default(), &report(&granted, &one));
+        assert!(err.message.contains("expired on"), "{}", err.message);
+        assert!(err.message.contains("none is tolerated"), "{}", err.message);
+    }
+
+    /// A run with an allowance and nothing untrusted says nothing extra.
+    #[test]
+    fn no_allowance_adds_no_sentence() {
+        let one = vec![unsigned("a::S", UnapprovedReason::NeverSigned)];
+        assert_eq!(report(&UnsignedAllowance::default(), &one).sentence(), None);
+    }
+
+    /// Untrusted signatures are called out separately, because raising the
+    /// allowance is not the fix for them.
+    #[test]
+    fn the_failure_separates_bad_evidence_from_backlog() {
+        let mixed = vec![
+            unsigned("a::S", UnapprovedReason::NeverSigned),
+            unsigned("a::T", UnapprovedReason::UntrustedSigner),
+        ];
+        let sentence = report(&allowance(5, 30), &mixed).sentence().expect("a sentence");
+        assert!(sentence.contains("no allowance covers"), "{sentence}");
     }
 }

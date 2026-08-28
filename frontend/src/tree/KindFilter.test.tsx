@@ -138,3 +138,43 @@ describe("accessibility", () => {
     expect(await axe(container)).toHaveNoViolations();
   });
 });
+
+describe("hide-signed", () => {
+  it("renders no 'Signed' section at all when no handler is given", async () => {
+    render(<Controlled />);
+    await open();
+    expect(screen.queryByRole("checkbox", { name: /hide signed/i })).toBeNull();
+  });
+
+  it("reflects the hideSigned prop and reports the toggle", async () => {
+    const onHideSignedChange = vi.fn();
+    render(
+      <KindFilter
+        kinds={KINDS}
+        value={null}
+        onChange={vi.fn()}
+        hideSigned={false}
+        onHideSignedChange={onHideSignedChange}
+      />,
+    );
+    const user = await open();
+    const box = screen.getByRole("checkbox", { name: /hide signed/i });
+    expect(box).not.toBeChecked();
+
+    await user.click(box);
+    expect(onHideSignedChange).toHaveBeenCalledWith(true);
+  });
+
+  it("names the trigger as active when hideSigned is true, with no other filter set", () => {
+    render(
+      <KindFilter
+        kinds={KINDS}
+        value={null}
+        onChange={vi.fn()}
+        hideSigned={true}
+        onHideSignedChange={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /filter active/i })).toBeInTheDocument();
+  });
+});

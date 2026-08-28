@@ -37,6 +37,7 @@ import {
   useSessionLifecycle,
   useSessionPhase,
 } from "@/state/session";
+import { useApplyTheme, useTheme } from "@/state/theme";
 import { filterFromHiddenKinds, hiddenKindsFor, KindFilter, kindsPresent, SymbolTree } from "@/tree";
 
 import { BlockingState } from "./shell/BlockingState";
@@ -44,6 +45,7 @@ import { Header } from "./shell/Header";
 import { QuestionComposer } from "./shell/QuestionComposer";
 import type { QuestionComposerHandle } from "./shell/QuestionComposer";
 import { SignButton, reportSignOutcome } from "./shell/SignButton";
+import { ThemeToggle } from "./shell/ThemeToggle";
 import { Toaster } from "./shell/Toaster";
 import { useShortcuts } from "./shell/useShortcuts";
 
@@ -59,6 +61,9 @@ export function App({ store = sessionStore }: AppProps = {}) {
   // mounted. A `session` event or a stream reconnect refetches everything.
   useSessionLifecycle(store);
   const phase = useSessionPhase(store);
+  // Mounted here, above every phase, so a loading or blocked screen respects
+  // an explicit theme override too — not only the shell the tree lives in.
+  useApplyTheme();
 
   switch (phase.kind) {
     case "loading":
@@ -150,6 +155,23 @@ function ReviewShell({ store }: { store: SessionStore }) {
     },
     [repositoryId, kinds, kindFilters, setKindFilters],
   );
+
+  // Whether rows a stored signature already covers are hidden. The same
+  // per-repository persistence as the kind filter above, and the same reason:
+  // two repositories reviewed in two tabs must not share one reviewer's choice.
+  const [hideSignedByRepository, setHideSignedByRepository] =
+    usePreference("hideSignedByRepository");
+  const hideSigned =
+    repositoryId === null ? false : (hideSignedByRepository[repositoryId] ?? false);
+  const setHideSigned = useCallback(
+    (next: boolean) => {
+      if (repositoryId === null) return;
+      setHideSignedByRepository({ ...hideSignedByRepository, [repositoryId]: next });
+    },
+    [repositoryId, hideSignedByRepository, setHideSignedByRepository],
+  );
+
+  const [theme, setTheme] = useTheme();
 
   const placeCursor = useCallback(
     (key: string) => {
@@ -279,9 +301,12 @@ function ReviewShell({ store }: { store: SessionStore }) {
             kinds={kinds}
             value={kindFilter}
             onChange={setKindFilter}
+            hideSigned={hideSigned}
+            onHideSignedChange={setHideSigned}
             className="h-8 w-8"
           />
         }
+        themeToggle={<ThemeToggle theme={theme} onChange={setTheme} />}
       />
 
       {/*
@@ -308,6 +333,7 @@ function ReviewShell({ store }: { store: SessionStore }) {
               onNavigateToType={navigate}
               kindFilter={kindFilter}
               reviewPolicy={index.session.policy.review}
+              hideSigned={hideSigned}
             />
           }
           inspector={

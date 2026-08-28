@@ -3,11 +3,14 @@
  *
  * ## What may live here
  *
- * Exactly three things, and the allow-list below is the enforcement:
+ * Exactly five things, and the allow-list below is the enforcement:
  *
  * - `splitWidthPercent` — the desktop panel divider position;
  * - `collapsedKeys` — which tree branches the reviewer collapsed;
- * - `kindFilters` — the tree's kind filter, one entry per repository id.
+ * - `kindFilters` — the tree's kind filter, one entry per repository id;
+ * - `hideSignedByRepository` — whether signed rows are hidden, one entry per
+ *   repository id;
+ * - `theme` — light, dark, or the operating system's own preference.
  *
  * ## What may never live here
  *
@@ -34,6 +37,15 @@ import { useCallback, useSyncExternalStore } from "react";
 /** The single `localStorage` key. One JSON blob, one read, one write. */
 const STORAGE_KEY = "symbol-gate.preferences";
 
+/**
+ * `"system"` follows `prefers-color-scheme` and needs no override class;
+ * `"light"` / `"dark"` opt out of the system preference explicitly. See
+ * `src/state/theme.ts` for how a value here becomes a class on `<html>`.
+ */
+export type Theme = "system" | "light" | "dark";
+
+const THEMES: readonly Theme[] = ["system", "light", "dark"];
+
 /** Everything the application is permitted to remember between sessions. */
 export interface Preferences {
   /** Width of the tree pane as a percentage of the split. */
@@ -49,6 +61,14 @@ export interface Preferences {
    * array, has no filter applied.
    */
   kindFilters: Record<string, string[]>;
+  /**
+   * Whether rows a stored signature already covers are hidden, keyed by
+   * `session.repository.id` — see `kindFilters` above for why per-repository.
+   * A repository with no entry shows signed rows, the same as `false`.
+   */
+  hideSignedByRepository: Record<string, boolean>;
+  /** Light, dark, or the operating system's own preference. */
+  theme: Theme;
 }
 
 /** The allow-list, at runtime. Anything not named here is rejected. */
@@ -56,6 +76,8 @@ export const PREFERENCE_KEYS = [
   "splitWidthPercent",
   "collapsedKeys",
   "kindFilters",
+  "hideSignedByRepository",
+  "theme",
 ] as const;
 
 /** A key that may be stored. */
@@ -66,6 +88,8 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   splitWidthPercent: 62,
   collapsedKeys: [],
   kindFilters: {},
+  hideSignedByRepository: {},
+  theme: "system",
 });
 
 /**
@@ -182,6 +206,27 @@ function loadFromStorage(): Partial<Preferences> {
       );
     }
     out.kindFilters = byRepository;
+  }
+
+  const hideSignedByRepository = record["hideSignedByRepository"];
+  if (
+    typeof hideSignedByRepository === "object" &&
+    hideSignedByRepository !== null &&
+    !Array.isArray(hideSignedByRepository)
+  ) {
+    const byRepository: Record<string, boolean> = {};
+    for (const [repositoryId, hidden] of Object.entries(
+      hideSignedByRepository as Record<string, unknown>,
+    )) {
+      if (typeof hidden !== "boolean") continue;
+      byRepository[repositoryId] = hidden;
+    }
+    out.hideSignedByRepository = byRepository;
+  }
+
+  const theme = record["theme"];
+  if (typeof theme === "string" && (THEMES as readonly string[]).includes(theme)) {
+    out.theme = theme as Theme;
   }
 
   return out;

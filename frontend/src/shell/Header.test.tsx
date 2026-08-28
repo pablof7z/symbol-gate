@@ -96,3 +96,23 @@ describe("with a filter", () => {
     expect(buttons[1]).toHaveAccessibleName(SEARCH_TRIGGER_LABEL);
   });
 });
+
+describe("with a theme toggle", () => {
+  it("places it between the filter and search", () => {
+    render(
+      <Header
+        displayName="nostr-mesh-protocol"
+        onOpenSearch={() => {}}
+        filter={<button type="button">Filter by kind</button>}
+        themeToggle={<button type="button">Theme: system</button>}
+      />,
+    );
+
+    const banner = screen.getByRole("banner");
+    const buttons = banner.querySelectorAll("button");
+    expect(buttons).toHaveLength(3);
+    expect(buttons[0]).toHaveTextContent("Filter by kind");
+    expect(buttons[1]).toHaveTextContent("Theme: system");
+    expect(buttons[2]).toHaveAccessibleName(SEARCH_TRIGGER_LABEL);
+  });
+});

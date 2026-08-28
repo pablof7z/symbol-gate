@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-sign/
 .vite/
 *.tsbuildinfo
 e2e/.artifacts/

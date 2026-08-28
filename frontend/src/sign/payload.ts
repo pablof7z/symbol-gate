@@ -1,0 +1,197 @@
+/**
+ * Reading the unsigned declarations out of a pull request's sticky comment.
+ *
+ * The input is a Markdown comment body fetched from GitHub's public API. It is
+ * **text anyone with write access to the repository can edit**, and this module
+ * treats it that way: it parses, it refuses, and it never repairs. Every
+ * failure is a value with a sentence in it, because a reviewer who is shown
+ * nothing cannot tell a pull request with no unsigned declarations from a page
+ * that failed to read one.
+ *
+ * # Why reading untrusted text is safe here
+ *
+ * Nothing downstream believes it. The declaration text becomes a Nostr event's
+ * `content` verbatim, and `symbol-gate verify` re-derives every declaration
+ * from source and compares byte for byte against a key named outside the
+ * repository. A signature over text somebody doctored matches no declaration:
+ * the symbol stays unapproved and the gate stays red. So the worst a tampered
+ * comment achieves is wasting a reviewer's signature on text that approves
+ * nothing — visible, not silent, and not a path to approval.
+ *
+ * What this module must therefore get right is narrow and total: the bytes it
+ * reports are exactly the bytes that were in the comment. It does not trim
+ * them, does not normalize line endings, and does not re-serialize them.
+ */
+
+import type { CommentView } from "@/api/github";
+
+/**
+ * The hidden marker the workflow writes into its sticky comment.
+ *
+ * Shared with the job that emits the comment. It is an HTML comment, so it is
+ * invisible in the rendered thread and survives GitHub's Markdown untouched.
+ * Finding the comment by marker rather than by author or position means a
+ * thread with a hundred other comments in it costs nothing.
+ */
+export const COMMENT_MARKER = "<!-- symbol-gate:unsigned:v1 -->";
+
+/** The payload schema this page can read. A newer one is refused, not guessed at. */
+export const PAYLOAD_SCHEMA_VERSION = 1;
+
+/** One declaration a reviewer has not signed yet. */
+export interface UnsignedDeclaration {
+  /** The readable symbol path. Becomes the event's `["symbol", …]` tag. */
+  symbol: string;
+  /** The declaration, verbatim. Becomes the event's `content`, unmodified. */
+  declaration: string;
+}
+
+/** Everything the sticky comment carries. */
+export interface UnsignedPayload {
+  /** The repository the comment was written for, when it named one. */
+  repository: string | null;
+  /** The commit the declarations were extracted from, when it named one. */
+  commit: string | null;
+  /** The declarations, in the order the comment listed them. */
+  declarations: UnsignedDeclaration[];
+}
+
+/** What reading a comment body produced. */
+export type PayloadResult =
+  | { kind: "payload"; payload: UnsignedPayload }
+  /** The body is not something this page can read, and here is why in one line. */
+  | { kind: "unreadable"; message: string };
+
+/** Whether a comment body carries the marker. */
+export function hasMarker(body: string): boolean {
+  return body.includes(COMMENT_MARKER);
+}
+
+/**
+ * The marked comment to read, of however many there are.
+ *
+ * A sticky comment is edited in place, so there should be exactly one. If a
+ * thread somehow holds several — a workflow that ran under two configurations,
+ * a comment somebody copied — the most recently edited one is the one that
+ * describes the commit now, and picking it deterministically beats picking
+ * whichever GitHub happened to list first.
+ */
+export function newestMarkedComment(comments: readonly CommentView[]): CommentView | null {
+  let best: CommentView | null = null;
+  for (const comment of comments) {
+    if (!hasMarker(comment.body)) continue;
+    if (best === null || comment.updatedAt > best.updatedAt) best = comment;
+  }
+  return best;
+}
+
+/**
+ * Read the payload out of one comment body.
+ *
+ * Refuses the whole comment rather than reading part of it. A payload with one
+ * malformed entry is a payload nobody can say is complete, and signing the
+ * entries that happened to parse would silently narrow what the reviewer
+ * thought they were looking at.
+ */
+export function readPayload(body: string): PayloadResult {
+  const block = findPayloadBlock(body);
+  if (block === null) {
+    return {
+      kind: "unreadable",
+      message: "The comment carries the Symbol Gate marker but no symbol-gate JSON block.",
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(block);
+  } catch {
+    return { kind: "unreadable", message: "The comment's symbol-gate block is not valid JSON." };
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { kind: "unreadable", message: "The comment's symbol-gate block is not a JSON object." };
+  }
+  const record = parsed as Record<string, unknown>;
+
+  const version = record["schema_version"];
+  if (version !== PAYLOAD_SCHEMA_VERSION) {
+    return {
+      kind: "unreadable",
+      message:
+        typeof version === "number"
+          ? `This comment was written for payload schema ${version}; this page reads ${PAYLOAD_SCHEMA_VERSION}.`
+          : "The comment's symbol-gate block names no payload schema version.",
+    };
+  }
+
+  const entries = record["unsigned"];
+  if (!Array.isArray(entries)) {
+    return { kind: "unreadable", message: "The comment's symbol-gate block lists no declarations." };
+  }
+
+  const declarations: UnsignedDeclaration[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const declaration = readDeclaration(entry);
+    if (declaration === null) {
+      return {
+        kind: "unreadable",
+        message: "The comment lists an entry with no symbol path or no declaration text.",
+      };
+    }
+    if (seen.has(declaration.symbol)) {
+      // One symbol path with two declarations makes "sign this symbol"
+      // ambiguous, and `verify` refuses a surface with a collision in it too.
+      return {
+        kind: "unreadable",
+        message: "The comment lists the same symbol path twice.",
+      };
+    }
+    seen.add(declaration.symbol);
+    declarations.push(declaration);
+  }
+
+  return {
+    kind: "payload",
+    payload: {
+      repository: optionalString(record["repository"]),
+      commit: optionalString(record["commit"]),
+      declarations,
+    },
+  };
+}
+
+/**
+ * The contents of the fenced block carrying the payload.
+ *
+ * Matched on the info string rather than on position, so the comment may say
+ * whatever it likes above and below it. A fence written with more than three
+ * backticks is honoured, because GitHub honours it and a payload containing a
+ * fence of its own would need one.
+ */
+function findPayloadBlock(body: string): string | null {
+  const fence = /(^|\n)(`{3,})([^\n]*)\n([\s\S]*?)\n\2[ \t]*(?=\n|$)/g;
+  for (const match of body.matchAll(fence)) {
+    const info = (match[3] ?? "").trim().split(/\s+/);
+    if (info.includes("symbol-gate")) return match[4] ?? null;
+  }
+  return null;
+}
+
+/** One entry, or `null` if it is not one. */
+function readDeclaration(entry: unknown): UnsignedDeclaration | null {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return null;
+  const record = entry as Record<string, unknown>;
+  const symbol = record["symbol"];
+  const declaration = record["declaration"];
+  if (typeof symbol !== "string" || symbol.trim() === "") return null;
+  // An empty declaration is refused: there would be nothing on screen for the
+  // reviewer to read, and a signature over "" is a signature over nothing.
+  if (typeof declaration !== "string" || declaration === "") return null;
+  return { symbol, declaration };
+}
+
+/** A string field, or `null` when absent or of the wrong type. */
+function optionalString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() !== "" ? value : null;
+}

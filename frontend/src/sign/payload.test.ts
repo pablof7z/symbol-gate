@@ -1,0 +1,179 @@
+/**
+ * Reading the sticky comment.
+ *
+ * The input is text anyone with write access to the repository can edit, so
+ * every test here is one of two shapes: the bytes came through untouched, or
+ * the whole payload was refused with a sentence saying why. There is no third
+ * shape — no repair, no partial read, no "close enough". A payload that is
+ * partly readable is a payload nobody can say is complete, and signing the half
+ * that parsed would silently narrow what the reviewer thought they saw.
+ */
+
+import { describe, expect, it } from "vitest";
+
+import type { CommentView } from "@/api/github";
+
+import { COMMENT_MARKER, hasMarker, newestMarkedComment, readPayload } from "./payload";
+
+const DECLARATION = "pub struct RelayUrl {\n    pub host: String,\n    pub secure: bool,\n}";
+const SYMBOL = "nmp_nip29::RelayUrl";
+
+/** A comment body carrying `payload` in the block this page reads. */
+function comment(payload: unknown, before = "Two declarations need a signature.\n\n"): string {
+  return `${COMMENT_MARKER}\n\n${before}\`\`\`json symbol-gate\n${JSON.stringify(payload, null, 2)}\n\`\`\`\n\nOpen the signing page.\n`;
+}
+
+/** A well-formed payload. */
+function payload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    schema_version: 1,
+    repository: "https://github.com/acme/widgets",
+    commit: "8f14e45fceea167a5a36dedd4bea2543f7b3a8c1",
+    unsigned: [{ symbol: SYMBOL, declaration: DECLARATION }],
+    ...overrides,
+  };
+}
+
+/** One GitHub comment. */
+function view(body: string, updatedAt: string, id = 1): CommentView {
+  return { id, body, updatedAt };
+}
+
+describe("finding the comment", () => {
+  it("recognises the marker and ignores every other comment", () => {
+    expect(hasMarker(`${COMMENT_MARKER}\nbody`)).toBe(true);
+    expect(hasMarker("looks helpful but is not the marker")).toBe(false);
+  });
+
+  it("takes the most recently edited marked comment when a thread holds several", () => {
+    const chosen = newestMarkedComment([
+      view("plain chatter", "2026-03-03T00:00:00Z", 1),
+      view(comment(payload()), "2026-01-01T00:00:00Z", 2),
+      view(comment(payload()), "2026-02-02T00:00:00Z", 3),
+    ]);
+    expect(chosen?.id).toBe(3);
+  });
+
+  it("finds none when nothing carries the marker", () => {
+    expect(newestMarkedComment([view("chatter", "2026-01-01T00:00:00Z")])).toBeNull();
+  });
+});
+
+describe("reading the payload", () => {
+  it("returns the declaration bytes exactly as the comment carried them", () => {
+    const result = readPayload(comment(payload()));
+
+    expect(result.kind).toBe("payload");
+    if (result.kind !== "payload") return;
+    expect(result.payload.declarations).toEqual([{ symbol: SYMBOL, declaration: DECLARATION }]);
+    // Byte for byte: a trimmed or re-wrapped declaration is a signature over
+    // text that matches no source, and the reviewer would never see the
+    // difference on screen.
+    expect(result.payload.declarations[0]?.declaration).toBe(DECLARATION);
+  });
+
+  it("keeps the repository and commit when the comment named them, and tolerates neither", () => {
+    const named = readPayload(comment(payload()));
+    expect(named.kind === "payload" && named.payload.commit).toBe(
+      "8f14e45fceea167a5a36dedd4bea2543f7b3a8c1",
+    );
+
+    const bare = readPayload(comment(payload({ repository: undefined, commit: undefined })));
+    expect(bare.kind).toBe("payload");
+    if (bare.kind !== "payload") return;
+    expect(bare.payload.repository).toBeNull();
+    expect(bare.payload.commit).toBeNull();
+  });
+
+  it("reads a payload that contains a fence of its own, written with a longer fence", () => {
+    const inner = "/// ```\n/// let url = parse(text)?;\n/// ```\npub fn parse() {}";
+    const body = `${COMMENT_MARKER}\n\n\`\`\`\`json symbol-gate\n${JSON.stringify(
+      payload({ unsigned: [{ symbol: SYMBOL, declaration: inner }] }),
+    )}\n\`\`\`\`\n`;
+
+    const result = readPayload(body);
+
+    expect(result.kind === "payload" && result.payload.declarations[0]?.declaration).toBe(inner);
+  });
+
+  it("reads an empty list as an empty list, not as a failure", () => {
+    const result = readPayload(comment(payload({ unsigned: [] })));
+    expect(result.kind === "payload" && result.payload.declarations).toEqual([]);
+  });
+});
+
+describe("what it refuses", () => {
+  /** Every refusal says something; a blank message would be a silent failure. */
+  function refusal(body: string): string {
+    const result = readPayload(body);
+    expect(result.kind).toBe("unreadable");
+    if (result.kind !== "unreadable") return "";
+    expect(result.message.trim()).not.toBe("");
+    return result.message;
+  }
+
+  it("refuses a marked comment with no payload block", () => {
+    expect(refusal(`${COMMENT_MARKER}\n\nSomebody deleted the block.\n`)).toContain("no symbol-gate");
+  });
+
+  it("refuses a block that is not JSON", () => {
+    expect(
+      refusal(`${COMMENT_MARKER}\n\n\`\`\`json symbol-gate\n{ not json at all\n\`\`\`\n`),
+    ).toContain("not valid JSON");
+  });
+
+  it("refuses a block that is JSON but not an object", () => {
+    expect(refusal(`${COMMENT_MARKER}\n\n\`\`\`json symbol-gate\n[1, 2, 3]\n\`\`\`\n`)).toContain(
+      "not a JSON object",
+    );
+  });
+
+  it("refuses a schema version it does not know, and says which", () => {
+    expect(refusal(comment(payload({ schema_version: 2 })))).toContain("schema 2");
+    expect(refusal(comment(payload({ schema_version: undefined })))).toContain("no payload schema");
+  });
+
+  it("refuses a payload whose declaration list is not a list", () => {
+    expect(refusal(comment(payload({ unsigned: { symbol: SYMBOL } })))).toContain(
+      "lists no declarations",
+    );
+  });
+
+  it("refuses the whole payload for one malformed entry", () => {
+    const message = refusal(
+      comment(
+        payload({
+          unsigned: [
+            { symbol: SYMBOL, declaration: DECLARATION },
+            { symbol: "nmp_nip29::parse" },
+          ],
+        }),
+      ),
+    );
+    expect(message).toContain("no symbol path or no declaration");
+  });
+
+  it("refuses an entry whose declaration is empty, because there is nothing to read", () => {
+    refusal(comment(payload({ unsigned: [{ symbol: SYMBOL, declaration: "" }] })));
+  });
+
+  it("refuses one symbol path carrying two declarations", () => {
+    expect(
+      refusal(
+        comment(
+          payload({
+            unsigned: [
+              { symbol: SYMBOL, declaration: DECLARATION },
+              { symbol: SYMBOL, declaration: "pub struct RelayUrl(String)" },
+            ],
+          }),
+        ),
+      ),
+    ).toContain("twice");
+  });
+
+  it("ignores a fenced block that is not the payload block", () => {
+    const body = `${COMMENT_MARKER}\n\n\`\`\`json\n{"schema_version": 1, "unsigned": []}\n\`\`\`\n`;
+    refusal(body);
+  });
+});

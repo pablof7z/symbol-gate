@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "dev:mock": "node dev-mock-server.mjs",
+    "dev:sign": "vite --config vite.sign.config.ts",
     "build": "vite build",
+    "build:sign": "vite build --config vite.sign.config.ts",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "lint": "eslint .",

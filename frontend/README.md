@@ -19,6 +19,9 @@ npm test           # vitest run
 npm run build      # production bundle into ./dist
 npm run preview    # serve ./dist locally
 npm run e2e        # tsc over e2e/, then Playwright against the built bundle
+
+npm run dev:sign   # the hosted signing page, on http://127.0.0.1:5175
+npm run build:sign # the hosted signing page into ./dist-sign
 ```
 
 `npm run e2e` serves `dist/` from its own loopback origin, so run
@@ -27,6 +30,52 @@ server.
 
 There is **no Node.js requirement at runtime**. Node exists only to produce
 `dist/`.
+
+## The hosted signing page — a second entry point
+
+`sign/index.html` + `src/sign/**` + `vite.sign.config.ts` build a **separate**
+static page into `dist-sign/`. It is the pull request case: a reviewer looking
+at somebody else's branch, on a machine with no checkout. It reads the
+workflow's sticky comment through GitHub's public API, shows each unsigned
+declaration, and signs with the same `src/api/nostr.ts` boundary the review app
+uses.
+
+    https://sign.f7z.io/?repo=<repo-url>&commit=<sha>[&pr=<number>]
+
+**It is not a route in the review app, and must not become one.** The review
+app's Content Security Policy is `connect-src 'self'`, sent as a real header by
+the local Rust process; this page must reach `https://api.github.com`. Sharing
+one bundle would mean widening the local app's policy for a page the local app
+never serves. Beyond that, every path in the review app assumes a local server —
+the versioned API, the session store, the event stream, the write endpoints —
+and none of it exists here. `dist/` is embedded into the `symbol-gate` binary
+and hashed by the Rust build; `dist-sign/` is deployed to a static host and
+stays out of it.
+
+What holds across both:
+
+- **The private key never leaves the extension.** `src/api/nostr.ts` is the only
+  NIP-07 boundary and there is no second one.
+- **The declaration renders in a `<pre>`** and reaches the extension byte for
+  byte. Re-serializing it would sign different bytes.
+- **Nothing says approved or verified.** A signature here is not even stored:
+  the page has no server, so it hands the reviewer the event file to commit.
+- **No remote assets.** The one origin is `api.github.com`, in `connect-src`.
+
+Two things are specific to it:
+
+- **Everything it reads is untrusted, on purpose.** A sticky comment is text
+  anyone with write access can edit. `symbol-gate verify` re-derives every
+  declaration from the source and compares byte for byte against a key named
+  outside the repository, so a signature over doctored text matches no
+  declaration and the gate stays red. The page says this in one line
+  (`UNTRUSTED_NOTE`); it is not a banner and not a dialog, because it is the
+  design rather than an alarm.
+- **Requests are scarce.** GitHub's unauthenticated API allows roughly sixty an
+  hour for the whole IP address. A load costs two requests, or one when the link
+  carries `&pr=`. **Nothing retries** — when the budget is spent the page says
+  so, says when GitHub said it returns, and waits for the reviewer to press
+  `Try again`.
 
 ## How the bundle reaches the Rust binary
 

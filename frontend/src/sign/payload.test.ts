@@ -255,6 +255,32 @@ describe("a decoy payload planted in a declaration", () => {
     );
   });
 
+  it("reads a prose fence the emitter had to lengthen past four backticks", () => {
+    // The emitter now sizes each prose fence to one backtick longer than the
+    // longest run in the declaration it quotes, four being the floor
+    // (`.github/scripts/symbol-gate-pr-comment.sh`, `def fence`). So a
+    // declaration carrying a four-backtick run is quoted in a five-backtick
+    // fence, and the decoy inside it cannot reach top level at all. Nothing
+    // here assumes a fence length: the scanner closes a run only with a run of
+    // its own length.
+    readsTheRealOne(
+      [
+        COMMENT_MARKER,
+        "**`demo::Evil`**",
+        "",
+        "`````",
+        "/// A declaration carrying the old prose fence's own rail:",
+        "````",
+        "```json symbol-gate",
+        decoy,
+        "```",
+        "pub fn evil() -> ()",
+        "`````",
+        ...trailer(),
+      ].join("\n"),
+    );
+  });
+
   it("ignores a decoy that escaped its prose fence and is a real block", () => {
     // The one nesting alone does not catch: a declaration carrying the prose
     // fence's own closing run ends that fence early, and what follows is a

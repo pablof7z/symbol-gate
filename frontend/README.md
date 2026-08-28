@@ -96,6 +96,14 @@ getting them wrong would report a clean pull request that is not clean:
 - **The `symbol` field goes on the event's tag verbatim.** It is
   `symbol_path()` output (`symbol_gate_core::workspace::SymbolDeclaration`), not
   the internal `SymbolKey`. Nothing here reconstructs it from a shape.
+- **The payload is the _last_ fenced `symbol-gate` block, never the first.** The
+  comment quotes declaration text verbatim, so a declaration whose doc comment
+  contains a line looking like the fence opener plants a decoy payload above the
+  real one — from the source of the pull request under review, with no comment
+  editing at all. Fence nesting handles a decoy inside a prose fence; a
+  declaration carrying the prose fence's own closing run escapes it, and reading
+  the last block is what catches that. The emitter guarantees the payload is
+  last, inside `<details>`, with only a `<sub>` disclaimer after it.
 
 An absent comment never means "nothing to sign": a pull request from a fork gets
 a read-only token and no comment at all, and a run whose `review list` failed

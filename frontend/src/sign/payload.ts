@@ -58,6 +58,14 @@ export interface UnsignedPayload {
   /** The commit the declarations were extracted from, when it named one. */
   commit: string | null;
   /**
+   * The pull request the comment was written for, when it named one.
+   *
+   * It cannot be used to find the comment — the comment is where it is read
+   * from — so it is only ever a cross-check against the link the reviewer
+   * followed.
+   */
+  pullRequest: number | null;
+  /**
    * Whether a trusted key has signed the current extraction policy.
    *
    * `false` is a blocker no signature produced here can clear. The policy is
@@ -216,6 +224,7 @@ export function readPayload(body: string): PayloadResult {
     payload: {
       repository: optionalString(record["repository"]),
       commit: optionalString(record["commit"]),
+      pullRequest: optionalPositiveInteger(record["pr"]),
       policySigned,
       total,
       declarations,
@@ -226,18 +235,38 @@ export function readPayload(body: string): PayloadResult {
 /**
  * The contents of the fenced block carrying the payload.
  *
- * Matched on the info string rather than on position, so the comment may say
- * whatever it likes above and below it. A fence written with more than three
- * backticks is honoured, because GitHub honours it and a payload containing a
- * fence of its own would need one.
+ * Two rules, and both exist because the comment quotes declaration text
+ * verbatim — so a declaration whose doc comment contains a line that looks like
+ * this page's own fence opener puts a **decoy payload in the body, above the
+ * real one**. Nobody has to edit the comment to do it: the text goes in the
+ * source of the pull request under review.
+ *
+ * **Fences nest, and a run of backticks only closes the run that opened it.**
+ * The expression matches an opening run, then the shortest content ending at a
+ * closing run of the same length, and consumes the whole block before looking
+ * for the next opener. So a three-backtick decoy inside a four-backtick prose
+ * fence is content, never an opener — which is the case whether or not the
+ * decoy's lines carry a comment prefix.
+ *
+ * **The last matching block wins, not the first.** Nesting alone is not enough:
+ * a declaration containing the prose fence's own closing run escapes that
+ * fence, and its decoy is then a real top-level block. Every such decoy sits in
+ * the prose, which the emitter writes above the `<details>` block, and
+ * `.github/scripts/symbol-gate-pr-comment.sh` guarantees the payload is the
+ * last fenced block in the body — nothing but a `<sub>` disclaimer follows it.
+ * Reading the last one defeats every decoy that can be planted from source.
+ *
+ * A fence written with more than three backticks is honoured throughout,
+ * because GitHub honours it and the emitter uses four for prose.
  */
 function findPayloadBlock(body: string): string | null {
   const fence = /(^|\n)(`{3,})([^\n]*)\n([\s\S]*?)\n\2[ \t]*(?=\n|$)/g;
+  let found: string | null = null;
   for (const match of body.matchAll(fence)) {
     const info = (match[3] ?? "").trim().split(/\s+/);
-    if (info.includes("symbol-gate")) return match[4] ?? null;
+    if (info.includes("symbol-gate")) found = match[4] ?? null;
   }
-  return null;
+  return found;
 }
 
 /** One entry, or `null` if it is not one. */
@@ -256,4 +285,9 @@ function readDeclaration(entry: unknown): UnsignedDeclaration | null {
 /** A string field, or `null` when absent or of the wrong type. */
 function optionalString(value: unknown): string | null {
   return typeof value === "string" && value.trim() !== "" ? value : null;
+}
+
+/** A positive integer field, or `null` when absent or not one. */
+function optionalPositiveInteger(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }

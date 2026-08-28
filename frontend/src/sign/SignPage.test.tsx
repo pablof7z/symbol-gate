@@ -207,6 +207,56 @@ describe("reading the pull request", () => {
     expect(screen.getAllByTestId("unsigned-declaration")).toHaveLength(2);
   });
 
+  it("does not let a missing comment look like nothing left to sign", async () => {
+    // The one place this design could quietly tell somebody their work is done
+    // when it is not. The two states must not render the same way.
+    const missing = githubAnswering({ bodies: ["nothing here"] });
+    const { unmount } = render(<SignPage search={SEARCH} fetcher={missing} />);
+    await settled();
+    const whenMissing = document.body.textContent ?? "";
+    unmount();
+
+    render(
+      <SignPage
+        search={SEARCH}
+        fetcher={githubAnswering({ bodies: [stickyComment(payload({ unsigned: [], total: 0 }))] })}
+      />,
+    );
+    await settled();
+    const whenEmpty = document.body.textContent ?? "";
+
+    expect(whenMissing).not.toBe(whenEmpty);
+    expect(whenMissing).toContain("no Symbol Gate comment");
+    expect(whenMissing).not.toContain("lists no unsigned declarations");
+  });
+
+  it("mentions a comment written for a different pull request", async () => {
+    const elsewhere = payload({ pr: 99 });
+    render(
+      <SignPage
+        search={`${SEARCH}&pr=12`}
+        fetcher={githubAnswering({ bodies: [stickyComment(elsewhere)] })}
+      />,
+    );
+    await settled();
+
+    const drift = screen.getByTestId("pull-request-drift").textContent ?? "";
+    expect(drift).toContain("#99");
+    expect(drift).toContain("#12");
+  });
+
+  it("says nothing about the pull request when the comment agrees with the link", async () => {
+    render(
+      <SignPage
+        search={`${SEARCH}&pr=12`}
+        fetcher={githubAnswering({ bodies: [stickyComment(payload({ pr: 12 }))] })}
+      />,
+    );
+    await settled();
+
+    expect(screen.queryByTestId("pull-request-drift")).toBeNull();
+  });
+
   it("says so when the pull request has no Symbol Gate comment", async () => {
     render(<SignPage search={SEARCH} fetcher={githubAnswering({ bodies: ["nothing here"] })} />);
     await settled();

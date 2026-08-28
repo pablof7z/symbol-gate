@@ -87,7 +87,7 @@ const REAL_COMMENT = [
   "<summary>Machine-readable payload — what the signing page reads</summary>",
   "",
   "```json symbol-gate",
-  '{"schema_version":1,"repository":"https://github.com/pablof7z/symbol-gate","commit":"9f1c0a2b3d4e5f60718293a4b5c6d7e8f9012345","policy_signed":true,"total":2,"complete":true,"unsigned":[{"symbol":"symbol_gate_core::workspace::SymbolDeclaration","declaration":"/// One symbol and the declaration a signature would have to cover.\\npub struct SymbolDeclaration {\\n    pub symbol: String,\\n    pub declaration: String,\\n}"},{"symbol":"symbol_gate_core::workspace::Workspace::declarations","declaration":"/// Every symbol a human is expected to approve, with its declaration.\\npub fn declarations(&self, scan: &ScanResult) -> Vec<SymbolDeclaration>"}]}',
+  '{"schema_version":1,"repository":"https://github.com/pablof7z/symbol-gate","commit":"9f1c0a2b3d4e5f60718293a4b5c6d7e8f9012345","pr":42,"policy_signed":true,"total":2,"complete":true,"unsigned":[{"symbol":"symbol_gate_core::workspace::SymbolDeclaration","declaration":"/// One symbol and the declaration a signature would have to cover.\\npub struct SymbolDeclaration {\\n    pub symbol: String,\\n    pub declaration: String,\\n}"},{"symbol":"symbol_gate_core::workspace::Workspace::declarations","declaration":"/// Every symbol a human is expected to approve, with its declaration.\\npub fn declarations(&self, scan: &ScanResult) -> Vec<SymbolDeclaration>"}]}',
   "```",
   "",
   "</details>",
@@ -186,6 +186,94 @@ describe("reading the payload", () => {
     );
     expect(result.payload.policySigned).toBe(true);
     expect(result.payload.total).toBe(2);
+    expect(result.payload.pullRequest).toBe(42);
+  });
+});
+
+describe("a decoy payload planted in a declaration", () => {
+  // The comment quotes declaration text verbatim, so a declaration whose doc
+  // comment contains a line looking like this page's fence opener puts a second
+  // payload in the body — above the real one, and without anybody editing the
+  // comment. The text goes in the source of the pull request under review.
+  //
+  // It is fail-closed either way: the reviewer would sign a string the
+  // extractor never renders, `verify` would match nothing, and the check would
+  // stay red. What it buys an attacker is hiding a declaration from the
+  // reviewer behind a confusing red, which is worth closing.
+  const real =
+    '{"schema_version":1,"policy_signed":true,"total":1,"complete":true,"unsigned":[{"symbol":"demo::Evil","declaration":"pub fn evil() -> ()"}]}';
+  const decoy =
+    '{"schema_version":1,"policy_signed":true,"total":1,"complete":true,"unsigned":[{"symbol":"demo::Evil","declaration":"pub fn harmless()"}]}';
+
+  /** The emitter's own trailer: the payload, inside `<details>`, last. */
+  function trailer(): string[] {
+    return ["", "<details>", "<summary>payload</summary>", "", "```json symbol-gate", real, "```", "", "</details>"];
+  }
+
+  /** The declaration the reviewer must be shown, whichever decoy is planted. */
+  function readsTheRealOne(body: string): void {
+    const result = readPayload(body);
+    expect(result.kind).toBe("payload");
+    if (result.kind !== "payload") return;
+    expect(result.payload.declarations[0]?.declaration).toBe("pub fn evil() -> ()");
+  }
+
+  it("ignores a decoy fence inside a prose fence, comment prefix and all", () => {
+    readsTheRealOne(
+      [
+        COMMENT_MARKER,
+        "**`demo::Evil`**",
+        "",
+        "````",
+        "/// Doc comment containing a fence:",
+        "/// ```json symbol-gate",
+        `/// ${decoy}`,
+        "/// ```",
+        "pub fn evil() -> ()",
+        "````",
+        ...trailer(),
+      ].join("\n"),
+    );
+  });
+
+  it("ignores a decoy fence written at column 0 inside a prose fence", () => {
+    // No comment prefix keeps the decoy from parsing, so nothing may depend on
+    // one: a language without a line prefix yields clean JSON here.
+    readsTheRealOne(
+      [
+        COMMENT_MARKER,
+        "**`demo::Evil`**",
+        "",
+        "````",
+        "```json symbol-gate",
+        decoy,
+        "```",
+        "pub fn evil() -> ()",
+        "````",
+        ...trailer(),
+      ].join("\n"),
+    );
+  });
+
+  it("ignores a decoy that escaped its prose fence and is a real block", () => {
+    // The one nesting alone does not catch: a declaration carrying the prose
+    // fence's own closing run ends that fence early, and what follows is a
+    // genuine top-level block. Reading the *last* matching block is what
+    // defeats it, and the emitter guarantees the payload is last.
+    readsTheRealOne(
+      [
+        COMMENT_MARKER,
+        "**`demo::Evil`**",
+        "",
+        "````",
+        "pub fn evil() -> ()",
+        "````",
+        "```json symbol-gate",
+        decoy,
+        "```",
+        ...trailer(),
+      ].join("\n"),
+    );
   });
 });
 

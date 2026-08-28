@@ -188,6 +188,11 @@ function Declarations({
   // commit, so this changes what the reviewer should think rather than what the
   // page will do.
   const drifted = payload.commit !== null && !sameCommit(payload.commit, locator.commit);
+  // The comment names the pull request it was written for. It cannot be used to
+  // find the comment — the comment is where it is read from — so a disagreement
+  // is worth saying and nothing more.
+  const wrongPullRequest =
+    payload.pullRequest !== null && payload.pullRequest !== result.pullRequest;
 
   return (
     <>
@@ -208,6 +213,13 @@ function Declarations({
         <p className="mt-2 text-sg-secondary" data-testid="commit-drift">
           The comment describes commit {payload.commit?.slice(0, 12)}, and this link names{" "}
           {locator.commit.slice(0, 12)}.
+        </p>
+      ) : null}
+
+      {wrongPullRequest ? (
+        <p className="mt-2 text-sg-secondary" data-testid="pull-request-drift">
+          The comment was written for pull request #{payload.pullRequest}, and this one was read
+          from #{result.pullRequest}.
         </p>
       ) : null}
 

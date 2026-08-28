@@ -277,6 +277,16 @@ Both texts come from the one function that produces them for signing —
 `Policy::document` for the projection, the declaration renderer for the rest — so
 there is no second serialization to disagree with what `verify` recomputes.
 
+`policy_document` is those bytes whole, with nothing filtered out, so a policy
+carrying a [tolerated unsigned allowance](#tolerated-unsigned-declarations) shows
+it there — last key in the projection, `{"count": 5, "expires": "2026-12-01"}`.
+Read its absence as `count = 0`. That is what it means and it is the ordinary
+case; it is not a sign that the policy predates allowances, because a policy
+granting nothing projects byte-for-byte as it did before the field existed. A
+client that renders the projection should give the allowance the prominence a
+widened gate deserves, since it is the one policy change where a skimmed review
+costs the most.
+
 It can be that convenient because nothing trusts it. `verify` re-renders every
 declaration and re-derives the projection from `policy.toml`, then compares; a
 signature over text this command got wrong matches no declaration, and the gate

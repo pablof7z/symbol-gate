@@ -119,7 +119,7 @@ pub fn run(ctx: &ExtractionContext<'_>) -> Result<ExtractorOutcome> {
     std::fs::create_dir_all(&ctx.work_dir).map_err(|e| Error::io(&ctx.work_dir, e))?;
 
     let resolved = resolve_version(ctx.config, ctx.root)?;
-    if resolved != ctx.config.pinned_version {
+    if !version_matches_pin(&resolved, &ctx.config.pinned_version) {
         // The pinned version is part of the signed policy digest, so a drifted
         // executable is a policy change, not an extraction detail.
         return Err(Error::new(
@@ -329,6 +329,46 @@ fn repository_relative(config: &ExtractorConfig, raw: &str) -> Result<String> {
         return reject("not a file path");
     }
     Ok(parts.join("/"))
+}
+
+/// Whether a resolved version line names the same build as the pinned one.
+///
+/// Exact equality would be the whole rule if version strings were stable, but
+/// tools that embed a git hash embed an *abbreviated* one, and git picks the
+/// abbreviation length from the object count of the repository it was built in.
+/// The same rust-analyzer release prints `1159e78` from one build and
+/// `1159e78c` from another. Failing on that reports an extractor upgrade that
+/// did not happen.
+///
+/// So one token may abbreviate another, and only when both are hex and one is a
+/// prefix of the other. Every other difference -- a version number, a date, a
+/// hash that disagrees where the two overlap -- is still a mismatch.
+fn version_matches_pin(resolved: &str, pinned: &str) -> bool {
+    fn trim(token: &str) -> &str {
+        token.trim_matches(|c| c == '(' || c == ')')
+    }
+
+    fn abbreviates(a: &str, b: &str) -> bool {
+        let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+        // Seven is git's own floor for an abbreviation it will print.
+        short.len() >= 7
+            && long.starts_with(short)
+            && long.chars().all(|c| c.is_ascii_hexdigit())
+    }
+
+    let mut pinned_tokens = pinned.split_whitespace();
+    let mut resolved_tokens = resolved.split_whitespace();
+    loop {
+        match (resolved_tokens.next(), pinned_tokens.next()) {
+            (None, None) => return true,
+            (Some(r), Some(p)) => {
+                if r != p && !abbreviates(trim(r), trim(p)) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
 }
 
 /// Observe the extractor executable's version identity.
@@ -761,5 +801,67 @@ mod tests {
         config.output_path = Some("out/idx.scip".into());
         let ctx = ExtractionContext { config: &config, ..ctx };
         assert_eq!(scip_index_path(&ctx), dir.path().join("out/idx.scip"));
+    }
+
+    #[test]
+    fn a_shorter_hash_abbreviation_names_the_same_build() {
+        // The two strings below are what one rust-analyzer 1.90.0 prints on a
+        // GitHub runner and what the same release prints locally.
+        assert!(version_matches_pin(
+            "rust-analyzer 1.90.0 (1159e78 2025-09-14)",
+            "rust-analyzer 1.90.0 (1159e78c 2025-09-14)",
+        ));
+    }
+
+    #[test]
+    fn a_hash_that_disagrees_where_it_overlaps_is_a_different_build() {
+        assert!(!version_matches_pin(
+            "rust-analyzer 1.90.0 (1159e78 2025-09-14)",
+            "rust-analyzer 1.90.0 (2259e78c 2025-09-14)",
+        ));
+    }
+
+    #[test]
+    fn a_version_number_still_has_to_match_exactly() {
+        assert!(!version_matches_pin(
+            "rust-analyzer 1.91.0 (1159e78c 2025-09-14)",
+            "rust-analyzer 1.90.0 (1159e78c 2025-09-14)",
+        ));
+    }
+
+    #[test]
+    fn a_build_date_still_has_to_match_exactly() {
+        assert!(!version_matches_pin(
+            "rust-analyzer 1.90.0 (1159e78c 2025-09-15)",
+            "rust-analyzer 1.90.0 (1159e78c 2025-09-14)",
+        ));
+    }
+
+    #[test]
+    fn a_prefix_shorter_than_git_would_print_is_not_an_abbreviation() {
+        // Six characters is below git's own floor, so treating it as an
+        // abbreviation would accept a token that names nothing in particular.
+        assert!(!version_matches_pin(
+            "rust-analyzer 1.90.0 (1159e7 2025-09-14)",
+            "rust-analyzer 1.90.0 (1159e78c 2025-09-14)",
+        ));
+    }
+
+    #[test]
+    fn a_non_hex_token_is_never_an_abbreviation_of_another() {
+        // `scip-typescript` prints a plain semver, and `0.3.14` must not be
+        // read as abbreviating `0.3.140`.
+        assert!(!version_matches_pin(
+            "scip-typescript 0.3.14",
+            "scip-typescript 0.3.140",
+        ));
+    }
+
+    #[test]
+    fn a_dropped_token_is_a_mismatch() {
+        assert!(!version_matches_pin(
+            "rust-analyzer 1.90.0",
+            "rust-analyzer 1.90.0 (1159e78c 2025-09-14)",
+        ));
     }
 }

@@ -2,8 +2,8 @@
 
 Symbol Gate assumes a coding agent controls the entire repository: every commit,
 every file under `.symbol-gate/`, the CI configuration, and the human's GitHub
-account. It does not control the secret signing key or the path the verifier reads
-its trusted key from. Everything below follows from that one asymmetry.
+account. The one thing it does not control is the secret signing key. Everything
+below follows from that one asymmetry, and from how narrow it is.
 
 Three things get conflated in review tooling. Keeping them apart is the whole
 design.
@@ -20,7 +20,7 @@ That is a statement about key possession. It is not a statement about a person.
 It does **not** prove that a particular human read the diff, understood it, or
 thought about it for more than a second. It does **not** identify a GitHub account,
 a commit author, an email address, or a name. `verify` reports the signer's `npub`
-and where the trusted key was read from, and says nothing else about who signed.
+and the line it was read from, and says nothing else about who signed.
 
 An `npub` makes this hard to keep straight. It is a
 Nostr identity: it may have a profile, a display name, and a history of notes, and
@@ -33,13 +33,19 @@ the extra sentence the `npub` invites you to write.
 
 Nothing in a stored event names a person, and verification consults no identity
 field. The trusted key set is the only thing that decides whether a signature
-counts.
+counts, and that set is `.symbol-gate/trusted_keys`, a file committed in the
+repository under review and read from there. **Anyone who can write to the
+repository can add a key to it.** So a signature proves that a key that file lists
+signed that exact declaration text, and whether the file lists the keys you meant
+is a question about the repository's history rather than about cryptography.
 
-What the proof buys is narrow and worth having: a declaration cannot enter an
-approved state unless something holding the secret key signed that exact text. An
-agent that edits an event's `content` breaks its recomputed id. An agent that signs
-with its own key produces evidence from an untrusted signer. An agent that deletes
-events makes symbols unapproved rather than approved. None of those verify.
+What the proof buys, at its actual size: a declaration cannot be approved unless
+something holding a listed key signed exactly the text the source now has. An
+agent that edits an event's `content` breaks its recomputed id. An agent that
+deletes events makes symbols unapproved rather than approved. An agent that signs
+with a key the file does not list produces evidence from an untrusted signer. None
+of those verify. Adding a key to `trusted_keys` and signing with it does — as a
+commit, in the diff, alongside the approvals it authorizes.
 
 The review product exists to make the human action behind the signature fast,
 complete, and explicit — the exact declaration on screen, nothing ranked, nothing
@@ -74,8 +80,8 @@ there. Nothing was forged: the same trusted key really did sign that exact
 declaration.
 
 Three conditions all have to hold for it to matter, which is what keeps it narrow:
-the same key must be trusted for both repositories, the symbol path must be
-identical — which means the same package and module names — and the declaration
+the same key must be listed in both repositories' `trusted_keys`, the symbol path
+must be identical — which means the same package and module names — and the declaration
 text must match byte for byte. Two unrelated projects rarely satisfy all three;
 a repository and its fork satisfy all three routinely.
 
@@ -83,7 +89,7 @@ What this costs: in the fork case, a declaration reviewed in the upstream counts
 reviewed downstream without anyone downstream looking at it. Whether that is a
 problem or a convenience depends on whether you meant the two repositories to share
 a review. Symbol Gate does not decide for you, and it does not currently give you a
-way to say. If you need them separate, use a different trusted key for each.
+way to say. If you need them separate, list a different key in each repository.
 
 The earlier statement model bound every approval to a `repository_id` inside the
 signed payload, and this document used to describe that. It went away with the
@@ -93,59 +99,48 @@ per-symbol rewrite, and the property is stated here rather than left implied.
 
 CI is where verification runs. It is not the trust root.
 
-An agent that can delete a workflow file can stop that workflow from running. It
-cannot manufacture valid approval evidence, because that needs the secret key.
-Those are different failures with different remedies: the first is visible in the
-repository's own configuration history and is a process problem; the second is
-cryptographically prevented.
+An agent that can delete a workflow file can stop that workflow from running.
+That is a process problem, and it is visible where every other change to the
+repository is visible: in the history, as a commit.
 
-The consequence is that enforcement is portable. Anyone holding the public key can
-check out the repository anywhere — a laptop, a different CI system, a machine with
-no network access and no GitHub API — run `symbol-gate verify --trusted-key`, and
-get exactly the same cryptographic and surface result the CI job would have got.
+What cryptography prevents is narrower and does not overlap with it. An agent
+cannot produce a valid signature for a key it does not hold the secret half of,
+and it cannot make an event it did not sign cover text it did not sign. Those
+failures are impossible rather than merely visible.
+
+The consequence is that enforcement is portable. Anyone can check out the
+repository anywhere — a laptop, a different CI system, a machine with no network
+access and no GitHub API — run `symbol-gate verify`, and get exactly the same
+cryptographic and surface result the CI job would have got. The trusted keys are
+in the checkout, so there is nothing to obtain and nothing to configure, and two
+people verifying the same commit cannot be checking it against different keys.
 Verification needs no network, no hosted service, no daemon, and no account.
 
 So a repository whose workflow was quietly removed is not a repository whose
-approval state is unknown. It is a repository someone can still verify, using
-nothing but the public key and the source.
+approval state is unknown. It is a repository anyone can still verify, from the
+source alone.
 
-## Why the trusted key must come from outside repository authority
+## Where the trusted key comes from
 
-Verification loads its trusted key from a source the operator names on every
-invocation: `--trusted-key <path>`, or `--trusted-store` for the user-local store.
-Never from repository contents, and never by falling back to anything.
+`verify` reads its trusted keys from `.symbol-gate/trusted_keys` in the repository
+under review: one key per line, `npub1…` or 64 lowercase hex, with `#` comments and
+blank lines allowed. There is no flag, no environment variable, and no user-local
+store. That file is the trust source and it is the only one.
 
-If a repository could choose its own trust root, the gate would be circular. An
-agent that controls the repository would generate a keypair, put the public half
-where the verifier reads trusted keys, sign whatever surface it liked, and produce
-evidence that verifies perfectly. Every check would pass and nothing would have
-been reviewed.
+Absent, or holding no key, `verify` fails with `trusted_key_missing` before it
+reads the policy and long before it runs an extractor, so a repository with no
+trust source never gets to spend our time. A line that is not a usable public key
+fails the whole read as `invalid_argument` rather than being skipped: a trust file
+nobody can fully parse must not be believed.
 
-So a key named by repository files has no authority. If `policy.toml`, a workflow,
-a config file, or anything else in the tree points at a signer key, verification
-ignores the pointer.
-
-**That alone was not enough, and saying only that was the mistake.** A repository
-never had to *name* a key — it only had to name the directory a key is read from,
-which is the same circularity one level up. `SYMBOL_GATE_HOME` is an ordinary
-environment variable, and whoever writes the CI configuration sets it. A checkout
-could carry its own `trusted_keys`, a workflow could point `SYMBOL_GATE_HOME` at
-that directory, and `verify` would have accepted the repository's own key without
-the repository ever mentioning a key.
-
-The check is therefore on the resolved path, not on where the path came from:
-**verification refuses any trust source that resolves inside the repository under
-review**, whichever flag named it. Both sides are canonicalized first, so a symlink
-from outside the tree into it does not walk past the check. It also catches an
-honest `--trusted-key .symbol-gate/reviewer.npub` mistake.
-
-`SYMBOL_GATE_HOME` is a trust-relevant variable for this reason, and is documented
-as one in [cli.md](cli.md#environment) rather than as a convenience knob.
+Nothing signs `trusted_keys`. The policy event's content is the policy document
+and a declaration event's content is one declaration; neither covers the key file,
+and a key file signed by a key inside it would establish nothing anyway.
 
 A cryptographically valid signature from a key outside that set fails as
 `signer_untrusted`, distinct from `signature_invalid`. The distinction is
-deliberate: "someone signed this, but not someone you trust" and "this signature is
-broken" are different situations and should be reported differently.
+deliberate: "someone signed this, but not a key this repository lists" and "this
+signature is broken" are different situations and should be reported differently.
 
 ## Why nothing signed contains a Git commit
 
@@ -223,20 +218,15 @@ that scans, which is `status`, `review list`, `review sign`, `serve`, and
 never runs an extractor, which is what makes it safe for an agent to call in a
 loop.
 
-What that reaches is everything you can reach, and specifically all of your
-user-local Symbol Gate state: the signer configuration and the trust store. The
-consequences worth stating plainly:
+What that reaches is everything you can reach, which includes every checkout on
+the disk and your user-local Symbol Gate state. Two consequences worth stating
+plainly:
 
-**Reviewing one hostile repository can poison verifications of other repositories.**
-The trust store is shared across every repository on the machine. An extractor that
-appends a key to it has authorized approvals signed by that key everywhere, and the
-compromise outlives the repository that caused it.
-
-That is why `verify` requires a trust source to be named on every invocation and
-never falls back to the user store: `--trusted-key <path>` names a file, or
-`--trusted-store` says you deliberately mean the shared store. The flag is not
-ceremony. A silent fallback would consult, in the check that matters most, exactly
-the artifact a scanned repository can rewrite.
+**No trust source is shared between repositories**, so there is no single artifact
+whose compromise authorizes approvals machine-wide. Each repository's
+`.symbol-gate/trusted_keys` is its own file, and an extractor that appends a key to
+one has modified that working tree — a dirty file `git status` names, in a
+repository whose contents it could already change.
 
 **`signer.json` is writable the same way**, so an extractor can redirect which key
 a signing attempt uses — including redirecting a hardware-key touch you were about
@@ -257,13 +247,13 @@ legitimate previous session at the next.
 persisted decision anywhere. Approval is recomputed on every run from two things —
 the declaration as it stands now, and the stored signatures — and neither is a
 decision somebody recorded. An extractor that writes user-local state can still do
-real damage, described above under the trust store; what it can no longer do is
-approve something by writing down that it was approved.
+real damage, described above; what it can no longer do is approve something by
+writing down that it was approved.
 
-The remaining recorded state under `.symbol-gate/` is the events themselves, which
-are signed, and the notes and questions, which approve nothing. An agent that
-writes an event it cannot sign with a trusted key has produced a file that fails
-verification.
+The remaining recorded state under `.symbol-gate/` is the events, which are
+signed; `trusted_keys`, which is not; and the notes and questions, which approve
+nothing. An agent that writes an event it cannot sign with a listed key has
+produced a file that fails verification.
 
 ### It cannot prove an indexer emitted every declaration
 
@@ -352,8 +342,7 @@ path:
 
 | Condition | Result |
 | --- | --- |
-| No trust source named, or the named one is empty | `trusted_key_missing` |
-| Trust source resolves inside the repository under review | `trusted_key_missing` |
+| `.symbol-gate/trusted_keys` is absent, or holds no key | `trusted_key_missing` |
 | Event malformed, or its stored `id` does not match its recomputed one | `signature_invalid` |
 | Event is not kind `29999` | `signature_invalid` |
 | Signature does not verify over the recomputed event id | `signature_invalid` |
@@ -385,50 +374,46 @@ smaller repository. Exit codes for each are in [cli.md](cli.md#exit-codes).
 In this order, every time. Each step fails closed, and the order matters: nothing
 expensive runs until the cheap checks that decide authority have passed.
 
-1. Refuse outright if no trusted key was supplied. Nothing else runs, so a
-   repository can never spend our time on work whose result we would have no
-   authority to believe.
-2. Require the operator to have *named* the trust source, and require that source
-   to resolve outside the repository under review. Both are checked before the
-   policy is read, so they cost nothing.
-3. Read the policy. An absent one is `not_initialized`, not an I/O error.
-4. Load the stored events. Reading them checks nothing, so a repository full of
+1. Read `.symbol-gate/trusted_keys` and refuse outright if it is absent or holds
+   no key. Nothing else runs, so a repository can never spend our time on work
+   whose result we would have no authority to believe.
+2. Read the policy. An absent one is `not_initialized`, not an I/O error.
+3. Load the stored events. Reading them checks nothing, so a repository full of
    garbage costs a directory read and decides nothing. A file that will not parse
    is recorded and reported; it never makes the other symbols unverifiable.
-5. **Require a trusted signature over the current policy, before any extractor
+4. **Require a trusted signature over the current policy, before any extractor
    runs.** The policy decides which symbols are reviewable at all: unsigned, an
    attacker edits it, symbols vanish from review, and the rest of this function
    would happily report that everything left is approved.
-6. Rerun every configured extractor and rebuild the canonical surface from scratch.
-7. Refuse with `malformed` if two reviewable symbols share one symbol path. It
+5. Rerun every configured extractor and rebuild the canonical surface from scratch.
+6. Refuse with `malformed` if two reviewable symbols share one symbol path. It
    should never fire; a collision would mean one signature silently covering two
    declarations, so the run fails rather than answering confidently and wrongly.
-8. For each reviewable symbol, render its declaration and ask whether any stored
+7. For each reviewable symbol, render its declaration and ask whether any stored
    event for that symbol path has exactly this content **and** a valid signature
    from a trusted key. Recompute each event's NIP-01 id from its own fields, require
    kind `29999`, verify the BIP-340 signature over the recomputed id, and require
    the signing key to be in the trusted set.
 
-Recomputing the id in step 8 is the load-bearing part. The `id` in the file is
+Recomputing the id in step 7 is the load-bearing part. The `id` in the file is
 attacker-controlled data, and the signature covers the id rather than the content.
 A verifier that trusted the stored `id` could be handed any content paired with a
 signature over any id, and the whole scheme would collapse to nothing.
 
-Step 8 is one question — "is there a trusted signature over exactly this text?" —
+Step 7 is one question — "is there a trusted signature over exactly this text?" —
 asked once per symbol, with no comparison against a previously stored surface. That
 is what makes approval derived rather than recorded, and what makes one symbol's
 change leave every other symbol's answer untouched.
 
-Ordering steps 5 and 6 that way is deliberate. Verifying the policy first means a
+Ordering steps 4 and 5 that way is deliberate. Verifying the policy first means a
 repository whose policy nobody signed never gets an extractor run on its behalf.
 
 It never trusts a cached current surface. A repository containing a scan sidecar
-that claims to match approval is ignored, and the extractors run again. It never
-accepts a replacement trust key named by repository contents.
+that claims to match approval is ignored, and the extractors run again.
 
 On success it reports the repository id, the policy digest, how many symbols are
-approved, each signer's `npub` and where that key came from, the number of covered
-files, and this note:
+approved, each signer's `npub` and the line of `.symbol-gate/trusted_keys` it was
+read from, the number of covered files, and this note:
 
 > A trusted private key signed each of these declarations exactly as it now stands.
 > This proves key possession, not that any particular person or account read them

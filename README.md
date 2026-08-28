@@ -12,8 +12,8 @@ suspicious name in it is usually enough to find where the implementation started
 inventing architecture.
 
 Symbol Gate extracts that vocabulary into a deterministic canonical surface and
-asks one question per symbol: **is there a signature by an externally trusted key
-over exactly this declaration as it now stands?** Approval is derived from that
+asks one question per symbol: **is there a signature by a trusted key over exactly
+this declaration as it now stands?** Approval is derived from that
 question on every run, never recorded, so a declaration nobody touched keeps its
 approval indefinitely and a declaration that changed by one character loses its
 own and nothing else's.
@@ -46,16 +46,17 @@ NIP-46 bunker, or a CI signer holding an `nsec` — and `symbol-gate review sign
 signs from the terminal. There is no baseline step: the first run signs everything
 because nothing is signed yet.
 
-Give the verifier that public key from somewhere the repository cannot reach:
+List the reviewer's public key in the repository, then verify:
 
 ```sh
-printf '%s\n' npub1… > approver.npub   # the key the review application reported
-symbol-gate verify --trusted-key ./approver.npub
+printf '%s\n' npub1… > .symbol-gate/trusted_keys   # the key the app reported
+symbol-gate verify
 ```
 
-Commit `.symbol-gate/`. From then on, `verify` in CI — or on any machine with the
-public key and no network — accepts the repository only when every declaration in
-it carries a trusted signature over its current text.
+Commit `.symbol-gate/`. From then on, `verify` in CI — or on any machine with a
+clone and no network — accepts the repository only when every declaration in it
+carries a signature, by a key that file lists, over its current text. There is
+nothing to supply: the keys came with the checkout.
 
 Adding an enum variant reopens the enum, because the variant is written inside the
 enum's declaration and is not separately signable. Rewriting an approved function's
@@ -66,13 +67,13 @@ the approval the answer was meant to earn.
 
 ## The trust model, in three sentences
 
-A valid signature proves the authorized private key signed one exact declaration —
-key possession, not that any particular human read anything, and not the identity
-of any GitHub account. The trusted public key must come from
-outside repository authority, because a repository that could name its own trust
-root could approve itself. CI is where verification runs, not what makes it true:
-an agent that deletes a workflow stops that workflow, and still cannot manufacture
-valid approval evidence.
+A valid signature proves a private key signed one exact declaration — key
+possession, not that any particular human read anything, and not the identity of
+any GitHub account. The keys whose signatures count are the ones listed in
+`.symbol-gate/trusted_keys`, committed with the code, so anyone who can write to
+the repository can add one. CI is where verification runs, not what makes it true:
+an agent that deletes a workflow stops that workflow, and the repository stays
+verifiable by anyone with a clone.
 
 The honest limits — Symbol Gate cannot prove an indexer emitted every declaration,
 cannot prove review attention, accepts a revert to any previously signed
@@ -82,9 +83,9 @@ them before you rely on this.
 
 ## Documentation
 
-- [docs/trust-model.md](docs/trust-model.md) — what a signature proves, what
-  repository identity is for, why CI is an enforcement location, and the
-  limitations.
+- [docs/trust-model.md](docs/trust-model.md) — what a signature proves, where the
+  trusted keys come from, what repository identity is for, why CI is an
+  enforcement location, and the limitations.
 - [docs/getting-started.md](docs/getting-started.md) — the full walkthrough:
   extractor configuration, scanning, review, signing, CI wiring.
 - [docs/canonical-surface.md](docs/canonical-surface.md) — the canonical node

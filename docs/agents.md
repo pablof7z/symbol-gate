@@ -139,10 +139,10 @@ what you intended.
 `symbol-gate status` is the shorter form, counting rather than printing.
 
 Neither checks a signature. Both count what some stored event covers, and an agent
-that controls the repository can write any event it likes. Only
-`symbol-gate verify --trusted-key <path>` means anything, and it is the reviewer's
-command: it needs a key from outside the repository, and one named from inside is
-refused.
+that controls the repository can write any event it likes. Only `symbol-gate
+verify` means anything: it checks each event's signature against the keys in
+`.symbol-gate/trusted_keys`, and an event you wrote but cannot sign with one of
+those keys fails it.
 
 ## The JSON envelope
 
@@ -174,11 +174,13 @@ exit code.
 
 ## Commands that are not yours
 
-`review sign`, `serve`, `trust add`, `signer set`, and `verify` belong to the
-reviewer. Signing needs a key you do not have; `trust` and `signer` write the
-user-local state that is the one thing standing between a repository and
-self-approval; `verify` requires the human to name a trust source from outside the
-repository. Running them on the reviewer's behalf is not something to attempt.
+`review sign`, `serve`, `signer set`, and `verify` belong to the reviewer. Signing
+needs a key you do not have, and `signer set` records how the reviewer reaches it.
+Running them on the reviewer's behalf is not something to attempt.
+
+**Never edit `.symbol-gate/trusted_keys`.** It is the list of keys whose signatures
+count, and adding one to it is deciding who may approve — the reviewer's call, in
+their own commit, not a repair you make on the way to something else.
 
 ## Reading errors
 

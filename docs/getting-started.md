@@ -194,7 +194,8 @@ Gate. Nothing to configure: if the extension is installed, the page finds it.
 
 **An external signer command — the headless path.** For CI, or for a NIP-46 bunker.
 Record it once; it is stored in user-local state, never in the repository, because
-nothing in a repository may choose how its own approval is signed:
+a signer names a way to reach the secret key and no repository should be able to
+redirect that:
 
 ```sh
 symbol-gate signer set --command /usr/local/bin/approve-sign
@@ -209,10 +210,10 @@ returned event before storing it: recomputed id, kind, and signature against the
 returned key. A signer that returns something unverifiable fails with
 `signer_failed`.
 
-Without `SYMBOL_GATE_HOME`, user-local state lives in the platform data directory
-plus `symbol-gate/`: `~/.local/share/symbol-gate` on Linux,
+Without `SYMBOL_GATE_HOME`, that configuration lives in the platform data
+directory plus `symbol-gate/`: `~/.local/share/symbol-gate` on Linux,
 `~/Library/Application Support/symbol-gate` on macOS, and `%APPDATA%\symbol-gate`
-on Windows.
+on Windows. It is the only user-local state Symbol Gate keeps.
 
 `review sign --signer-command ARGV...` overrides the recorded configuration for one
 invocation.
@@ -253,36 +254,44 @@ A hardware signer helps with a third problem: it makes each signature cost a
 deliberate physical act, which is the one step an autonomous process cannot perform
 on its own.
 
-## 7. Populate the trust store
+## 7. Commit the trusted key
 
-The verifier needs the **public** key — the `npub` — from somewhere the repository
-cannot reach. Get it from whatever holds the secret key: a NIP-07 extension shows
-its public key in its own UI, and a signer command reports the `pubkey` in every
-event it returns. Put it in a file, one key per line:
+Verification needs the **public** key — the `npub` — of whatever will be signing.
+Get it from whatever holds the secret key: a NIP-07 extension shows its public key
+in its own UI, and a signer command reports the `pubkey` in every event it returns.
+
+It goes in one file in the repository, one key per line:
 
 ```sh
-printf '%s\n' npub1cqw3d2zukxu95s83pyd9wpmp9esns03z4c8hscrcx2ukgl5g9zxq82rgyk > approver.npub
-symbol-gate trust add ./approver.npub
-symbol-gate trust list
+printf '%s\n' npub1cqw3d2zukxu95s83pyd9wpmp9esns03z4c8hscrcx2ukgl5g9zxq82rgyk \
+    > .symbol-gate/trusted_keys
+git add .symbol-gate/trusted_keys
 ```
 
-The file is one key per line, `npub1…` or 64 lowercase hex, with `#` comments and
-blank lines allowed. `trust add` appends anything not already there and leaves
-existing lines alone. A line it cannot parse fails the whole read — a trust store
-nobody can fully parse must not be believed.
+`.symbol-gate/trusted_keys` is where `verify` reads its keys from, and the only
+place it reads them from. There is no flag to point it elsewhere, no environment
+variable, and no user-local store. Add a line per reviewer whose signature should
+count; `npub1…` or 64 lowercase hex, with `#` comments and blank lines allowed. A
+line Symbol Gate cannot parse fails the whole read — a trust file nobody can fully
+parse must not be believed.
+
+Commit it. That is what makes `symbol-gate verify` runnable by anyone with a
+clone: no key to obtain out of band, no CI secret to provision, and no way for two
+people checking the same commit to check it against different keys.
+
+It also means the key set is part of what a reviewer reads. Anyone who can write to
+the repository can add a key to that file, so a change to it is a change to who can
+approve — read it in a diff the way you would read a change to a CODEOWNERS file.
+[trust-model.md](trust-model.md#where-the-trusted-key-comes-from) says what a
+signature does and does not prove under that arrangement.
 
 **Never put an `nsec` in that file.** Symbol Gate refuses one and tells you to
-rotate the key rather than just to correct the argument, and it means it: an `nsec`
-is a bearer secret in plain text, so anyone who reads it *is* you. By the time
-Symbol Gate sees it, it has already been in your shell history, your editor's undo
-buffer, and whatever backs up your home directory. Fixing the command does not undo
-any of that. Generate a new key and replace the old one everywhere it is trusted.
-
-For CI, put the same public key wherever that system stores configuration it
-controls — a mounted secret, an image layer, a checked-out configuration repository
-that is not the repository under test. Anywhere except the repository being
-verified. A key a repository names has no authority, which is what stops an agent
-from approving its own work by writing a public key into the tree.
+rotate the key rather than just to correct the file, and it means it: an `nsec`
+is a bearer secret in plain text, so anyone who reads it *is* you. In a committed
+file it is worse — by the time Symbol Gate sees it, it has been in your shell
+history, your editor's undo buffer, and every clone of the repository. Fixing the
+file does not undo any of that. Generate a new key and replace the old one
+everywhere it is trusted.
 
 ## 8. Review and sign
 
@@ -365,31 +374,28 @@ see [agents.md](agents.md).
 ## 9. Verify
 
 ```sh
-symbol-gate verify --trusted-key ./approver.npub
+symbol-gate verify
 ```
 
-**A trust source must be named on every run.** `--trusted-key <path>` names a file;
-`--trusted-store` says you mean the user-local store from step 7. There is no
-fallback, because that store is shared by every repository on this machine and an
-extractor is a repository-configured command that runs unsandboxed as you.
+No arguments. The keys come from `.symbol-gate/trusted_keys` in the repository
+being verified — the file you committed in step 7 — and from nowhere else. Absent
+or empty, this fails with `trusted_key_missing`.
 
-A trust source that resolves inside the repository under review is refused
-outright, whichever flag named it.
-
-Verification reruns the extractors, rebuilds the surface from scratch, and compares
-it byte-for-byte with the signed one. It never trusts a cached surface and never
-accepts a key the repository names. It needs no network access and no GitHub API.
+Verification reruns the extractors, rebuilds the surface from scratch, and asks
+once per symbol whether a key in that file signed exactly the declaration the
+source now has. It never trusts a cached surface. It needs no network access and no
+GitHub API.
 
 Prove it to yourself:
 
 ```sh
 git clone <repo> /tmp/check && cd /tmp/check
-symbol-gate verify --trusted-key ./approver.npub
+symbol-gate verify
 echo "exit $?"
 ```
 
-Same result, different machine, no CI involved. That is the property that makes CI
-an enforcement point rather than a trust root.
+Same result, different machine, nothing supplied, no CI involved. That is the
+property that makes CI an enforcement point rather than a trust root.
 
 ## 10. The ongoing loop
 
@@ -463,11 +469,12 @@ about a note affects a signature in either direction.
 
 **CI is an enforcement location, not the trust root.** The workflow below decides
 where verification runs, nothing more. An agent that deletes it stops it from
-running; it does not gain the ability to produce valid approval evidence, and the
-repository stays verifiable by anyone holding the public key.
+running, and the repository stays verifiable by anyone with a clone.
 
-Read the failure modes accordingly. A missing workflow is a process problem you can
-see in configuration history. A forged approval is not possible.
+Read the failure modes accordingly. A missing workflow is a process problem, and
+like every other change to the repository it is a commit you can see in the
+history. What cryptography rules out is separate and narrower: a signature for a
+key nobody holds.
 
 ### GitHub Actions
 
@@ -487,23 +494,14 @@ jobs:
       - name: Install symbol-gate
         run: cargo install --locked --git https://github.com/<owner>/symbol-gate --tag v0.1.0 symbol-gate
 
-      # The trusted key comes from CI configuration, never from the repository.
-      # A key the repository names has no authority, so writing one into the tree
-      # cannot influence this step.
-      - name: Materialize the trusted key
-        env:
-          SYMBOL_GATE_TRUSTED_KEY: ${{ secrets.SYMBOL_GATE_TRUSTED_KEY }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/symbol-gate"
-          printf '%s\n' "$SYMBOL_GATE_TRUSTED_KEY" > "$RUNNER_TEMP/symbol-gate/trusted_keys"
-
       - name: Verify the declared surface
-        run: symbol-gate verify --trusted-key "$RUNNER_TEMP/symbol-gate/trusted_keys" --json
+        run: symbol-gate verify --json
 ```
 
-Storing the public key as a secret is not about confidentiality — it is public.
-It is about provenance: a secret is configuration the repository cannot edit, which
-is exactly the property required.
+There is no key to provision: `checkout` brought `.symbol-gate/trusted_keys` with
+the rest of the tree, and that is what `verify` reads. No secret, no environment
+variable, and no step that could be configured differently on one runner than
+another.
 
 Exit codes are the CI contract: `0` passes, `2` means the surface and the approval
 disagree and someone must review, `3` means the toolchain could not see the
@@ -516,16 +514,15 @@ Nothing above is GitHub-specific. The same check runs anywhere:
 
 ```sh
 #!/bin/sh
-# Verify a checkout against a trusted key. No network, no hosted service.
+# Verify a checkout. No key to supply, no network, no hosted service.
 set -u
 
-REPO="${1:?usage: verify.sh <repo-path> <trusted-key-path>}"
-KEY="${2:?usage: verify.sh <repo-path> <trusted-key-path>}"
+REPO="${1:?usage: verify.sh <repo-path>}"
 
 cd "$REPO" || exit 1
 
 status=0
-symbol-gate verify --trusted-key "$KEY" --json > result.json || status=$?
+symbol-gate verify --json > result.json || status=$?
 
 if [ "$status" -eq 0 ]; then
     echo "approved surface verified"
@@ -547,8 +544,8 @@ exit "$status"
 `jq` is a convenience for the message; the exit code alone is enough to gate on.
 
 Run it from a cron job, a pre-receive hook, a release pipeline, or a laptop with the
-network unplugged. The result is identical because the inputs are: the source, the
-policy, the evidence, and a public key.
+network unplugged. The result is identical because the inputs are, and they are all
+in the checkout: the source, the policy, the evidence, and the trusted keys.
 
 ### Rollback is not defended against
 
@@ -592,13 +589,13 @@ for a declaration that is new, or `the declaration changed since it was signed` 
 one that moved. Review those symbols and sign them. This is exit code 2, and it is
 what CI is for.
 
-**`signer_untrusted`** — the signature is valid but the key is not in the trusted
-set. Check which key signed and which key the verifier loaded; `verify` reports
-both the fingerprint and where the trusted key came from, as `<path>:<line>`.
+**`signer_untrusted`** — the signature is valid but the key is not listed in
+`.symbol-gate/trusted_keys`. Check which key signed and which keys the file holds;
+`verify` reports both the fingerprint and the `<path>:<line>` each trusted key was
+read from.
 
-**`trusted_key_missing` when a key clearly exists** — either no trust source was
-named (pass `--trusted-key` or `--trusted-store`), or the one you named resolves
-inside the repository being verified, which carries no authority.
+**`trusted_key_missing`** — `.symbol-gate/trusted_keys` is absent or holds no key.
+Add the reviewer's `npub` to it and commit, as in step 7.
 
 **`policy_changed`** — the extraction policy is not covered by any stored event.
 Every `review sign` signs the policy alongside the declarations, so this normally

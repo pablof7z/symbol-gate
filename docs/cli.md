@@ -7,15 +7,13 @@ symbol-gate status
 symbol-gate review list
 symbol-gate review sign [--signer-command ARGV...]
 symbol-gate feedback
-symbol-gate verify (--trusted-key PATH | --trusted-store)
-symbol-gate trust add <pubkey-path>
-symbol-gate trust list
+symbol-gate verify
 symbol-gate signer set --command ARGV...
 symbol-gate serve [--port PORT] [--no-open]
 symbol-gate review                       # same as serve, with a browser
 ```
 
-Ten commands, and the shape of the list is the product. There is nothing to
+Eight commands, and the shape of the list is the product. There is nothing to
 start, nothing to approve separately, no item id to pass, no session to be stale
 against and nothing to resolve: **signing a declaration is approving it**, and
 whether a symbol is approved is derived by asking whether a trusted key signed
@@ -31,8 +29,8 @@ exactly the declaration the source now has.
 
 Both global flags work anywhere on the command line.
 
-Commands other than `init`, `trust`, and `signer` operate on the nearest
-initialized repository at or above the working directory — the nearest ancestor
+Commands other than `init` and `signer` operate on the nearest initialized
+repository at or above the working directory — the nearest ancestor
 containing `.symbol-gate/policy.toml`. Without one, they fail with
 `not_initialized`.
 
@@ -66,7 +64,7 @@ Failure, on stdout, with a non-zero exit code:
 The envelope has exactly three keys in both directions. `schema_version` is the
 envelope contract version — currently `1` — and is bumped only when the envelope's
 own shape changes, never when a command's `result` gains a field. `command` is the
-command as typed, including its subcommand: `"review sign"`, `"trust add"`,
+command as typed, including its subcommand: `"review sign"`, `"signer set"`,
 `"verify"`.
 
 `code` is a stable snake_case string from the table below. **Never parse
@@ -128,7 +126,7 @@ Every code a command can currently produce:
 | `signer_failed` | 1 | The external signer failed or returned an unusable result. |
 | `signature_invalid` | 4 | A signature is malformed or does not verify against the event bytes. |
 | `signer_untrusted` | 4 | The signature verifies but the key is outside the trusted set. |
-| `trusted_key_missing` | 4 | No trusted key was supplied from outside repository authority. |
+| `trusted_key_missing` | 4 | `.symbol-gate/trusted_keys` is absent or holds no key. |
 | `approval_evidence_invalid` | 4 | A stored event is malformed, non-canonical, or self-inconsistent. |
 | `surface_mismatch` | 2 | One or more symbols have no trusted signature over the declaration the source now has. The failure names them. |
 | `io` | 1 | Filesystem or process I/O failure. |
@@ -368,35 +366,25 @@ meant to help earn, which is what lets this loop terminate.
 ### `verify`
 
 ```
-symbol-gate verify (--trusted-key PATH | --trusted-store)
+symbol-gate verify
 ```
 
 Freshly rebuilds the surface and asks, once per symbol: **is there a signature by a
-trusted key over exactly this symbol's current declaration?** Requires no network
-access and no GitHub API.
+trusted key over exactly this symbol's current declaration?** Takes no arguments
+beyond the global flags, and requires no network access and no GitHub API.
 
-| Flag | Effect |
-| --- | --- |
-| `--trusted-key <PATH>` | A file of Nostr public keys: `npub1…` or 64 lowercase hex, one per line, `#` comments allowed. |
-| `--trusted-store` | Accept approvals from the user-local trust store. Opt-in on every invocation. |
+**Trusted keys are read from `.symbol-gate/trusted_keys` in the repository under
+review**, one per line, `npub1…` or 64 lowercase hex, with `#` comments and blank
+lines allowed. There is no flag, no environment variable and no user-local store:
+that file is the trust source, so a clone carries everything `verify` needs.
 
-**A trust source must be named on every invocation.** Exactly one of
-`--trusted-key` and `--trusted-store`: neither is `trusted_key_missing` (exit `4`),
-both is `invalid_argument`. There is no fallback.
+Absent or holding no key, it fails with `trusted_key_missing` (exit `4`) before
+the policy is read and before any extractor runs. A line that is not a usable
+public key fails the whole read with `invalid_argument` rather than being skipped.
 
-The user-local store is not a default because it is shared by every repository on
-this machine, and an extractor is a repository-configured command that runs
-unsandboxed as you. Scanning one hostile repository can leave a key in that store,
-and a silent fallback would let that key authorize a later `verify` of an unrelated
-repository. `--trusted-store` says you meant that store.
-
-**A trust source that resolves inside the repository under review is refused**,
-whichever flag named it, with both sides canonicalized so a symlink pointing from
-outside the tree into it does not slip past. A repository that can supply the key
-its own approval is checked against is not audited — and it never has to *name* a
-key to do that, only to name the directory one is read from, which is exactly what
-a relocated `SYMBOL_GATE_HOME` does. See
-[trust-model.md](trust-model.md#why-the-trusted-key-must-come-from-outside-repository-authority).
+Anyone who can write to the repository can add a key to that file, which is a
+property of the model rather than a defect of this command; see
+[trust-model.md](trust-model.md#where-the-trusted-key-comes-from).
 
 ```json
 {
@@ -408,7 +396,7 @@ a relocated `SYMBOL_GATE_HOME` does. See
     {
       "fingerprint": "npub1cqw3d2zukxu95s83pyd9wpmp9esns03z4c8hscrcx2ukgl5g9zxq82rgyk",
       "namespace": "kind 29999",
-      "trusted_key_source": "/etc/symbol-gate/trusted_keys:1"
+      "trusted_key_source": ".symbol-gate/trusted_keys:1"
     }
   ],
   "covered_files": 8,
@@ -421,8 +409,8 @@ because the verification document is a core library type that a consumer may sto
 independently of the CLI envelope.
 
 `signers` lists every trusted key that signed something in this run, each with the
-`<path>:<line>` it was loaded from, so an operator can see which trust root — and
-which key in it — decided the outcome. It is deliberately not a name, an email, or
+`<path>:<line>` it was loaded from, so an operator can see which key in the trust
+file decided the outcome. It is deliberately not a name, an email, or
 an account: a valid signature proves possession of a key.
 
 `proof_note` is the honest claim, shipped in the output rather than left to the
@@ -444,25 +432,6 @@ signed)
 The three reasons are distinct and none is interchangeable with another: never
 signed, the declaration changed since it was signed, or it was signed by a key
 nobody trusts.
-
-### `trust add <pubkey-path>` / `trust list`
-
-Manage the user-local trust store. Repository contents never name a trusted key.
-
-`trust add` appends any key not already present, leaving existing lines alone:
-
-```json
-{
-  "trust_store": "/home/you/.local/share/symbol-gate/trusted_keys",
-  "added": ["npub1cqw3d2zukxu95s83pyd9wpmp9esns03z4c8hscrcx2ukgl5g9zxq82rgyk"],
-  "already_trusted": []
-}
-```
-
-A line that is not a usable public key fails the whole read rather than being
-skipped: a trust store nobody can fully parse must not be believed.
-
-`trust list` reports each key's `npub` and where it was loaded from.
 
 ### `signer set --command ARGV...`
 
@@ -505,29 +474,25 @@ the command line.
 
 | Variable | Effect |
 | --- | --- |
-| `SYMBOL_GATE_HOME` | Root of user-local state. Unset, Symbol Gate uses the platform data directory plus `symbol-gate/`: `~/.local/share/symbol-gate` on Linux, `~/Library/Application Support/symbol-gate` on macOS, `%APPDATA%\symbol-gate` on Windows. |
+| `SYMBOL_GATE_HOME` | Root of user-local state, which is the signer configuration and nothing else. Unset, Symbol Gate uses the platform data directory plus `symbol-gate/`: `~/.local/share/symbol-gate` on Linux, `~/Library/Application Support/symbol-gate` on macOS, `%APPDATA%\symbol-gate` on Windows. |
 
-`SYMBOL_GATE_HOME` is **trust-relevant, not merely a convenience.** It names the
-directory the trust store and the signer configuration are read from, so whoever
-sets it — including whoever writes a CI workflow — chooses where Symbol Gate looks
-for its authority. `verify` refuses a trust source that resolves inside the
-repository under review, which is what stops a checkout from pointing Symbol Gate
-at its own committed `trusted_keys`. Read
-[trust-model.md](trust-model.md#why-the-trusted-key-must-come-from-outside-repository-authority)
-before setting it anywhere a repository can influence.
+It is not trust-relevant. Verification reads its keys from
+`.symbol-gate/trusted_keys` in the repository under review, so no environment
+variable decides which keys `verify` accepts and setting this one cannot change
+the outcome of a verification.
 
 User-local layout:
 
 ```
 $SYMBOL_GATE_HOME/
-  trusted_keys                   user trust store
   signer.json                    signer configuration
 ```
 
-Nothing about a review is user-local any more. There is no session, no decision
-and no draft to keep: what is approved lives in the repository as signed events,
-and what a reviewer has picked but not yet signed lives in one browser tab for as
-long as that tab is open.
+That is the whole of it. Nothing about a review is user-local: there is no session,
+no decision and no draft to keep — what is approved lives in the repository as
+signed events, what decides whether an approval counts lives in the repository as
+`trusted_keys`, and what a reviewer has picked but not yet signed lives in one
+browser tab for as long as that tab is open.
 
 `signer.json` has one form:
 
@@ -554,17 +519,17 @@ a substituted `signer.json` cannot forge an approval.
 ```
 .symbol-gate/
   policy.toml                          extraction policy; signed like a declaration
+  trusted_keys                         the keys verification accepts; one per line
   approved/events/<three-words>.json   one signed approval event per file, append-only
   approved/index.json                  symbol path → its event files, note file, open question
   notes/<three-words>.md               symbol-owned Markdown, written by whoever answers
   work/                                extractor scratch; never in scope, never authority
 ```
 
-Everything here is untrusted, including `approved/`. A stored event is a claim,
-not an approval: anything with write access can put a file there. Only `verify`,
-with a key from outside repository authority, turns one into an approval — and
-only for a declaration whose current text the event's `content` matches byte for
-byte.
+A stored event is a claim, not an approval: anything with write access can put a
+file under `approved/`. `verify` turns one into an approval only when its
+`content` matches the declaration's current text byte for byte and its signature
+is from a key `trusted_keys` lists.
 
 The event store is append-only, and a filename is three ordinary words with no
 structure in it. Nothing is derived from the name, so nothing has to be rewritten

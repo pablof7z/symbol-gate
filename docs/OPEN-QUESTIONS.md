@@ -10,25 +10,29 @@ by someone who cannot tell the difference between "nobody thought of this" and
 ## What has been verified by running it
 
 The full walkthrough — `init`, `scan`, `status`, `review list`, `review sign`,
-`feedback`, `trust add / list`, `signer set`, `serve`, `verify` — has been run
-against copies of both `fixtures/rust-basic` (real `rust-analyzer scip`) and
-`fixtures/ts-basic` (real `scip-typescript`). Every JSON shape in [cli.md](cli.md)
+`feedback`, `signer set`, `serve`, `verify` — has been run against copies of both
+`fixtures/rust-basic` (real `rust-analyzer scip`) and `fixtures/ts-basic` (real
+`scip-typescript`). Every JSON shape in [cli.md](cli.md)
 and [agents.md](agents.md) comes from that run or from the `Serialize` type behind
 it, and every document and digest in
 [canonical-surface.md](canonical-surface.md) is a real artifact of it.
 
 Behaviours exercised rather than asserted: signing 33 Rust and 31 TypeScript
-declarations, then `verify` exit 0 from a copy with a fresh `SYMBOL_GATE_HOME`;
-moving a declaration between modules reopened exactly it, `surface_mismatch`,
+declarations, then `verify` exit 0 from a fresh copy; moving a declaration between modules reopened exactly it, `surface_mismatch`,
 exit 2; renaming a parameter reopened its method and not the parameter; rewriting
 extended documentation reopened nothing; reverting a mutation restored its earlier
 signature; adding a label moved the policy digest and reopened nothing; an
 approval event copied between two repositories with different `repository_id`
 verified in both.
 
-Not exercised: Windows and Linux, hardware-backed keys, NIP-07 signing against a
-real browser extension, `--trusted-store`, and the in-repository trust-source
-refusal outside its unit tests.
+Not exercised: Windows and Linux, hardware-backed keys, and NIP-07 signing against
+a real browser extension.
+
+Also not exercised as it now stands: `verify` reading `.symbol-gate/trusted_keys`.
+The run above supplied its key by a route that no longer exists, so what it
+establishes about extraction, signing and reopening still holds, and what it
+establishes about loading the trust source does not. Re-running the walkthrough is
+what would fix that.
 
 ## 1. The TypeScript path is documented from the adapter, not from a run
 
@@ -161,8 +165,13 @@ the largest limitation in [trust-model.md](trust-model.md#limitations).
 The half that disappeared: this entry used to also cover the poisoned review
 session, where an extractor wrote user-local decisions that were carried forward on
 a later run. There is no session, no review item, and no recorded decision any
-more, so there is nothing there to poison. What an extractor can still do is write
-the trust store, which is the serious half and is entirely unmitigated.
+more, so there is nothing there to poison.
+
+What an extractor can still do, unmitigated: write `signer.json`, redirecting which
+key a signing attempt reaches; and write any file in any checkout on the disk,
+including another repository's `.symbol-gate/trusted_keys`. The second is a
+modification to a working tree rather than a change to shared machine-wide state —
+there is no shared trust store to poison — but nothing stops it.
 
 **Settles it:** running extractors under a sandbox with no write access to
 user-local state.
@@ -186,3 +195,34 @@ separate trusted key per repository.
 
 **Settles it:** deciding whether the symbol tag should be scoped by
 `repository_id`, and if so, accepting that every existing event becomes invalid.
+
+## 10. Where the trusted keys come from
+
+**Closed: `.symbol-gate/trusted_keys`, in the repository, by decision.**
+
+`verify` reads the keys whose signatures count from `.symbol-gate/trusted_keys` in
+the repository under review, and from nowhere else. There is no flag, no
+environment variable, no user-local store, and no command that manages one.
+
+The reason is that a trust source anyone has to supply is a trust source most
+people do not supply. A key that has to be obtained out of band, provisioned as a
+CI secret, and kept in step across every machine that verifies is a setup step
+between someone and running the check at all — and when two machines have it
+configured differently, they answer the same commit differently without either one
+noticing. Committing the key makes `symbol-gate verify` a command that works on a
+clone, identically everywhere, with nothing to configure.
+
+The exposure is exact and is not a defect to be fixed later: **anyone who can write
+to the repository can add a key to that file, and signatures from that key then
+count.** A signature therefore proves that a key the repository lists signed one
+exact declaration; it does not prove the repository lists the keys you meant. What
+the model gives back is that the key set is an ordinary committed file, so a change
+to it is a diff, in the history, next to the approvals it authorizes.
+
+The trade was made knowingly and in that direction: a smaller guarantee that is
+actually checked everywhere, over a larger one that depends on out-of-band setup
+being right. [trust-model.md](trust-model.md#where-the-trusted-key-comes-from)
+states what a signature proves under it.
+
+Reopen this only with an argument about that trade, not about the exposure, which
+is known.

@@ -3,14 +3,15 @@
 # Deleting this file removes enforcement here and nothing else. An agent with
 # write access to this repository can delete it, and it still cannot make a
 # failing tree pass: approval evidence is a detached signature over the exact
-# canonical surface and policy, and the private key is not in the repository.
-# What this workflow provides is visibility — a build log that names what
-# changed — not authority.
+# canonical surface and policy, and the private signing key is not in the
+# repository — only the public keys it trusts are, committed at
+# .symbol-gate/trusted_keys and read from there. What this workflow provides
+# is visibility — a build log that names what changed — not authority.
 #
-# Anyone holding the public key reproduces this check locally with the same
-# command and gets the same answer. See examples/ci/verify-generic.md. The
-# verification step itself needs no network access and no GitHub API; the only
-# GitHub-specific things below are the checkout and where the secret is written.
+# Anyone holding the corresponding private key reproduces this check locally
+# with the same command and gets the same answer. The verification step
+# itself needs no network access and no GitHub API; the only GitHub-specific
+# thing below is the checkout.
 
 name: symbol-gate
 
@@ -46,19 +47,5 @@ jobs:
       - name: Build symbol-gate
         run: cargo install --path crates/symbol-gate --locked --root "$RUNNER_TEMP/tools"
 
-      # RUNNER_TEMP is outside GITHUB_WORKSPACE. That is the point: a key inside
-      # the checkout would be a key the repository supplies, and a key the
-      # repository supplies approves whatever the repository says.
-      - name: Materialize the trusted key outside the checkout
-        env:
-          TRUSTED_KEY: ${{ secrets.SYMBOL_GATE_TRUSTED_KEY }}
-        run: |
-          test -n "$TRUSTED_KEY" || { echo "SYMBOL_GATE_TRUSTED_KEY secret is unset"; exit 1; }
-          umask 077
-          printf '%s\n' "$TRUSTED_KEY" > "$RUNNER_TEMP/symbol-gate-trusted.pub"
-
       - name: Verify the signed surface
-        env:
-          SYMBOL_GATE_TRUSTED_KEY: ${{ runner.temp }}/symbol-gate-trusted.pub
-          SYMBOL_GATE_BIN: ${{ runner.temp }}/tools/bin/symbol-gate
-        run: sh examples/ci/verify.sh
+        run: '"$RUNNER_TEMP/tools/bin/symbol-gate" verify'

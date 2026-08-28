@@ -36,7 +36,6 @@
 //! declaration is one a trusted key approved — and not an oversight.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -45,7 +44,7 @@ use crate::declaration::{declaration_in, hosts_member, symbol_path};
 use crate::error::{Error, ErrorCode, ErrorDetail, Result};
 use crate::policy::{Policy, ReviewablePolicy};
 use crate::signing::{SignatureCheck, TrustedKeys};
-use crate::store::{RepoPaths, UserPaths};
+use crate::store::RepoPaths;
 use crate::surface::Surface;
 use crate::symbol::{CanonicalNode, SymbolKey};
 
@@ -119,24 +118,16 @@ impl UnapprovedReason {
 ///
 /// # Trust boundary
 ///
-/// `trusted` is supplied by the caller and is the only authority in play. This
-/// function never reads a key, a key path, or a key fingerprint out of
-/// `.symbol-gate/policy.toml` or any other repository file: the repository is
-/// exactly what is under review, so anything it names about trust is worthless.
+/// The trusted keys come from `.symbol-gate/trusted_keys` in the repository under
+/// review, and from nowhere else. This function takes no key argument, so no
+/// caller can hand it a different set: the one source is read here, before the
+/// policy and long before any extractor runs, and an absent or empty file ends
+/// the run with [`ErrorCode::TrustedKeyMissing`] rather than a verdict.
 ///
-/// One further condition on `trusted` is enforced here rather than left to the
-/// loader, so that no caller can reach this function having skipped it: the
-/// trust source must have been **named by the operator**, never picked up by
-/// default from the user-local store — see
-/// [`crate::signing::TrustedKeys::from_user_store`].
-///
-/// It is checked before the policy is read and long before any extractor runs,
-/// so a repository can never spend our time, or run its own code, on evidence we
-/// would have had no authority to believe.
-///
-/// Where the named file lives is not constrained. A key committed inside the
-/// repository under review — `--trusted-key .symbol-gate/trusted_keys` — is
-/// accepted like any other.
+/// Nothing else in the repository is consulted about trust. There is no policy
+/// field, and no convention, by which `.symbol-gate/policy.toml` or any other
+/// file can name the key that checks it — the file name above is the whole
+/// interface.
 ///
 /// # What this does not defend against
 ///
@@ -144,9 +135,10 @@ impl UnapprovedReason {
 /// this does, and which `scan`, `status` and `serve` also do — executes the
 /// repository's configured extractor commands as the invoking user, with that
 /// user's full access to their own files. A hostile repository can therefore
-/// rewrite user-local state: the trust store and the signer configuration. The
-/// checks above keep that from deciding *this* verification, and every signature
-/// is checked against a key read before any extractor starts.
+/// rewrite user-local state — the signer configuration is what is left there —
+/// and it can rewrite its own `trusted_keys`, which is a change to a committed
+/// file and is reviewed like one. Every signature checked here is checked
+/// against a key read before any extractor starts.
 ///
 /// # Freshness
 ///
@@ -155,24 +147,12 @@ impl UnapprovedReason {
 /// inspection-only scan sidecar under `.symbol-gate/work/` and any surface
 /// document the repository provides are ignored as authority — they are
 /// repository-controlled and could be made to agree with anything.
-pub fn verify(paths: &RepoPaths, trusted: &TrustedKeys) -> Result<VerificationOutcome> {
-    // 1. No external key means there is nothing to verify against. Checked first
-    //    so that a repository can never spend our time on work whose result we
-    //    would have no authority to believe.
-    if trusted.is_empty() {
-        return Err(Error::new(
-            ErrorCode::TrustedKeyMissing,
-            "no trusted key was supplied from outside repository authority; \
-             pass --trusted-key <path>. \
-             A key named by repository files carries no authority, because the \
-             repository under review controls those files.",
-        ));
-    }
-
-    // 1a. The operator must have named the trust source. Falling back to the
-    //     user-local store would let a repository that was merely *scanned* once
-    //     append its own key there and be believed forever after.
-    trusted.ensure_named()?;
+pub fn verify(paths: &RepoPaths) -> Result<VerificationOutcome> {
+    // 1. The keys, first, so a repository with no trust source never gets to
+    //    spend our time — nothing below runs, and no extractor of its choosing.
+    //    An absent file and a file holding no key both fail here; parsing never
+    //    yields an empty set.
+    let trusted = &TrustedKeys::from_repository(paths)?;
 
     // 2. Policy. Absence is "not initialized", not an unclassified I/O failure.
     let policy_path = paths.policy();
@@ -397,84 +377,6 @@ fn unapproved_error(
     Error::new(ErrorCode::SurfaceMismatch, message)
         .with_details(shown.iter().map(|u| ErrorDetail::Symbol(u.symbol.clone())))
         .with_details(crate::approval::unreadable_detail(store))
-}
-
-/// Load the trusted keys verification will accept approvals from.
-///
-/// `explicit` is the path the operator named on this invocation. When there is
-/// none, `use_user_store` decides: `true` reads the user-local trust store
-/// because the operator asked for it by other means, and `false` — the default a
-/// caller should prefer — refuses rather than picking a trust root on the
-/// operator's behalf.
-///
-/// The source must be named, which is checked here as well as in [`verify`].
-/// Where the named file sits is not: a `trusted_keys` file committed inside the
-/// repository under review loads like one anywhere else.
-///
-/// # Trust boundary
-///
-/// Repository *files* are never consulted on their own: there is no policy field
-/// or convention by which `.symbol-gate/` can name the key that will be used to
-/// check it. The operator names the key on the invocation, and that path may
-/// point into the checkout if that is what the operator meant.
-pub fn load_trusted_keys(
-    explicit: Option<&Path>,
-    user: &UserPaths,
-    use_user_store: bool,
-) -> Result<TrustedKeys> {
-    let keys = match explicit {
-        Some(path) => {
-            if !path.exists() {
-                return Err(Error::new(
-                    ErrorCode::TrustedKeyMissing,
-                    format!("trusted key file {} does not exist", path.display()),
-                )
-                .with_detail(ErrorDetail::File(path.display().to_string())));
-            }
-            TrustedKeys::from_path(path)?
-        }
-        None if use_user_store => {
-            let store = user.trust_store();
-            if !store.exists() {
-                return Err(Error::new(
-                    ErrorCode::TrustedKeyMissing,
-                    format!(
-                        "the user trust store {} was requested but does not exist; \
-                         add a key with `symbol-gate trust add` or pass --trusted-key <path>",
-                        store.display()
-                    ),
-                )
-                .with_detail(ErrorDetail::File(store.display().to_string())));
-            }
-            // Named, because the operator asked for this store rather than
-            // Symbol Gate reaching for it unprompted.
-            TrustedKeys::from_named_user_store(user)?
-        }
-        None => {
-            return Err(Error::new(
-                ErrorCode::TrustedKeyMissing,
-                format!(
-                    "no trusted key was named. The user-local trust store at {} is not consulted \
-                     by default: running any Symbol Gate command on a repository executes that \
-                     repository's configured extractors as you, so a repository you have scanned \
-                     could have added a key to it. Pass `--trusted-key <path>` to name the key \
-                     you mean.",
-                    user.trust_store().display()
-                ),
-            )
-            .with_detail(ErrorDetail::File(user.trust_store().display().to_string())));
-        }
-    };
-
-    if keys.is_empty() {
-        return Err(Error::new(
-            ErrorCode::TrustedKeyMissing,
-            "the named trust source contains no usable public keys; \
-             pass --trusted-key <path> naming a file that holds one",
-        ));
-    }
-    keys.ensure_named()?;
-    Ok(keys)
 }
 
 #[cfg(test)]

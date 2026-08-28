@@ -10,7 +10,6 @@ pub mod scan;
 pub mod serve;
 pub mod signer;
 pub mod status;
-pub mod trust;
 pub mod verify;
 
 use std::path::Path;

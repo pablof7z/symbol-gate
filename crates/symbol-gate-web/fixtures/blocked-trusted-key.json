@@ -5,6 +5,6 @@
   "blocking": {
     "code": "trusted_key_missing",
     "message": "No trusted key was supplied from outside repository authority, so the signed baseline cannot be verified. A key stored inside the repository would prove nothing.",
-    "remedy": "symbol-gate verify --trusted-key <path>"
+    "remedy": "symbol-gate verify"
   }
 }

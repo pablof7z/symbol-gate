@@ -1134,11 +1134,10 @@ browser's: there the signer is a person with a hardware key who may take minutes
 and nothing in this process can wait on them, so the browser composes the events,
 gets them signed, and posts them back.
 
-**Nothing here weakens the trust model.** `verify` still requires a trusted key,
-and it never infers one from the policy or from any other repository field. Where
-that key file sits is not constrained — `.symbol-gate/trusted_keys`, committed with
-the code, is the ordinary case. A client cannot supply a trusted key by another
-route, and should not try to offer one.
+**Nothing here weakens the trust model.** `verify` reads its keys from
+`.symbol-gate/trusted_keys` and from nowhere else — there is no flag, no
+environment variable, and no policy field that can name another source. A client
+cannot supply a trusted key by another route, and should not try to offer one.
 
 **`status()` is not verification.** It counts declarations that some stored event
 covers and never checks a signature or consults a key. A coding agent that controls

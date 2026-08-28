@@ -40,7 +40,7 @@ struct PendingResult {
 
 /// The honest limit of what a listing establishes.
 const EVIDENCE_NOTE: &str = "this lists declarations no stored event covers; it checks no \
-signature and consults no key. Run `symbol-gate verify --trusted-key <path>` for an answer that \
+signature and consults no key. Run `symbol-gate verify` for an answer that \
 means something.";
 
 /// Show every declaration that has no signature yet, with its text.

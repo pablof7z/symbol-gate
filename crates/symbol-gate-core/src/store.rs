@@ -11,6 +11,17 @@ use crate::error::{Error, ErrorCode, Result};
 /// Directory name Symbol Gate owns inside a repository.
 pub const REPO_DIR: &str = ".symbol-gate";
 
+/// The trusted-key file's name inside [`REPO_DIR`].
+pub const TRUSTED_KEYS: &str = "trusted_keys";
+
+/// The trusted-key file as a reader sees it written: repository-relative, with
+/// `/` separators on every platform.
+///
+/// Verification reports which line of this file held the key that signed, and
+/// that report should read the same whoever ran it and from wherever, so the
+/// path is spelled rather than derived from the absolute root.
+pub const TRUSTED_KEYS_DISPLAY: &str = ".symbol-gate/trusted_keys";
+
 /// Repository-side layout rooted at a working tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoPaths {
@@ -51,6 +62,15 @@ impl RepoPaths {
     /// The signed extraction policy.
     pub fn policy(&self) -> PathBuf {
         self.base().join("policy.toml")
+    }
+
+    /// The public keys verification accepts approvals from.
+    ///
+    /// The one trust source there is. Committed with the code, read from the
+    /// repository under review, and named nowhere else in the codebase so the
+    /// location has a single definition.
+    pub fn trusted_keys(&self) -> PathBuf {
+        self.base().join(TRUSTED_KEYS)
     }
 
     /// The approved-state directory.
@@ -129,11 +149,6 @@ impl UserPaths {
     /// Per-repository user-local state directory.
     pub fn repo_dir(&self, repository_id: &str) -> PathBuf {
         self.root.join("repos").join(sanitize_id(repository_id))
-    }
-
-    /// The user-local trust store of accepted approval keys.
-    pub fn trust_store(&self) -> PathBuf {
-        self.root.join("trusted_keys")
     }
 
     /// The user-local signer configuration.

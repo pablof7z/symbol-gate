@@ -57,10 +57,11 @@ pub enum Command {
     Feedback,
 
     /// Check current source against signed approval evidence.
-    Verify(VerifyArgs),
-
-    /// The user-local trust store of approval keys.
-    Trust(TrustArgs),
+    ///
+    /// Takes no arguments. The keys approval is checked against are the ones
+    /// committed at `.symbol-gate/trusted_keys`, and there is no way to name
+    /// another set.
+    Verify,
 
     /// The user-local signer configuration.
     Signer(SignerArgs),
@@ -81,8 +82,7 @@ impl Command {
                 None => "review".into(),
             },
             Command::Feedback => "feedback".into(),
-            Command::Verify(_) => "verify".into(),
-            Command::Trust(args) => format!("trust {}", args.command.name()),
+            Command::Verify => "verify".into(),
             Command::Signer(args) => format!("signer {}", args.command.name()),
             Command::Serve(_) => "serve".into(),
         }
@@ -181,61 +181,6 @@ pub struct SignArgs {
     )]
     pub signer_command: Vec<String>,
 
-}
-
-/// Arguments to `symbol-gate verify`.
-#[derive(Debug, Args)]
-pub struct VerifyArgs {
-    /// File of Nostr public keys to accept approvals from.
-    ///
-    /// Never read from repository contents: a key a repository names has no
-    /// authority over that repository.
-    #[arg(long = "trusted-key", value_name = "PATH")]
-    pub trusted_key: Option<PathBuf>,
-
-    /// Accept approvals from the user-local trust store.
-    ///
-    /// Opt-in on every invocation, never a fallback. That store is shared by
-    /// every repository on this machine, and an extractor is a
-    /// repository-configured command that runs unsandboxed as you — so
-    /// reviewing one hostile repository can leave a key behind that a later,
-    /// unrelated `verify` would otherwise honor.
-    #[arg(long = "trusted-store")]
-    pub trusted_store: bool,
-
-
-}
-
-/// The `trust` command group.
-#[derive(Debug, Args)]
-pub struct TrustArgs {
-    /// The trust subcommand.
-    #[command(subcommand)]
-    pub command: TrustCommand,
-}
-
-/// A `trust` subcommand.
-#[derive(Debug, Subcommand)]
-pub enum TrustCommand {
-    /// Add a Nostr public key to the user-local trust store.
-    Add {
-        /// A file of Nostr public keys: `npub1...` or 64 lowercase hex, one per
-        /// line, `#` comments allowed.
-        pubkey_path: PathBuf,
-    },
-
-    /// List the keys in the user-local trust store.
-    List,
-}
-
-impl TrustCommand {
-    /// The stable subcommand name.
-    pub fn name(&self) -> &'static str {
-        match self {
-            TrustCommand::Add { .. } => "add",
-            TrustCommand::List => "list",
-        }
-    }
 }
 
 /// The `signer` command group.

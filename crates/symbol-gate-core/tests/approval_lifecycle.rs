@@ -37,7 +37,7 @@ use symbol_gate_core::policy::{
     default_exclude_globs, default_source_globs, ExtractorConfig, ExtractorProtocol,
     GeneratedCodePolicy, Policy, SymbolKindPolicy, UnindexedFilePolicy, POLICY_FORMAT_VERSION,
 };
-use symbol_gate_core::signing::{Signer, TrustedKeys};
+use symbol_gate_core::signing::Signer;
 use symbol_gate_core::store::{RepoPaths, UserPaths};
 use symbol_gate_core::symbol::{
     CanonicalNode, Origin, Shape, ShapeForm, SymbolKey, SymbolKind, Visibility,
@@ -99,10 +99,10 @@ const SOURCE_FILES: [&str; 1] = ["src/lib.rs"];
 
 /// A temporary repository, the scripted extractor that feeds it, and a key.
 ///
-/// `tools` holds the extractor script, its candidate document and the trusted
-/// key file. All three live outside the repository: the key because `verify`
-/// refuses a trust source inside its subject, and the other two so they cannot
-/// perturb scope.
+/// The reviewer's public key is committed inside the repository at
+/// `.symbol-gate/trusted_keys`, which is the only place `verify` reads one.
+/// `tools` holds the extractor script and its candidate document, outside the
+/// repository so they cannot perturb scope.
 struct Fixture {
     repo: tempfile::TempDir,
     tools: tempfile::TempDir,
@@ -155,10 +155,10 @@ impl Fixture {
         .normalized();
 
         let reviewer = Reviewer::new(7);
-        write_file(&tools.path().join("trusted_keys"), &format!("{}\n", reviewer.hex()));
+        let paths = RepoPaths::new(repo.path());
+        write_file(&paths.trusted_keys(), &format!("{}\n", reviewer.hex()));
 
-        let fixture =
-            Fixture { paths: RepoPaths::new(repo.path()), repo, tools, policy, reviewer };
+        let fixture = Fixture { paths, repo, tools, policy, reviewer };
         fixture.save_policy();
         fixture.set_nodes(nodes);
         fixture
@@ -195,17 +195,12 @@ impl Fixture {
             .with_user(UserPaths { root: self.tools.path().join("home") })
     }
 
-    /// The reviewer's key, loaded the way production loads one: from a file an
-    /// operator named on the invocation.
-    fn trusted(&self) -> TrustedKeys {
-        TrustedKeys::from_path(&self.tools.path().join("trusted_keys")).expect("a hex key parses")
-    }
-
-    /// A trust set holding somebody else's key entirely.
-    fn trusted_stranger(&self) -> TrustedKeys {
-        let path = self.tools.path().join("stranger_keys");
-        write_file(&path, &format!("{}\n", Reviewer::new(199).hex()));
-        TrustedKeys::from_path(&path).expect("a hex key parses")
+    /// Replace the committed key file with somebody else's key entirely.
+    ///
+    /// The repository is the only trust source, so making the reviewer a
+    /// stranger means editing the file the repository carries.
+    fn trust_only_a_stranger(&self) {
+        write_file(&self.paths.trusted_keys(), &format!("{}\n", Reviewer::new(199).hex()));
     }
 
     fn sign(&self) -> SignOutcome {
@@ -354,7 +349,7 @@ fn a_signed_repository_verifies_from_a_copy_with_no_server() {
     // Everything `verify` needs travels with the repository: no server, no
     // session, no sequence, no user-local state.
     let (_dir, clone) = fixture.clone_repo();
-    let verified = verify(&clone, &fixture.trusted()).expect("a copy verifies on its own");
+    let verified = verify(&clone).expect("a copy verifies on its own");
     assert_eq!(verified.approved, outcome.symbols);
     assert!(verified.proof_note.contains("key possession"));
 }
@@ -362,7 +357,7 @@ fn a_signed_repository_verifies_from_a_copy_with_no_server() {
 #[test]
 fn an_unsigned_policy_is_refused_before_any_symbol_is_considered() {
     let fixture = Fixture::new(one_struct());
-    let err = verify(&fixture.paths, &fixture.trusted()).unwrap_err();
+    let err = verify(&fixture.paths).unwrap_err();
     assert_eq!(err.code, ErrorCode::PolicyChanged);
     assert!(err.message.contains("no trusted key has signed"), "{}", err.message);
 }
@@ -397,11 +392,11 @@ fn a_field_is_covered_by_its_struct_and_never_signed_separately() {
 fn an_untouched_declaration_stays_approved_and_a_new_one_does_not() {
     let fixture = Fixture::new(one_struct());
     fixture.sign();
-    verify(&fixture.paths, &fixture.trusted()).expect("verifies");
+    verify(&fixture.paths).expect("verifies");
 
     fixture.set_nodes(two_structs());
 
-    let err = verify(&fixture.paths, &fixture.trusted()).unwrap_err();
+    let err = verify(&fixture.paths).unwrap_err();
     assert_eq!(err.code, ErrorCode::SurfaceMismatch);
     assert!(err.message.contains("demo::Gadget"), "{}", err.message);
     assert!(
@@ -414,7 +409,7 @@ fn an_untouched_declaration_stays_approved_and_a_new_one_does_not() {
     let second = fixture.sign();
     assert_eq!(second.symbols, 1, "an already-approved declaration was signed again");
     assert!(!second.policy, "the policy was signed twice");
-    verify(&fixture.paths, &fixture.trusted()).expect("now everything is approved");
+    verify(&fixture.paths).expect("now everything is approved");
 }
 
 /// Changing a member changes its owner's declaration, and only its owner's.
@@ -422,11 +417,11 @@ fn an_untouched_declaration_stays_approved_and_a_new_one_does_not() {
 fn changing_a_field_reopens_its_struct_and_nothing_else() {
     let fixture = Fixture::new(two_structs());
     fixture.sign();
-    verify(&fixture.paths, &fixture.trusted()).expect("verifies");
+    verify(&fixture.paths).expect("verifies");
 
     fixture.set_nodes(retyped_field(two_structs()));
 
-    let err = verify(&fixture.paths, &fixture.trusted()).unwrap_err();
+    let err = verify(&fixture.paths).unwrap_err();
     assert!(err.message.contains("demo::Widget"), "{}", err.message);
     assert!(!err.message.contains("demo::Gadget"), "{}", err.message);
     // Exactly one symbol, named: the struct, not the field.
@@ -442,12 +437,12 @@ fn reverting_a_declaration_restores_its_earlier_approval() {
 
     fixture.set_nodes(retyped_field(one_struct()));
     fixture.sign();
-    verify(&fixture.paths, &fixture.trusted()).expect("the edited form verifies");
+    verify(&fixture.paths).expect("the edited form verifies");
 
     // Back to the original. Nothing re-signed it; the first signature still
     // covers it, because it covers that text.
     fixture.set_nodes(one_struct());
-    verify(&fixture.paths, &fixture.trusted())
+    verify(&fixture.paths)
         .expect("the reverted declaration is covered by its original signature");
 }
 
@@ -470,7 +465,7 @@ fn documenting_a_symbol_never_invalidates_its_approval() {
     }
     fixture.set_nodes(documented);
 
-    verify(&fixture.paths, &fixture.trusted())
+    verify(&fixture.paths)
         .expect("documentation is not part of the signed declaration");
 }
 
@@ -487,7 +482,8 @@ fn an_approval_signed_by_an_untrusted_key_approves_nothing() {
     // Storing succeeded — nothing validates on the way in — and against a trust
     // set that does not name this key it bought exactly nothing.
     assert!(!fixture.store().is_empty());
-    let err = verify(&fixture.paths, &fixture.trusted_stranger()).unwrap_err();
+    fixture.trust_only_a_stranger();
+    let err = verify(&fixture.paths).unwrap_err();
     assert_eq!(err.code, ErrorCode::PolicyChanged);
 }
 
@@ -504,7 +500,7 @@ fn tampering_with_a_stored_declaration_breaks_its_own_signature() {
     forged.content = "pub struct Widget {\n    pub size: u64,\n}".into();
     write_bytes(&fixture.paths.events_dir().join(&stored.file), &forged.to_json().unwrap());
 
-    let err = verify(&fixture.paths, &fixture.trusted()).unwrap_err();
+    let err = verify(&fixture.paths).unwrap_err();
     assert_eq!(err.code, ErrorCode::SurfaceMismatch);
     assert!(err.message.contains("demo::Widget"), "{}", err.message);
 }
@@ -515,7 +511,7 @@ fn tampering_with_a_stored_declaration_breaks_its_own_signature() {
 fn an_edited_policy_is_no_longer_signed() {
     let mut fixture = Fixture::new(one_struct());
     fixture.sign();
-    verify(&fixture.paths, &fixture.trusted()).expect("verifies");
+    verify(&fixture.paths).expect("verifies");
 
     // Excluding a kind removes symbols from review entirely. Unsigned, that
     // would be an attacker's cheapest possible move.
@@ -523,23 +519,33 @@ fn an_edited_policy_is_no_longer_signed() {
     fixture.policy = fixture.policy.clone().normalized();
     fixture.save_policy();
 
-    let err = verify(&fixture.paths, &fixture.trusted()).unwrap_err();
+    let err = verify(&fixture.paths).unwrap_err();
     assert_eq!(err.code, ErrorCode::PolicyChanged);
 }
 
-/// The trusted key may be committed alongside the code it approves: a
-/// `trusted_keys` file inside the repository verifies exactly as one outside it.
+/// The trusted key is committed alongside the code it approves, and that file is
+/// the only thing consulted: with it gone, no copy anywhere else stands in.
 #[test]
-fn a_trust_source_inside_the_repository_verifies() {
+fn the_key_comes_from_the_repository_and_no_copy_elsewhere_substitutes() {
     let fixture = Fixture::new(one_struct());
     let signed = fixture.sign();
 
-    let inside = fixture.paths.base().join("trusted_keys");
-    write_file(&inside, &format!("{}\n", fixture.reviewer.hex()));
-
-    let keys = TrustedKeys::from_path(&inside).expect("parses");
-    let outcome = verify(&fixture.paths, &keys).expect("verifies against a key in the repository");
+    // The committed file is what makes this verify.
+    let outcome = verify(&fixture.paths).expect("verifies against the committed key");
     assert_eq!(outcome.approved, signed.symbols);
+
+    // Put the very same key everywhere else it could plausibly be looked for,
+    // then take away the committed one.
+    let elsewhere = tempfile::tempdir().expect("elsewhere");
+    let key_line = format!("{}\n", fixture.reviewer.hex());
+    write_file(&elsewhere.path().join("trusted_keys"), &key_line);
+    write_file(&fixture.paths.root.join("trusted_keys"), &key_line);
+    write_file(&fixture.paths.base().join("keys.pub"), &key_line);
+    std::fs::remove_file(fixture.paths.trusted_keys()).expect("remove the committed key file");
+
+    let err = verify(&fixture.paths).unwrap_err();
+    assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
+    assert!(err.message.contains(".symbol-gate/trusted_keys"), "{}", err.message);
 }
 
 // ---------------------------------------------------------------------------
@@ -603,7 +609,7 @@ fn a_damaged_event_file_is_reported_and_costs_no_other_symbol_its_approval() {
     assert_eq!(store.unreadable().len(), 1);
     assert_eq!(store.unreadable()[0].0, "broken.json");
     // And everything whose evidence is intact still verifies.
-    verify(&fixture.paths, &fixture.trusted()).expect("one broken file is not a verdict");
+    verify(&fixture.paths).expect("one broken file is not a verdict");
 }
 
 /// Signing is idempotent: a second run over an unchanged repository writes

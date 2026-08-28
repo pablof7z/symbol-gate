@@ -54,8 +54,9 @@ deterministic canonical surface, diffs it against the last signed surface, makes
 one review item per changed symbol, and accepts the result only when an
 externally trusted Nostr public key verifies a BIP-340 signature over an
 approval event binding the exact canonical surface + policy. Coding agents are assumed to control the whole
-repository, including everything under `.symbol-gate/`. They do not control the
-private key or the trusted key path.
+repository, including everything under `.symbol-gate/` — the trusted key file
+among it. What they do not control is the private key, and no signature exists
+without it.
 
 ## Invariants that cut across modules
 
@@ -137,7 +138,7 @@ symbol-gate review start | list | approve <item-id> | feedback <item-id> <messag
 symbol-gate review clear-feedback <item-id> | sign
 symbol-gate feedback list | export
 symbol-gate notes path <symbol-key>
-symbol-gate verify --trusted-key <path>
+symbol-gate verify
 ```
 Every command takes `--json`. JSON success = one documented value with a schema
 version; human progress text never mixes into stdout under `--json`. JSON failure

@@ -204,7 +204,6 @@ fn user_layout_stays_under_its_root() {
     let paths = UserPaths { root: native(&["home", "state", "symbol-gate"]) };
     for path in [
         paths.repo_dir("sg-abc"),
-        paths.trust_store(),
         paths.signer_config(),
         paths.client_dir("web"),
     ] {

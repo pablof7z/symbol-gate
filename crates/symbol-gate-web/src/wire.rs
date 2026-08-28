@@ -451,7 +451,7 @@ pub struct SignRequest {
 
 /// The honest limit of what storing an approval establishes.
 pub const STORED_NOTE: &str = "stored, not verified. Nothing here checked a signature or consulted \
-a key. Run `symbol-gate verify --trusted-key <path>` for an answer that means something.";
+a key. Run `symbol-gate verify` for an answer that means something.";
 
 /// The result of `POST /sign`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

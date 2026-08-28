@@ -58,7 +58,7 @@ use symbol_gate_core::error::{ErrorCode, ErrorDetail};
 use symbol_gate_core::extractor::presets::{RUST_PRESET, TYPESCRIPT_PRESET};
 use symbol_gate_core::nostr::{Event, PublicKey, UnsignedEvent};
 use symbol_gate_core::onboarding::{init, InitOptions};
-use symbol_gate_core::signing::{Signer, TrustedKeys};
+use symbol_gate_core::signing::Signer;
 use symbol_gate_core::store::{RepoPaths, UserPaths};
 use symbol_gate_core::surface::Surface;
 use symbol_gate_core::symbol::{CanonicalNode, SymbolKind};
@@ -122,7 +122,6 @@ struct Repo {
     user: UserPaths,
     signing: SigningKey,
     npub: String,
-    trusted: TrustedKeys,
     mutations: PathBuf,
 }
 
@@ -148,8 +147,14 @@ fn setup(lang: &Lang) -> Option<Repo> {
     copy_tree(&source, &root);
     let root = root.canonicalize().expect("canonical root");
 
-    let (signing, npub, trusted) = keygen(dir.path());
+    let (signing, npub) = keygen();
     let user = UserPaths { root: dir.path().join("user") };
+
+    // The one trust source: the approver's public key, committed inside the
+    // checkout at `.symbol-gate/trusted_keys`.
+    let paths = RepoPaths::new(&root);
+    std::fs::create_dir_all(paths.base()).expect("create .symbol-gate");
+    std::fs::write(paths.trusted_keys(), format!("{npub}\n")).expect("write trusted keys");
 
     let outcome = init(
         &RepoPaths::new(&root),
@@ -171,7 +176,7 @@ fn setup(lang: &Lang) -> Option<Repo> {
     }
     assert!(!outcome.created_approval, "init must never create approval evidence");
 
-    Some(Repo { _dir: dir, root, user, signing, npub, trusted, mutations })
+    Some(Repo { _dir: dir, root, user, signing, npub, mutations })
 }
 
 macro_rules! repo_or_skip {
@@ -188,7 +193,7 @@ macro_rules! repo_or_skip {
 /// `verify` refuses a trust source the operator did not name and one that
 /// resolves inside the repository under review, so the file goes in the lab
 /// directory rather than the checkout.
-fn keygen(base: &Path) -> (SigningKey, String, TrustedKeys) {
+fn keygen() -> (SigningKey, String) {
     let mut bytes = [0x33u8; 32];
     bytes[0] = 0x01;
     let signing = SigningKey::from_bytes(&bytes.into()).expect("valid scalar");
@@ -196,12 +201,7 @@ fn keygen(base: &Path) -> (SigningKey, String, TrustedKeys) {
         signing.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
     let npub = PublicKey::parse(&hex).expect("valid x-only key").to_npub();
 
-    let dir = base.join("trust");
-    std::fs::create_dir_all(&dir).expect("trust dir");
-    let path = dir.join("approver.npub");
-    std::fs::write(&path, format!("{npub}\n")).expect("write trust file");
-    let trusted = TrustedKeys::from_path(&path).expect("trust file loads");
-    (signing, npub, trusted)
+    (signing, npub)
 }
 
 /// Signs approval events in-process, standing in for a NIP-07 extension.
@@ -322,13 +322,13 @@ impl Repo {
     /// Sign everything, then prove `verify` accepts it.
     fn adopt(&self) {
         self.sign_everything();
-        let outcome = self.workspace().verify(&self.trusted).expect("the surface verifies");
+        let outcome = self.workspace().verify().expect("the surface verifies");
         assert!(outcome.approved > 0, "nothing was approved");
     }
 
     /// The symbols `verify` reports as lacking a trusted signature, sorted.
     fn unapproved(&self) -> Vec<String> {
-        match self.workspace().verify(&self.trusted) {
+        match self.workspace().verify() {
             Ok(_) => Vec::new(),
             Err(error) => {
                 assert_eq!(
@@ -681,7 +681,7 @@ fn section_sign_and_verify(lang: &Lang) {
     // And `verify` refuses, naming the policy rather than the symbols: an
     // unsigned policy decides which symbols are reviewable at all, so it is
     // checked before a single extractor runs.
-    let refusal = repo.workspace().verify(&repo.trusted).expect_err("an unsigned repo fails");
+    let refusal = repo.workspace().verify().expect_err("an unsigned repo fails");
     assert_eq!(refusal.code, ErrorCode::PolicyChanged);
 
     let signed = repo.sign_everything();
@@ -691,7 +691,7 @@ fn section_sign_and_verify(lang: &Lang) {
     assert_eq!(after.unsigned, Vec::<String>::new(), "[{}] nothing is left unsigned", lang.id);
     assert!(after.policy_signed);
 
-    let outcome = repo.workspace().verify(&repo.trusted).expect("the surface verifies");
+    let outcome = repo.workspace().verify().expect("the surface verifies");
     assert_eq!(outcome.approved, before.symbols);
     assert_eq!(outcome.repository_id, before.repository_id);
     // What a valid signature does and does not prove, said in the result.
@@ -731,7 +731,7 @@ fn assert_invisible(lang: &Lang, mutation: &str) {
         lang.id
     );
     repo.workspace()
-        .verify(&repo.trusted)
+        .verify()
         .unwrap_or_else(|e| panic!("[{}] `{mutation}` cost an approval: {}", lang.id, e.message));
 }
 
@@ -800,7 +800,7 @@ fn section_documentation(lang: &Lang) {
         "[{}] rewriting documentation changed a declaration",
         lang.id
     );
-    repo.workspace().verify(&repo.trusted).unwrap_or_else(|e| {
+    repo.workspace().verify().unwrap_or_else(|e| {
         panic!("[{}] answering a question cost an approval: {}", lang.id, e.message)
     });
 }
@@ -848,7 +848,7 @@ fn assert_reopens_exactly_what_changed(lang: &Lang, mutation: &str) {
     // Re-signing exactly those is enough. Nothing else was waiting.
     repo.sign_everything();
     repo.workspace()
-        .verify(&repo.trusted)
+        .verify()
         .unwrap_or_else(|e| panic!("[{}] re-signing was not enough: {}", lang.id, e.message));
 }
 
@@ -998,7 +998,7 @@ fn section_coverage(lang: &Lang) {
 
     let error = repo
         .workspace()
-        .verify(&repo.trusted)
+        .verify()
         .expect_err("an unclaimed source file must fail closed");
     assert_eq!(error.code, ErrorCode::CoverageUncovered);
     assert!(

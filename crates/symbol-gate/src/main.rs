@@ -49,8 +49,7 @@ fn run(ctx: &Ctx, cli: &Cli) -> Result<Outcome> {
             None => commands::serve::serve(ctx, None, true),
         },
         Command::Feedback => commands::feedback::run(ctx),
-        Command::Verify(args) => commands::verify::run(ctx, args),
-        Command::Trust(args) => commands::trust::run(ctx, &args.command),
+        Command::Verify => commands::verify::run(ctx),
         Command::Signer(args) => commands::signer::run(ctx, &args.command),
         Command::Serve(args) => commands::serve::run(ctx, args),
     }
@@ -165,6 +164,9 @@ mod tests {
         assert_eq!(guess_command(&argv(&["--json"])), "symbol-gate");
         assert_eq!(guess_command(&argv(&["review", "approve", "item-x"])), "review approve");
         assert_eq!(guess_command(&argv(&["--json", "review", "approve"])), "review approve");
+        // A flag after the command word is an argument, not a name — and this
+        // is the realistic case, since guessing only happens for argv that
+        // failed to parse, such as a stale script still passing a removed flag.
         assert_eq!(guess_command(&argv(&["verify", "--trusted-key", "k.pub"])), "verify");
         assert_eq!(guess_command(&argv(&["--json", "-C", "/repo", "init"])), "init");
         assert_eq!(guess_command(&argv(&["--directory=/repo", "scan"])), "scan");

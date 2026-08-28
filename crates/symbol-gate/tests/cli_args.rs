@@ -48,7 +48,6 @@ fn every_command_parses_to_its_reported_name() {
         (vec!["review", "sign"], "review sign"),
         (vec!["feedback"], "feedback"),
         (vec!["verify"], "verify"),
-        (vec!["trust", "list"], "trust list"),
         (vec!["signer", "set", "--command", "sg-sign"], "signer set"),
         (vec!["serve"], "serve"),
     ];
@@ -101,19 +100,24 @@ fn there_is_no_private_key_signing_flag_anywhere() {
 }
 
 
+/// `verify` takes no arguments: the keys are the ones the repository commits,
+/// and there is nothing to name. A flag that once did is now a usage error, so
+/// an old script fails loudly rather than appearing to still choose a key.
 #[test]
-fn verify_names_its_trust_source_explicitly() {
-    // Parsing allows neither flag; the refusal happens at run time so the
-    // message can explain why the user store is not a fallback.
+fn verify_takes_no_trust_argument_at_all() {
     let cli = parse(&["verify"]);
-    let Command::Verify(args) = cli.command else { panic!("expected verify") };
-    assert!(args.trusted_key.is_none());
-    assert!(!args.trusted_store);
+    assert!(matches!(cli.command, Command::Verify), "{:?}", cli.command);
 
-    let cli = parse(&["verify", "--trusted-store"]);
-    let Command::Verify(args) = cli.command else { panic!("expected verify") };
-    assert!(args.trusted_store);
-    assert!(args.trusted_key.is_none());
+    for argv in [
+        vec!["verify", "--trusted-key", "k.pub"],
+        vec!["verify", "--trusted-store"],
+    ] {
+        assert!(
+            Cli::try_parse_from(std::iter::once("symbol-gate").chain(argv.iter().copied()))
+                .is_err(),
+            "accepted {argv:?}"
+        );
+    }
 }
 
 

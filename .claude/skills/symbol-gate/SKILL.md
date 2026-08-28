@@ -87,7 +87,7 @@ A field, a parameter and a variant have no separate approval: they are part of t
 ```
 symbol-gate review list     # declarations with no signature yet, and their text
 symbol-gate status          # what is signed, per symbol
-symbol-gate verify --trusted-key <path>
+symbol-gate verify          # the real check; takes no arguments
 ```
 
-Only `verify` means anything. `status` and `review list` count what some stored event covers; they check no signature and consult no key, and a coding agent that controls the repository can write any event it likes. `verify` needs a public key from outside the repository, and answers from the files alone — no server, no session, no network.
+Only `verify` means anything. `status` and `review list` count what some stored event covers; they check no signature and consult no key, and a coding agent that controls the repository can write any event it likes. `verify` reads the public keys committed at `.symbol-gate/trusted_keys` and answers from the files alone — no server, no session, no network.

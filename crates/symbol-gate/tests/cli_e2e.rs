@@ -203,6 +203,11 @@ impl Repo {
         self.tools.path().join(name)
     }
 
+    /// `SYMBOL_GATE_HOME` for this repository's invocations.
+    fn home_path(&self) -> PathBuf {
+        self.home.path().to_path_buf()
+    }
+
     /// Run the binary with the repository as its working directory.
     fn run(&self, args: &[&str]) -> Run {
         self.run_in(self.root(), args)
@@ -290,22 +295,29 @@ impl Repo {
         self.tool("extractor-ran")
     }
 
-    /// The reproducible test signer and the public key that accepts it.
+    /// The reproducible test signer, and the key it signs with committed as the
+    /// repository's trusted key.
     ///
-    /// Returns the signer command and a trusted-key file beside the repository.
-    /// No external tool and no randomness, so these tests never skip.
-    fn keypair(&self, name: &str) -> Option<(PathBuf, PathBuf)> {
+    /// `.symbol-gate/trusted_keys` is the only place `verify` reads a key, so a
+    /// test that wants verification to pass commits one here. Returns the signer
+    /// command. No external tool and no randomness, so these tests never skip.
+    fn keypair(&self, name: &str) -> Option<PathBuf> {
         let signer = test_signer_binary();
         if !signer.is_file() {
             eprintln!("skipping: build the test-signer example first ({})", signer.display());
             return None;
         }
-        // A name other than "id" gets a genuinely different key, so a test
-        // asking for a stranger gets one rather than the same key twice.
+        self.trust(name);
+        Some(signer)
+    }
+
+    /// Commit one key at `.symbol-gate/trusted_keys`, replacing what is there.
+    ///
+    /// A name other than "id" is a genuinely different key, so a test asking for
+    /// a stranger gets one rather than the same key twice.
+    fn trust(&self, name: &str) {
         let npub = if name == "id" { TEST_SIGNER_NPUB } else { STRANGER_NPUB };
-        let public = self.tool(&format!("{name}.npub"));
-        std::fs::write(&public, format!("{npub}\n")).expect("write trusted key");
-        Some((signer, public))
+        write_file(&self.root().join(".symbol-gate/trusted_keys"), &format!("{npub}\n"));
     }
 
     /// Sign every declaration that has no signature yet.
@@ -458,7 +470,6 @@ fn every_command_emits_exactly_one_json_value_with_the_documented_envelope() {
         vec!["--json", "status"],
         vec!["--json", "review", "list"],
         vec!["--json", "feedback"],
-        vec!["--json", "trust", "list"],
     ] {
         // `result` asserts the envelope's exact key set and command name.
         repo.run(&args).expect_ok().result();
@@ -507,7 +518,7 @@ fn a_usage_error_is_an_ordinary_failure_envelope_not_a_help_screen() {
 #[test]
 fn the_whole_loop_runs_from_json_output_alone() {
     let repo = Repo::new();
-    let Some((private, public)) = repo.keypair("id") else { return };
+    let Some(private) = repo.keypair("id") else { return };
 
     // Nothing is signed to begin with, and `review list` says what needs to be.
     let listed = repo.run(&["--json", "review", "list"]).expect_ok().result();
@@ -526,7 +537,7 @@ fn the_whole_loop_runs_from_json_output_alone() {
     assert_eq!(signed["symbols"], unsigned.len());
 
     let verified = repo
-        .run(&["--json", "verify", "--trusted-key", &public.display().to_string()])
+        .run(&["--json", "verify"])
         .expect_ok()
         .result();
     assert_eq!(verified["approved"], unsigned.len());
@@ -543,9 +554,9 @@ fn the_whole_loop_runs_from_json_output_alone() {
 #[test]
 fn an_untouched_declaration_stays_signed_and_a_new_one_does_not() {
     let repo = Repo::new();
-    let Some((private, public)) = repo.keypair("id") else { return };
+    let Some(private) = repo.keypair("id") else { return };
     repo.sign_everything(&private);
-    repo.run(&["--json", "verify", "--trusted-key", &public.display().to_string()]).expect_ok();
+    repo.run(&["--json", "verify"]).expect_ok();
 
     // A new declaration appears; the existing ones are untouched.
     let mut nodes = base_nodes();
@@ -556,7 +567,7 @@ fn an_untouched_declaration_stays_signed_and_a_new_one_does_not() {
     ));
     repo.set_nodes(nodes);
 
-    let run = repo.run(&["--json", "verify", "--trusted-key", &public.display().to_string()]);
+    let run = repo.run(&["--json", "verify"]);
     assert_eq!(run.error_code(), "surface_mismatch", "{}", run.describe());
     let message = run.error()["message"].as_str().expect("message").to_string();
     assert!(message.contains("Extra"), "{message}");
@@ -566,7 +577,7 @@ fn an_untouched_declaration_stays_signed_and_a_new_one_does_not() {
     let again = repo.sign_everything(&private);
     assert_eq!(again["symbols"], 1);
     assert_eq!(again["policy"], false);
-    repo.run(&["--json", "verify", "--trusted-key", &public.display().to_string()]).expect_ok();
+    repo.run(&["--json", "verify"]).expect_ok();
 }
 
 // ---------------------------------------------------------------------------
@@ -576,15 +587,14 @@ fn an_untouched_declaration_stays_signed_and_a_new_one_does_not() {
 #[test]
 fn an_unsigned_declaration_exits_two() {
     let repo = Repo::new();
-    let Some((private, public)) = repo.keypair("id") else { return };
+    let Some(private) = repo.keypair("id") else { return };
     repo.sign_everything(&private);
 
     let mut nodes = base_nodes();
     nodes.push(node("rust::pkg:demo/mod:core/struct:Extra", "struct", "type_decl"));
     repo.set_nodes(nodes);
 
-    repo.run(&["--json", "verify", "--trusted-key", &public.display().to_string()])
-        .expect_code(2);
+    repo.run(&["--json", "verify"]).expect_code(2);
 }
 
 #[test]
@@ -596,13 +606,13 @@ fn a_missing_trusted_key_exits_four() {
 #[test]
 fn an_untrusted_signer_exits_four() {
     let repo = Repo::new();
-    let Some((private, _)) = repo.keypair("id") else { return };
-    let Some((_, stranger)) = repo.keypair("stranger") else { return };
+    let Some(private) = repo.keypair("id") else { return };
     repo.sign_everything(&private);
 
-    // Every signature is genuine, and none of them is by a key this trust set
-    // names. The policy is checked first, so that is what refuses.
-    let run = repo.run(&["--json", "verify", "--trusted-key", &stranger.display().to_string()]);
+    // Every signature is genuine, and none of them is by the key the repository
+    // now commits. The policy is checked first, so that is what refuses.
+    repo.trust("stranger");
+    let run = repo.run(&["--json", "verify"]);
     run.expect_code(5);
     assert_eq!(run.error_code(), "policy_changed", "{}", run.describe());
 }
@@ -637,21 +647,25 @@ fn verify_refuses_before_running_the_extractor_when_no_key_is_supplied() {
 #[test]
 fn a_private_key_is_refused_as_a_trusted_key_rather_than_crashing() {
     let repo = Repo::new();
-    let nsec = repo.tool("leaked.nsec");
-    write_file(&nsec, "nsec1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqz9
-");
-    let run = repo.run(&["--json", "verify", "--trusted-key", &nsec.display().to_string()]);
+    // Committed where the public keys belong, which is the mistake this guards.
+    write_file(
+        &repo.root().join(".symbol-gate/trusted_keys"),
+        "nsec1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqz9
+",
+    );
+    let run = repo.run(&["--json", "verify"]);
     assert_ne!(run.code, 0, "{}", run.describe());
     let message = run.error()["message"].as_str().expect("message").to_string();
     assert!(message.contains("rotate"), "{message}");
 }
 
-/// The acceptance property: a copy of the repository plus a key verifies with
-/// no server, no session, and nothing user-local.
+/// The acceptance property: a copy of the repository verifies on its own, with
+/// no server, no session, and nothing user-local. The key travels in the copy,
+/// because it is a committed file.
 #[test]
-fn verification_works_from_a_copy_with_nothing_but_the_files_and_a_key() {
+fn verification_works_from_a_copy_with_nothing_but_the_files() {
     let repo = Repo::new();
-    let Some((private, public)) = repo.keypair("id") else { return };
+    let Some(private) = repo.keypair("id") else { return };
     repo.sign_everything(&private);
 
     let clone = tempfile::tempdir().expect("clone dir");
@@ -660,7 +674,7 @@ fn verification_works_from_a_copy_with_nothing_but_the_files_and_a_key() {
     // A fresh user-local home, so nothing carried over from the original.
     let empty_home = tempfile::tempdir().expect("home");
     let output = Command::new(BIN)
-        .args(["--json", "verify", "--trusted-key", &public.display().to_string()])
+        .args(["--json", "verify"])
         .current_dir(clone.path())
         .env("SYMBOL_GATE_HOME", empty_home.path())
         .output()
@@ -674,21 +688,28 @@ fn verification_works_from_a_copy_with_nothing_but_the_files_and_a_key() {
     );
 }
 
-/// The trusted key may be committed alongside the code: `--trusted-key
-/// .symbol-gate/trusted_keys` names a file in the checkout and verifies.
+/// `.symbol-gate/trusted_keys` is the only file that supplies a key, and with it
+/// gone nothing else stands in — not a copy beside the repository, not one in
+/// `SYMBOL_GATE_HOME`, not one under `.symbol-gate/` by another name. There is
+/// no flag to point at any of them either, so this is the whole surface.
 #[test]
-fn a_trusted_key_inside_the_repository_is_accepted() {
+fn no_key_outside_the_committed_file_can_substitute_for_it() {
     let repo = Repo::new();
-    let Some((private, public)) = repo.keypair("id") else { return };
+    let Some(private) = repo.keypair("id") else { return };
     repo.sign_everything(&private);
+    repo.run(&["--json", "verify"]).expect_ok().result();
 
-    // The same key, moved inside the repository the reviewer is checking.
-    let inside = repo.root().join(".symbol-gate/trusted_keys");
-    write_file(&inside, &std::fs::read_to_string(&public).expect("read key"));
+    // The same key, everywhere Symbol Gate ever read one or could be pointed at.
+    let key_line = format!("{TEST_SIGNER_NPUB}\n");
+    write_file(&repo.tool("approver.npub"), &key_line);
+    write_file(&repo.home_path().join("trusted_keys"), &key_line);
+    write_file(&repo.root().join("trusted_keys"), &key_line);
+    write_file(&repo.root().join(".symbol-gate/reviewer.npub"), &key_line);
+    std::fs::remove_file(repo.root().join(".symbol-gate/trusted_keys")).expect("remove key file");
 
-    repo.run(&["--json", "verify", "--trusted-key", &inside.display().to_string()])
-        .expect_ok()
-        .result();
+    let run = repo.run(&["--json", "verify"]);
+    run.expect_code(4);
+    assert_eq!(run.error_code(), "trusted_key_missing", "{}", run.describe());
 }
 
 // ---------------------------------------------------------------------------

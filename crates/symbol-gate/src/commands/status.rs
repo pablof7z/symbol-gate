@@ -10,7 +10,7 @@ use crate::json::Outcome;
 /// The honest limit of what `status` establishes.
 const EVIDENCE_NOTE: &str = "status counts declarations some stored event covers; it checks no \
 signature and consults no key. A coding agent that controls this repository can write any event \
-it likes. Run `symbol-gate verify --trusted-key <path>` for an answer that means something.";
+it likes. Run `symbol-gate verify` for an answer that means something.";
 
 /// How many unsigned symbols to name before counting the rest.
 const NAMED: usize = 10;

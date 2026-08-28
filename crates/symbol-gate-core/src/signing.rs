@@ -4,7 +4,6 @@
 //! key that a coding agent cannot invoke autonomously. Trusted public keys always
 //! come from outside candidate repository authority.
 
-use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use crate::nostr::{Event, PublicKey, UnsignedEvent};
@@ -217,147 +216,37 @@ pub struct TrustedKey {
     pub source: String,
 }
 
-/// Where a trusted key set came from, and therefore what authority it carries.
+/// The public keys approval may come from.
 ///
-/// Provenance is part of the trust decision, not decoration on it. Two
-/// byte-identical key sets can differ in whether they may authorize anything:
-/// one an operator named on this invocation is authority, and one Symbol Gate
-/// found on its own in a directory the repository under review can write is not.
-/// Keeping the origin attached to the keys is what lets [`crate::verify::verify`]
-/// tell them apart no matter which loader produced them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum TrustSource {
-    /// Built directly by a caller that vouches for the keys itself.
-    ///
-    /// Carries no path, so `verify` has nothing to resolve and does not try: an
-    /// embedder constructing this is asserting the provenance on its own behalf,
-    /// and this is the one way to hand `verify` keys it will not question. Every
-    /// loader in this module records a real path instead, so a set with this
-    /// provenance did not come from one of them. `TrustedKeys::default()` also
-    /// carries it and is empty, which `verify` refuses on emptiness first.
-    #[default]
-    Caller,
-    /// A file the operator named on this invocation.
-    Named {
-        /// The file the keys were read from.
-        path: PathBuf,
-    },
-    /// The user-local trust store, consulted because nothing else was named.
-    ///
-    /// Not authority. Every extractor Symbol Gate has ever run for this user
-    /// could have written this file; see [`TrustedKeys::from_user_store`].
-    UnnamedUserStore {
-        /// The trust store the keys were read from.
-        path: PathBuf,
-    },
-}
-
-impl TrustSource {
-    /// The file the keys were read from, when they were read from one.
-    pub fn path(&self) -> Option<&Path> {
-        match self {
-            TrustSource::Caller => None,
-            TrustSource::Named { path } | TrustSource::UnnamedUserStore { path } => Some(path),
-        }
-    }
-
-    /// A short phrase naming where this trust source came from.
-    pub fn describe(&self) -> String {
-        match self {
-            TrustSource::Caller => "keys supplied directly by the caller".to_string(),
-            TrustSource::Named { path } => path.display().to_string(),
-            TrustSource::UnnamedUserStore { path } => {
-                format!("the user trust store at {}", path.display())
-            }
-        }
-    }
-
-    /// Whether the operator named this source on this invocation.
-    pub fn is_named(&self) -> bool {
-        !matches!(self, TrustSource::UnnamedUserStore { .. })
-    }
-}
-
-/// The set of externally supplied keys approval may come from.
+/// One source, always: `.symbol-gate/trusted_keys` in the repository under
+/// review, committed with the code it approves. There is no flag, no
+/// environment variable, and no user-local store, so there is nothing about a
+/// key set to distinguish and nothing for a caller to choose.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrustedKeys {
-    /// Accepted keys, in load order.
+    /// Accepted keys, in file order.
     pub keys: Vec<TrustedKey>,
-    /// Where the set came from, and therefore what authority it carries.
-    pub source: TrustSource,
 }
 
 impl TrustedKeys {
-    /// Load keys from an explicit path, which may be a single key or an
-    /// `authorized_keys`-style list.
+    /// Read the repository's trusted keys.
     ///
-    /// Blank lines and `#` comments are skipped; any other unparseable line is a
-    /// failure rather than a silent omission, because a trust file one line
-    /// shorter than its author believes is a security hole.
+    /// Blank lines and `#` comments are skipped; any other unparseable line
+    /// fails the whole read rather than being silently omitted, because a trust
+    /// file one line shorter than its author believes is a security hole.
     ///
-    /// The operator named this path, so the result is [`TrustSource::Named`].
-    /// Any readable path is accepted, including one inside the repository under
-    /// review: `--trusted-key .symbol-gate/trusted_keys` names a key committed
-    /// alongside the code, and that is a supported way to run `verify`.
-    pub fn from_path(path: &Path) -> Result<TrustedKeys> {
-        let bytes = crate::store::read_file(path)?;
-        parse_trusted_keys(&bytes, path, TrustSource::Named { path: path.to_path_buf() })
-    }
-
-    /// Load keys from the user-local trust store, *without* the operator naming it.
-    ///
-    /// The result is [`TrustSource::UnnamedUserStore`], which
-    /// [`crate::verify::verify`] refuses. Use
-    /// [`TrustedKeys::from_named_user_store`] when the operator asked for this
-    /// store by name.
-    ///
-    /// # This store is not outside the attacker's reach
-    ///
-    /// The store lives under `SYMBOL_GATE_HOME` or the platform data directory,
-    /// so no repository *file* names it — but that is a weaker property than it
-    /// looks. `SYMBOL_GATE_HOME` is an environment variable, and whoever
-    /// configures the CI job that runs Symbol Gate sets it. And running `scan`,
-    /// `status`, `review start`, or `review sign` on a repository executes that
-    /// repository's configured extractor commands as the invoking user, with no
-    /// sandbox — so any repository that has ever been scanned could have appended
-    /// its own key to this file. The compromise then outlives that repository:
-    /// every later verification of every *other* repository would accept it.
-    ///
-    /// A check whose trust root can be written by the code it is checking is not
-    /// a check. That is why this loader marks its result unnamed and `verify`
-    /// declines it.
-    ///
-    /// A missing store is [`ErrorCode::TrustedKeyMissing`], never an empty set:
+    /// An absent file is [`ErrorCode::TrustedKeyMissing`], never an empty set:
     /// verifying against no keys would succeed at checking nothing.
-    pub fn from_user_store(user: &crate::store::UserPaths) -> Result<TrustedKeys> {
-        Self::read_user_store(user, |path| TrustSource::UnnamedUserStore { path })
-    }
-
-    /// Load keys from the user-local trust store because the operator asked for it.
-    ///
-    /// Identical parsing to [`TrustedKeys::from_user_store`], but the result is
-    /// [`TrustSource::Named`] and `verify` will accept it. Everything that doc
-    /// comment says about who can write this file is still true — the operator
-    /// has simply been given the chance to say they accept it, which is the whole
-    /// difference between a default and a decision.
-    pub fn from_named_user_store(user: &crate::store::UserPaths) -> Result<TrustedKeys> {
-        Self::read_user_store(user, |path| TrustSource::Named { path })
-    }
-
-    /// Read and parse the user-local trust store under a caller-chosen provenance.
-    fn read_user_store(
-        user: &crate::store::UserPaths,
-        source: impl FnOnce(PathBuf) -> TrustSource,
-    ) -> Result<TrustedKeys> {
-        let path = user.trust_store();
+    pub fn from_repository(paths: &crate::store::RepoPaths) -> Result<TrustedKeys> {
+        let path = paths.trusted_keys();
         match std::fs::read(&path) {
-            Ok(bytes) => parse_trusted_keys(&bytes, &path, source(path.clone())),
+            Ok(bytes) => parse_trusted_keys(&bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::new(
                 ErrorCode::TrustedKeyMissing,
                 format!(
-                    "no user-local trust store at {}; add an approver's public key there or pass \
-                     --trusted-key",
-                    path.display()
+                    "{} does not exist. Commit the public key of every approver there, one \
+                     `npub1...` or 64 lowercase hex key per line.",
+                    crate::store::TRUSTED_KEYS_DISPLAY
                 ),
             )
             .with_detail(ErrorDetail::File(path.display().to_string()))),
@@ -365,26 +254,12 @@ impl TrustedKeys {
         }
     }
 
-    /// Refuse a trust source the operator did not name.
+    /// Parse a trusted-key document that is already in memory.
     ///
-    /// See [`TrustedKeys::from_user_store`] for why an unnamed user store is not
-    /// authority.
-    pub fn ensure_named(&self) -> Result<()> {
-        let TrustSource::UnnamedUserStore { path } = &self.source else {
-            return Ok(());
-        };
-        Err(Error::new(
-            ErrorCode::TrustedKeyMissing,
-            format!(
-                "no trusted key was named for this verification. The user-local trust store at \
-                 {} is not consulted by default: running any Symbol Gate command on a repository \
-                 executes that repository's configured extractors as you, so a repository you \
-                 have scanned could have added a key to it. Pass `--trusted-key <path>` to name \
-                 the key you mean.",
-                path.display()
-            ),
-        )
-        .with_detail(ErrorDetail::File(path.display().to_string())))
+    /// The same parser [`TrustedKeys::from_repository`] uses, for a caller
+    /// holding the bytes rather than the repository.
+    pub fn parse(bytes: &[u8]) -> Result<TrustedKeys> {
+        parse_trusted_keys(bytes)
     }
 
     /// Whether any key is present.
@@ -396,14 +271,16 @@ impl TrustedKeys {
 /// Parse a trusted-key document: one Nostr public key per line.
 ///
 /// Accepts `npub1...` or 64 lowercase hex, with `#` comments and blank lines.
-fn parse_trusted_keys(bytes: &[u8], path: &Path, source: TrustSource) -> Result<TrustedKeys> {
-    let display = path.display().to_string();
+fn parse_trusted_keys(bytes: &[u8]) -> Result<TrustedKeys> {
+    // Reported repository-relative rather than from the absolute root, so the
+    // line a reader is pointed at reads the same wherever verification ran.
+    let display = crate::store::TRUSTED_KEYS_DISPLAY;
     let text = std::str::from_utf8(bytes).map_err(|e| {
         Error::new(
             ErrorCode::InvalidArgument,
             format!("{display} is not valid UTF-8 and cannot be a trusted key file: {e}"),
         )
-        .with_detail(ErrorDetail::File(display.clone()))
+        .with_detail(ErrorDetail::File(display.to_string()))
         .with_source(e)
     })?;
 
@@ -418,7 +295,7 @@ fn parse_trusted_keys(bytes: &[u8], path: &Path, source: TrustSource) -> Result<
         // so the message says to rotate rather than only to correct the file.
         let key = PublicKey::parse(line).map_err(|e| {
             Error::new(ErrorCode::InvalidArgument, format!("{where_}: {}", e.message))
-                .with_detail(ErrorDetail::File(display.clone()))
+                .with_detail(ErrorDetail::File(display.to_string()))
         })?;
         keys.push(TrustedKey { key, fingerprint: key.to_npub(), source: where_ });
     }
@@ -428,9 +305,9 @@ fn parse_trusted_keys(bytes: &[u8], path: &Path, source: TrustSource) -> Result<
             ErrorCode::TrustedKeyMissing,
             format!("{display} contains no usable Nostr public keys"),
         )
-        .with_detail(ErrorDetail::File(display)));
+        .with_detail(ErrorDetail::File(display.to_string())));
     }
-    Ok(TrustedKeys { keys, source })
+    Ok(TrustedKeys { keys })
 }
 
 /// The outcome of checking an approval event's signature.
@@ -449,10 +326,10 @@ pub struct SignatureCheck {
 
 #[cfg(test)]
 impl TrustedKeys {
-    /// A named, outside-the-repository trust set over the given verifying keys.
+    /// A trust set over the given verifying keys.
     ///
-    /// Test-only. Production trust always comes from a file an operator named,
-    /// and there is deliberately no way to build one in process.
+    /// Test-only. Production trust always comes from the repository's committed
+    /// key file, and there is deliberately no way to build one in process.
     pub fn for_test(keys: &[&k256::schnorr::VerifyingKey]) -> TrustedKeys {
         TrustedKeys {
             keys: keys
@@ -467,9 +344,6 @@ impl TrustedKeys {
                     }
                 })
                 .collect(),
-            source: TrustSource::Named {
-                path: std::path::PathBuf::from("/nonexistent/test-keys"),
-            },
         }
     }
 }
@@ -502,10 +376,10 @@ pub fn verify_event(event: &Event, trusted: &TrustedKeys) -> Result<SignatureChe
         None => Err(Error::new(
             ErrorCode::SignerUntrusted,
             format!(
-                "the approval event is validly signed by {}, but that key is not in the trusted \
-                 set from {}. A valid signature from an unauthorized key is not approval.",
+                "the approval event is validly signed by {}, but that key is not listed in {}. \
+                 A valid signature from an unauthorized key is not approval.",
                 signer.to_npub(),
-                trusted.source.describe()
+                crate::store::TRUSTED_KEYS_DISPLAY
             ),
         )
         .with_detail(ErrorDetail::Note(signer.to_npub()))),
@@ -520,11 +394,11 @@ pub fn verify_event(event: &Event, trusted: &TrustedKeys) -> Result<SignatureChe
 ///
 /// # This file is not trustworthy input
 ///
-/// `signer.json` sits beside the trust store described on
-/// [`TrustedKeys::from_user_store`], and everything said there about who can
-/// write it applies here too: any extractor Symbol Gate has run for this user
-/// could have replaced it, and a [`SignerConfig::Command`] read from it names an
-/// argv that `review sign` will then execute.
+/// `signer.json` is the one thing Symbol Gate keeps in user-local state, and any
+/// extractor it has run for this user could have replaced it: an extractor is a
+/// repository-configured command that runs unsandboxed as the invoking user. A
+/// [`SignerConfig::Command`] read from this file names an argv that `review
+/// sign` will then execute.
 ///
 /// That cannot forge an approval. [`Signer::sign`] verifies its own output
 /// before returning it — the signature must be over the exact bytes the signer
@@ -608,14 +482,19 @@ mod tests {
                 fingerprint: public.to_npub(),
                 source: source.to_string(),
             }],
-            source: TrustSource::Named { path: PathBuf::from(source) },
         }
     }
 
-    fn write_keys(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
-        let path = dir.join(name);
-        std::fs::write(&path, body).unwrap();
-        path
+    /// A throwaway checkout whose `.symbol-gate/trusted_keys` holds `body`.
+    ///
+    /// The `TempDir` is returned so the caller keeps it alive; dropping it
+    /// deletes the tree.
+    fn repo_with_keys(body: &str) -> (tempfile::TempDir, crate::store::RepoPaths) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::store::RepoPaths::new(dir.path());
+        std::fs::create_dir_all(paths.base()).unwrap();
+        std::fs::write(paths.trusted_keys(), body).unwrap();
+        (dir, paths)
     }
 
     #[test]
@@ -653,60 +532,73 @@ mod tests {
 
     #[test]
     fn a_key_file_accepts_npub_and_hex_and_skips_comments() {
-        let dir = tempfile::tempdir().unwrap();
         let k = key(13);
         let public = PublicKey::from_bytes(&k.verifying_key().to_bytes()).unwrap();
         let body = format!("# a comment\n\n{}\n{}\n", public.to_npub(), public.to_hex());
-        let path = write_keys(dir.path(), "keys", &body);
-        let keys = TrustedKeys::from_path(&path).unwrap();
+        let (_dir, paths) = repo_with_keys(&body);
+        let keys = TrustedKeys::from_repository(&paths).unwrap();
         assert_eq!(keys.keys.len(), 2);
         assert!(keys.keys.iter().all(|entry| entry.key == public));
     }
 
     #[test]
     fn a_secret_key_in_a_trust_file_is_refused_with_advice_to_rotate() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_keys(dir.path(), "keys", "nsec1qqqqqqqqqqqqqqqqqqqqqq\n");
-        let err = TrustedKeys::from_path(&path).unwrap_err();
+        let (_dir, paths) = repo_with_keys("nsec1qqqqqqqqqqqqqqqqqqqqqq\n");
+        let err = TrustedKeys::from_repository(&paths).unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidArgument);
         assert!(err.message.contains("rotate"), "{}", err.message);
     }
 
     #[test]
     fn an_empty_key_file_is_missing_keys_not_an_empty_set() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_keys(dir.path(), "keys", "# nothing here\n");
-        assert_eq!(TrustedKeys::from_path(&path).unwrap_err().code, ErrorCode::TrustedKeyMissing);
+        let (_dir, paths) = repo_with_keys("# nothing here\n");
+        let err = TrustedKeys::from_repository(&paths).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
     }
 
-    /// Where the file sits does not change what loading it produces: a key
-    /// committed inside the repository is a named trust source like any other.
+    /// The one place a key is ever read from, and the file naming itself in the
+    /// report: a reader is told which line of which committed file signed.
     #[test]
-    fn a_trust_source_inside_the_repository_loads_like_any_other() {
-        let repo = tempfile::tempdir().unwrap();
+    fn keys_are_read_from_the_repository_and_report_that_file_by_line() {
         let k = key(17);
         let public = PublicKey::from_bytes(&k.verifying_key().to_bytes()).unwrap();
-        let path = write_keys(repo.path(), "keys", &format!("{}\n", public.to_npub()));
-        let keys = TrustedKeys::from_path(&path).unwrap();
+        let (_dir, paths) = repo_with_keys(&format!("# approver\n{}\n", public.to_npub()));
+
+        let keys = TrustedKeys::from_repository(&paths).unwrap();
         assert_eq!(keys.keys.len(), 1);
         assert_eq!(keys.keys[0].key, public);
-        assert!(keys.source.is_named());
-        assert_eq!(keys.source.path(), Some(path.as_path()));
+        // Line 2, because the comment is line 1 and lines are not renumbered by
+        // what was skipped.
+        assert_eq!(keys.keys[0].source, ".symbol-gate/trusted_keys:2");
     }
 
-    /// The same file one directory up loads identically, which is the point:
-    /// nothing in loading depends on containment.
+    /// Repository-relative, so the same verification reads the same wherever it
+    /// was run and however the root was reached.
     #[test]
-    fn a_trust_source_outside_the_repository_loads_the_same_way() {
-        let elsewhere = tempfile::tempdir().unwrap();
+    fn the_reported_source_does_not_depend_on_where_the_repository_sits() {
         let k = key(19);
         let public = PublicKey::from_bytes(&k.verifying_key().to_bytes()).unwrap();
-        let path = write_keys(elsewhere.path(), "keys", &format!("{}\n", public.to_npub()));
-        let keys = TrustedKeys::from_path(&path).unwrap();
-        assert_eq!(keys.keys.len(), 1);
-        assert_eq!(keys.keys[0].key, public);
-        assert!(keys.source.is_named());
-        assert_eq!(keys.source.path(), Some(path.as_path()));
+        let body = format!("{}\n", public.to_npub());
+
+        let (_a, one) = repo_with_keys(&body);
+        let (_b, other) = repo_with_keys(&body);
+        assert_ne!(one.trusted_keys(), other.trusted_keys(), "two different checkouts");
+
+        let from_one = TrustedKeys::from_repository(&one).unwrap();
+        let from_other = TrustedKeys::from_repository(&other).unwrap();
+        assert_eq!(from_one, from_other);
+    }
+
+    /// No key file is no verification, and the message says what to commit
+    /// rather than what flag to pass — there is no flag.
+    #[test]
+    fn a_repository_with_no_key_file_is_refused_with_advice_to_commit_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::store::RepoPaths::new(dir.path());
+        let err = TrustedKeys::from_repository(&paths).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
+        assert!(err.message.contains(".symbol-gate/trusted_keys"), "{}", err.message);
+        assert!(err.message.contains("Commit"), "{}", err.message);
     }
 
     #[test]

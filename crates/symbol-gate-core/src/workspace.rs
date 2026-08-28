@@ -25,7 +25,7 @@ use crate::error::{Error, ErrorCode, ErrorDetail, Result};
 use crate::nostr::{Event, UnsignedEvent};
 use crate::policy::Policy;
 use crate::scan::ScanResult;
-use crate::signing::{Signer, TrustedKeys};
+use crate::signing::Signer;
 use crate::store::{RepoPaths, UserPaths};
 use crate::verify::{reviewable, VerificationOutcome};
 
@@ -278,9 +278,10 @@ impl Workspace {
         Ok(SignOutcome { symbols, policy, signer_fingerprint: fingerprint })
     }
 
-    /// Verify current source against stored approvals and an externally trusted key.
-    pub fn verify(&self, trusted: &TrustedKeys) -> Result<VerificationOutcome> {
-        crate::verify::verify(&self.paths, trusted)
+    /// Verify current source against stored approvals and the repository's
+    /// committed trusted keys.
+    pub fn verify(&self) -> Result<VerificationOutcome> {
+        crate::verify::verify(&self.paths)
     }
 
     /// The directory an agent writes symbol notes into.

@@ -101,7 +101,16 @@ build_body() {
   jq -r --arg marker "$MARKER" --arg link "$link" \
         --arg repo "$REPO_URL" --arg commit "$HEAD_SHA" --argjson pr "$PR_NUMBER" \
         --argjson named "$1" --argjson payload "$2" '
-    def fence: "````\n" + . + "\n````";
+    # A fence must be longer than the longest backtick run inside it, or the
+    # declaration closes its own block early and the rest of it lands in the
+    # comment as raw Markdown — mangling the one thing this comment exists to
+    # show exactly, and leaving a stray block the signing page then has to
+    # disambiguate from the payload. Four is the floor, not the answer.
+    def fence:
+      . as $text
+      | ([$text | scan("`+") | length] | max // 0) as $run
+      | ("`" * (if $run >= 4 then $run + 1 else 4 end)) as $rail
+      | $rail + "\n" + $text + "\n" + $rail;
     .result as $r
     | ($r.unsigned | sort_by(.symbol)) as $u
     | ($u | length) as $n

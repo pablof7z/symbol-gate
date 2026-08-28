@@ -53,6 +53,19 @@ pub struct SymbolDeclaration {
 /// A coding agent that controls the repository can write any event it likes.
 /// Only [`Workspace::verify`], against a key supplied from outside repository
 /// authority, decides whether an approval is authorized.
+///
+/// # Why it may carry text a reader cannot check
+///
+/// `unsigned` and `policy_document` carry the exact bytes a signature covers, so
+/// a client that has never seen the repository — a PR comment, a hosted signing
+/// page — can show a reviewer what they are about to sign without cloning it or
+/// running an extractor. That is safe only because it decides nothing: `verify`
+/// re-renders every declaration from source and compares. A signature over text
+/// this struct got wrong matches no declaration, and the gate stays red.
+///
+/// Counts are for the whole surface; text is carried only for what is unsigned.
+/// A signing client needs the bytes it is about to sign and nothing else, and a
+/// large repository's signed declarations would not fit where this payload goes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     /// The repository identity from the policy.
@@ -61,12 +74,21 @@ pub struct Status {
     pub policy_digest: String,
     /// Whether any stored event covers the current policy projection.
     pub policy_signed: bool,
+    /// The canonical policy projection, when nothing has signed it yet.
+    ///
+    /// The exact bytes a policy approval's `content` carries, so a client that
+    /// sees `policy_signed: false` can sign the policy too. Omitted once it is
+    /// signed, when nobody needs the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_document: Option<String>,
     /// How many symbols a human is expected to approve.
     pub symbols: usize,
     /// How many of those some stored event covers.
     pub signed: usize,
-    /// The symbol paths no stored event covers, sorted.
-    pub unsigned: Vec<String>,
+    /// The declarations no stored event covers, sorted by symbol path.
+    ///
+    /// Each carries its declaration text, which is what a signature covers.
+    pub unsigned: Vec<SymbolDeclaration>,
     /// Number of in-scope source files classified and indexed.
     pub covered_files: usize,
 }
@@ -179,7 +201,7 @@ impl Workspace {
         let policy_document = self.policy_document()?;
 
         let mut signed = 0usize;
-        let mut unsigned: Vec<String> = Vec::new();
+        let mut unsigned: Vec<SymbolDeclaration> = Vec::new();
         for entry in self.declarations(&scan) {
             let covered = store
                 .for_symbol(&entry.symbol)
@@ -188,17 +210,19 @@ impl Workspace {
             if covered {
                 signed += 1;
             } else {
-                unsigned.push(entry.symbol);
+                unsigned.push(entry);
             }
         }
-        unsigned.sort();
+        unsigned.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+
+        let policy_signed =
+            store.policy().iter().any(|stored| stored.event.content == policy_document);
 
         Ok(Status {
             repository_id: self.policy.repository_id.clone(),
-            policy_signed: store
-                .policy()
-                .iter()
-                .any(|stored| stored.event.content == policy_document),
+            policy_signed,
+            // Only what still needs signing carries its text.
+            policy_document: (!policy_signed).then_some(policy_document),
             policy_digest,
             symbols: signed + unsigned.len(),
             signed,
@@ -392,7 +416,7 @@ mod tests {
 
         let status = workspace.status().expect("status");
         assert!(status.policy_signed);
-        assert_eq!(status.unsigned, Vec::<String>::new());
+        assert!(status.unsigned.is_empty(), "{:?}", status.unsigned);
         assert_eq!(status.signed, status.symbols);
     }
 
@@ -424,12 +448,12 @@ mod tests {
         let status = workspace.status().expect("status");
         assert!(status.signed > 0, "an untouched declaration lost its coverage");
         assert!(
-            status.unsigned.iter().any(|s| s.contains("Gadget")),
+            status.unsigned.iter().any(|e| e.symbol.contains("Gadget")),
             "the new declaration should be unsigned: {:?}",
             status.unsigned
         );
         assert!(
-            !status.unsigned.iter().any(|s| s.contains("Widget")),
+            !status.unsigned.iter().any(|e| e.symbol.contains("Widget")),
             "the untouched declaration should still be covered: {:?}",
             status.unsigned
         );

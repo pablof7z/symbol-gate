@@ -1113,7 +1113,7 @@ rather than by wiring scan, rendering, signing, and verification together itself
 | --- | --- |
 | `scan()` | `ScanResult` — the freshly built surface, its digest, coverage, locations, diagnostics |
 | `declarations(&scan)` | `Vec<SymbolDeclaration>` — every reviewable symbol and the exact text a signature must cover |
-| `status()` | `Status` — how many declarations some **stored** event covers, and which do not |
+| `status()` | `Status` — how many declarations some **stored** event covers, and the declaration text of every one that none does |
 | `policy_document()` | the canonical policy projection, which is what a policy event signs |
 | `unsigned_symbol_event(&entry)` / `unsigned_policy_event()` | the `UnsignedEvent` a reviewer's key would sign |
 | `store_approval(&event)` | write one signed event into the repository |

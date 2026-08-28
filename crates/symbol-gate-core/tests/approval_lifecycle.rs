@@ -650,6 +650,6 @@ fn status_counts_what_is_stored_and_never_claims_authorization() {
     fixture.sign();
     let after = fixture.workspace().status().expect("status");
     assert!(after.policy_signed);
-    assert_eq!(after.unsigned, Vec::<String>::new());
+    assert!(after.unsigned.is_empty(), "{:?}", after.unsigned);
     assert_eq!(after.signed, after.symbols);
 }

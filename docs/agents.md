@@ -167,7 +167,7 @@ exit code.
 | --- | --- |
 | `symbol-gate feedback --json` | What was asked, and where to write each answer. |
 | `symbol-gate scan --json` | Rebuild the current surface after editing source. |
-| `symbol-gate status --json` | Count what is covered and what is not. |
+| `symbol-gate status --json` | Count what is covered, and print the declaration text of everything that is not. |
 | `symbol-gate review list --json` | Every unsigned declaration, with the exact text. |
 
 `-C <path>` runs any of them as if from another directory.

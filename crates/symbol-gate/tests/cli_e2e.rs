@@ -549,6 +549,43 @@ fn the_whole_loop_runs_from_json_output_alone() {
     assert_eq!(after["policy_signed"], true);
 }
 
+/// `status --json` is the whole input to a signing client that never sees the
+/// repository — a PR comment, a hosted page. It has to carry the exact bytes a
+/// signature covers, for the symbols *and* for the policy, or that client has
+/// nothing to show a reviewer and nothing to sign.
+#[test]
+fn status_json_carries_the_text_a_signature_covers_for_everything_unsigned() {
+    let repo = Repo::new();
+    let before = repo.run(&["--json", "status"]).expect_ok().result();
+
+    // The repository identity, so a client can tell which repository this is.
+    assert_eq!(before["repository_id"], repo.repository_id, "{before}");
+
+    let unsigned = before["unsigned"].as_array().expect("unsigned").clone();
+    assert!(!unsigned.is_empty(), "nothing to sign");
+    assert_eq!(before["symbols"], unsigned.len());
+    for entry in &unsigned {
+        assert!(entry["symbol"].is_string(), "{entry}");
+        assert!(!entry["declaration"].as_str().expect("declaration").is_empty(), "{entry}");
+    }
+    // What `review list` says is unsigned, `status` must say too: one derivation.
+    let listed = repo.run(&["--json", "review", "list"]).expect_ok().result();
+    assert_eq!(listed["unsigned"], before["unsigned"], "{before}");
+
+    // The policy is signed separately, so its text is carried while it is not.
+    assert_eq!(before["policy_signed"], false);
+    let document = before["policy_document"].as_str().expect("policy_document");
+    assert!(document.contains(&repo.repository_id), "{document}");
+
+    // Once signed, nobody needs either text, and neither is carried.
+    let Some(private) = repo.keypair("id") else { return };
+    repo.sign_everything(&private);
+    let after = repo.run(&["--json", "status"]).expect_ok().result();
+    assert_eq!(after["unsigned"].as_array().expect("unsigned").len(), 0);
+    assert_eq!(after["policy_signed"], true);
+    assert!(after.get("policy_document").is_none(), "{after}");
+}
+
 /// The property that makes the tool usable: approve a declaration once, not
 /// once per commit.
 #[test]

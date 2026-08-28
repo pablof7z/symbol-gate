@@ -10,7 +10,7 @@
 use serde::Serialize;
 use symbol_gate_core::signing::{self, Signer, SignerConfig, DEFAULT_SIGNER_TIMEOUT_SECS};
 use symbol_gate_core::store::UserPaths;
-use symbol_gate_core::workspace::{SignOutcome, SymbolDeclaration};
+use symbol_gate_core::workspace::{SignOutcome, Status, SymbolDeclaration};
 use symbol_gate_core::{Error, ErrorCode, Result};
 
 use crate::cli::{ReviewCommand, SignArgs};
@@ -44,30 +44,13 @@ signature and consults no key. Run `symbol-gate verify` for an answer that \
 means something.";
 
 /// Show every declaration that has no signature yet, with its text.
+///
+/// The listing is [`Status`] narrowed to what a listing is about. Deriving it
+/// twice would let `status` and `review list` disagree about what is unsigned.
 fn list(ctx: &Ctx) -> Result<Outcome> {
     let workspace = workspace()?;
     ctx.progress("running extractors");
-    let scan = workspace.scan()?;
-    let store = workspace.approvals()?;
-    let policy_document = workspace.policy_document()?;
-
-    let mut unsigned: Vec<SymbolDeclaration> = Vec::new();
-    let mut signed = 0usize;
-    for entry in workspace.declarations(&scan) {
-        let covered = store
-            .for_symbol(&entry.symbol)
-            .iter()
-            .any(|stored| stored.event.content == entry.declaration);
-        if covered {
-            signed += 1;
-        } else {
-            unsigned.push(entry);
-        }
-    }
-    unsigned.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-
-    let policy_signed =
-        store.policy().iter().any(|stored| stored.event.content == policy_document);
+    let Status { policy_signed, unsigned, signed, .. } = workspace.status()?;
 
     let mut lines = vec![format!(
         "{} without a signature, {signed} with one",

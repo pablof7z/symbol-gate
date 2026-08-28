@@ -234,11 +234,18 @@ covers.
   "repository_id": "sg-0ecd1b6fa9d298cd11254335dc905e4d",
   "policy_digest": "c65ff4395a1e494f1c8d04717917d8a147dbca1eb2061cc62c9649f76d8108b2",
   "policy_signed": false,
+  "policy_document": "{\n  \"exclude\": [ … ],\n  \"extractors\": [ … ]\n}",
   "symbols": 37,
   "signed": 0,
   "unsigned": [
-    "nmp_query::query::ReadRequest::route",
-    "nmp_query::query::filters::Scope"
+    {
+      "symbol": "nmp_query::query::ReadRequest::route",
+      "declaration": "pub fn route(&self) -> Route"
+    },
+    {
+      "symbol": "nmp_query::query::filters::Scope",
+      "declaration": "pub enum Scope {\n    Author,\n    Everything,\n    Relays(Vec<RelayUrl>),\n}"
+    }
   ],
   "covered_files": 7,
   "note": "status counts declarations some stored event covers; it checks no signature and consults no key. …"
@@ -252,7 +259,31 @@ in this repository that claim to approve these declarations". `verify` is what
 establishes that a trusted key signed them. The `note` field says so in the output,
 every time.
 
-The human rendering names up to ten unsigned symbols and counts the rest.
+The human rendering names up to ten unsigned symbols and counts the rest. Only the
+JSON carries declaration text.
+
+#### Signing from this output alone
+
+Every unsigned entry carries the exact bytes a signature covers, and
+`policy_document` carries the policy's — omitted once `policy_signed` is true,
+when nobody needs the text. Together that is everything a signing client needs, so
+a PR comment or a hosted signing page can show a reviewer what they are about to
+sign without cloning the repository or running an extractor.
+
+It can be that convenient because nothing trusts it. `verify` re-renders every
+declaration from source and compares; a signature over text this command got
+wrong matches no declaration, and the gate stays red.
+
+Counts cover the whole surface, but text is carried only for what is unsigned. A
+signing client needs the bytes it is about to sign and nothing else, and the
+difference is the difference between fitting somewhere and not: a repository with
+1,342 signable symbols weighs about 147 bytes per unsigned entry, so five unsigned
+declarations come to under 4 KB while all 1,342 would be roughly 200 KB — three
+times over GitHub's ~65,536-character comment limit. A caller that wants totals
+reads `symbols` and `signed` rather than running a second command.
+
+`review list` reports the same unsigned set in the same shape, without the policy
+and coverage fields; both derive it once, through `Workspace::status`.
 
 ### `review list`
 

@@ -688,7 +688,7 @@ fn section_sign_and_verify(lang: &Lang) {
     assert_eq!(signed, before.symbols, "[{}] every declaration is signed once", lang.id);
 
     let after = repo.status();
-    assert_eq!(after.unsigned, Vec::<String>::new(), "[{}] nothing is left unsigned", lang.id);
+    assert!(after.unsigned.is_empty(), "[{}] nothing is left unsigned: {:?}", lang.id, after.unsigned);
     assert!(after.policy_signed);
 
     let outcome = repo.workspace().verify().expect("the surface verifies");

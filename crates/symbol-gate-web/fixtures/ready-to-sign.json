@@ -47,7 +47,6 @@
         "item_id": null,
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -71,7 +70,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -95,7 +93,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -118,7 +115,6 @@
         "item_id": "item-cfc78008fc6e9f1e",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -141,7 +137,6 @@
         "item_id": "item-77eee5aedc26944d",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -164,7 +159,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -189,7 +183,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -213,7 +206,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -237,7 +229,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -260,7 +251,6 @@
         "item_id": null,
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -283,7 +273,6 @@
         "item_id": null,
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -307,7 +296,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -340,7 +328,6 @@
         "item_id": "item-8d70696c4dc61573",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -365,7 +352,6 @@
         "item_id": "item-e0dcb75be70809b9",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -406,7 +392,6 @@
         "item_id": "item-d80a03784c815eae",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -439,7 +424,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -462,7 +446,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -485,7 +468,6 @@
         "item_id": "item-246880810f681715",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -509,7 +491,6 @@
         "item_id": "item-a7d370df90dc55c1",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -532,7 +513,6 @@
         "item_id": "item-3dd4f052946d9e1c",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -555,7 +535,6 @@
         "item_id": "item-0bc338df5242f1c5",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -579,7 +558,6 @@
         "item_id": "item-f45f87aefbea874d",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -602,7 +580,6 @@
         "item_id": "item-5bc2e2af7399f330",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -625,7 +602,6 @@
         "item_id": "item-a25c173d73713c18",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -649,7 +625,6 @@
         "item_id": "item-ccdb9e29df3c8ac9",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -673,7 +648,6 @@
         "item_id": "item-2b382ad09b5b9138",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -698,7 +672,6 @@
         "item_id": "item-87ae71d5f365599e",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -722,7 +695,6 @@
         "item_id": "item-adbac48be7a24ede",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -745,7 +717,6 @@
         "item_id": null,
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -768,7 +739,6 @@
         "item_id": "item-23c2fba2f6ad6ffe",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -801,7 +771,6 @@
         "item_id": "item-3f115acde31106bf",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -826,7 +795,6 @@
         "item_id": null,
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -858,7 +826,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -891,7 +858,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -915,7 +881,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -949,7 +914,6 @@
         "item_id": "item-e617cb779cc2fa96",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -982,7 +946,6 @@
         "item_id": "item-e87d1c10341221ab",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1006,7 +969,6 @@
         "item_id": "item-66d7cbff0e36d3a5",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1030,7 +992,6 @@
         "item_id": "item-42fb3054c6c188d5",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1053,7 +1014,6 @@
         "item_id": null,
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1076,7 +1036,6 @@
         "item_id": "item-33bb8fa51f8ac98e",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1100,7 +1059,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1124,7 +1082,6 @@
         "item_id": "item-e50318ac582f3887",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1148,7 +1105,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1173,7 +1129,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1200,7 +1155,6 @@
         "item_id": "item-72009437074c58b6",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1224,7 +1178,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1247,7 +1200,6 @@
         "item_id": "item-19af6a7808d0ff68",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1270,7 +1222,6 @@
         "item_id": "item-12e6fd6aec9b4916",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1293,7 +1244,6 @@
         "item_id": "item-353109e0388c25f8",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1326,7 +1276,6 @@
         "item_id": "item-80346bfb8bbf039c",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1360,7 +1309,6 @@
         "item_id": "item-3cbe66dc67a2e721",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1393,7 +1341,6 @@
         "item_id": "item-98a474f9e89b64f6",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1429,7 +1376,6 @@
         "item_id": "item-9117fb26729b56cc",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1462,7 +1408,6 @@
         "item_id": "item-0828bace979c4e6a",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1504,7 +1449,6 @@
         "item_id": "item-65ed4ac285e9cee3",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1537,7 +1481,6 @@
         "item_id": "item-39c68999d93a95c9",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1570,7 +1513,6 @@
         "item_id": "item-a700e37ef3afb08d",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1603,7 +1545,6 @@
         "item_id": "item-b46577d383450366",
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1626,7 +1567,6 @@
         "item_id": null,
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1652,7 +1592,6 @@
         "item_id": "item-15570318b78f1554",
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1677,7 +1616,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1711,7 +1649,6 @@
         "item_id": null,
         "has_children": true,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       },
       {
@@ -1744,7 +1681,6 @@
         "item_id": null,
         "has_children": false,
         "extended_documentation": null,
-        "examples": [],
         "doc_links": []
       }
     ],

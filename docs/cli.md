@@ -268,19 +268,30 @@ Every unsigned entry carries the exact bytes a signature covers, and
 `policy_document` carries the policy's — omitted once `policy_signed` is true,
 when nobody needs the text. Together that is everything a signing client needs, so
 a PR comment or a hosted signing page can show a reviewer what they are about to
-sign without cloning the repository or running an extractor.
+sign without cloning the repository or running an extractor. That matters for the
+policy in particular: `policy_signed: false` fails `verify` however many
+declarations get signed, and signing the policy means signing the projection, not
+its digest.
+
+Both texts come from the one function that produces them for signing —
+`Policy::document` for the projection, the declaration renderer for the rest — so
+there is no second serialization to disagree with what `verify` recomputes.
 
 It can be that convenient because nothing trusts it. `verify` re-renders every
-declaration from source and compares; a signature over text this command got
-wrong matches no declaration, and the gate stays red.
+declaration and re-derives the projection from `policy.toml`, then compares; a
+signature over text this command got wrong matches no declaration, and the gate
+stays red.
 
-Counts cover the whole surface, but text is carried only for what is unsigned. A
+Counts cover the whole surface, but text is carried only for what needs signing. A
 signing client needs the bytes it is about to sign and nothing else, and the
-difference is the difference between fitting somewhere and not: a repository with
-1,342 signable symbols weighs about 147 bytes per unsigned entry, so five unsigned
-declarations come to under 4 KB while all 1,342 would be roughly 200 KB — three
-times over GitHub's ~65,536-character comment limit. A caller that wants totals
-reads `symbols` and `signed` rather than running a second command.
+difference is the difference between fitting somewhere and not. Measured against a
+repository with 1,342 signable symbols and 41 crates: an unsigned entry runs about
+147 bytes, and the policy projection 3,622 bytes as a JSON string — 5.5% of
+GitHub's ~65,536-character comment limit, and paid only while the policy is
+unsigned. Five unsigned declarations with an unsigned policy come to about 5.3 KB;
+all 1,342 would be roughly 202 KB, three times over the limit. Around 416 unsigned
+entries fit in one comment. A caller that wants totals reads `symbols` and
+`signed` rather than running a second command.
 
 `review list` reports the same unsigned set in the same shape, without the policy
 and coverage fields; both derive it once, through `Workspace::status`.

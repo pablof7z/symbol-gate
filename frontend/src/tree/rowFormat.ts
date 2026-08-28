@@ -81,8 +81,6 @@ export interface RowContent {
   summary: string | null;
   /** Whether a human approves this declaration on its own. */
   reviewable: boolean;
-  /** Whether the reviewer has picked this declaration for the next signing. */
-  selected: boolean;
   /**
    * Whether a stored event already covers this exact declaration.
    *
@@ -316,7 +314,7 @@ export function kindWords(kind: SymbolKind): string {
  *
  * This is decorative context, not state: it must stay visually distinct from
  * the row-state colours the same row also carries (see `globals.css`'s
- * `--sg-selected`/`--sg-signed`/`--sg-asked`), which remain the only colours a
+ * `--sg-signed`/`--sg-asked`), which remain the only colours a
  * reviewer must treat as meaningful without reading the row's glyph or
  * accessible name.
  */
@@ -367,12 +365,9 @@ export function showsSummaryInRow(node: TreeNode): boolean {
  *
  * A generated-content glyph exists only where a stylesheet was applied; a text
  * node is in the accessibility tree, in the clipboard, and in a test's rendered
- * output. Colour comes from the `--sg-selected`/`--sg-signed`/`--sg-asked`
- * tokens and remains redundant with the glyph.
+ * output. Colour comes from the `--sg-signed`/`--sg-asked` tokens and remains
+ * redundant with the glyph.
  */
-
-/** Marker for a declaration the reviewer has picked for the next signing. */
-export const SELECTED_GLYPH = "◆";
 
 /** Marker for a declaration some stored event already covers. */
 export const SIGNED_GLYPH = "✓";
@@ -418,7 +413,6 @@ export function rowAccessibleName(
   options: { hiddenWork?: boolean } = {},
 ): string {
   const parts: string[] = [];
-  if (content.selected) parts.push("selected for signing");
   parts.push(content.name + content.slots.map(shapeSlotText).join(""));
   // Screen-reader users have the same problem sighted ones do: seven impls
   // of one trait announce identically without the declaring type.
@@ -455,7 +449,7 @@ export function ownerFromKey(node: TreeNode): string | null {
   return name.length > 0 ? name : null;
 }
 
-export function formatRow(node: TreeNode, selected: boolean): RowContent {
+export function formatRow(node: TreeNode): RowContent {
   const hasSummary = node.summary !== null && node.summary.length > 0;
 
   return {
@@ -465,10 +459,6 @@ export function formatRow(node: TreeNode, selected: boolean): RowContent {
     labels: node.labels,
     summary: hasSummary && showsSummaryInRow(node) ? node.summary : null,
     reviewable: node.reviewable,
-    // A row that is not separately approvable cannot be picked, whatever the
-    // selection happens to contain — the basket is keyed, and a stale key must
-    // not paint a marker onto a row that has nothing to sign.
-    selected: node.reviewable && selected,
     signed: node.reviewable && node.signed,
     conversation: conversationState(node),
     owner: ownerFromKey(node),

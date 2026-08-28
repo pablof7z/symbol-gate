@@ -3,27 +3,29 @@
  *
  * The entire hook exists to serve one hard requirement and one hard guard:
  *
- * - reading a declaration, choosing it, and moving to the next one must be
+ * - reading a declaration, signing it, and moving to the next one must be
  *   possible without a mouse;
- * - a reviewer typing the word "signature" into the question box must not
- *   select anything for signing.
+ * - a reviewer typing the word "signature" into the question box must not ask
+ *   their extension to sign anything.
  *
  * The second is not a nicety. These shortcuts are unmodified single letters, so
- * every letter a reviewer types anywhere in the application is a potential
- * selection. {@link shouldIgnoreShortcut} is therefore written to fail closed:
- * anything it cannot positively identify as "not an editing context" is left
- * alone.
+ * every letter a reviewer types anywhere in the application would otherwise be
+ * a potential signing request. {@link shouldIgnoreShortcut} is therefore
+ * written to fail closed: anything it cannot positively identify as "not an
+ * editing context" is left alone, and an auto-repeating held-down key is
+ * refused outright so a leaning finger cannot walk a run of declarations.
  *
- * Nothing bound here signs. Signing is one deliberate click on one control,
- * because a held-down key must never be able to produce a signature.
+ * `S` reaches the extension, and the extension's own prompt — showing the
+ * declaration text itself — is what actually produces the signature. A stray
+ * keystroke can raise that prompt; it cannot answer it.
  */
 
 import { useEffect, useRef } from "react";
 
 /** The actions the review keyboard can trigger. */
 export interface ShortcutHandlers {
-  /** `S` — add or remove the row under the cursor from the set to sign. */
-  onToggleSelected?: () => void;
+  /** `S` — sign the declaration under the cursor, now. */
+  onSign?: () => void;
   /** `J` — move the cursor to the next unsigned declaration. */
   onNext?: () => void;
   /** `K` — move the cursor to the previous unsigned declaration. */
@@ -56,7 +58,7 @@ export interface UseShortcutsOptions extends ShortcutHandlers {
  * those need to name the key without hard-coding a second copy of this table.
  */
 export const SHORTCUT_KEYS = {
-  toggleSelected: "S",
+  sign: "S",
   next: "J",
   previous: "K",
   ask: "A",
@@ -122,7 +124,7 @@ export function shouldIgnoreShortcut(event: KeyboardEvent): boolean {
 function handlerFor(key: string, handlers: ShortcutHandlers): (() => void) | undefined {
   switch (key) {
     case "s":
-      return handlers.onToggleSelected;
+      return handlers.onSign;
     case "j":
       return handlers.onNext;
     case "k":

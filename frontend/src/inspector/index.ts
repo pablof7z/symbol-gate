@@ -6,6 +6,7 @@ export type {
   InspectorProps,
   InspectorSlots,
   InspectorSubject,
+  SignSlotContext,
 } from "./Inspector";
 
 export { FactList, FactRow, FactValue } from "./Facts";

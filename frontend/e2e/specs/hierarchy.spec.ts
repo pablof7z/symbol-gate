@@ -48,7 +48,7 @@ test.describe("the complete actual context of a declaration", () => {
 
     // Selectable and fully inspectable; there is simply nothing to sign.
     await expect(app.inspector.name).toBeVisible();
-    await expect(app.inspector.signThis).toHaveCount(0);
+    await expect(app.inspector.signButton).toHaveCount(0);
   });
 
   test("every key the specs name is a row, or a part of one", async () => {

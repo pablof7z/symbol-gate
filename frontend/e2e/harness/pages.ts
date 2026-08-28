@@ -19,10 +19,8 @@ import type { StubServer } from "./stub-server.ts";
 
 /** Text the inspector and header render, kept in one place. */
 export const UI = {
-  /** The inspector's checkbox for putting one declaration in the set to sign. */
-  signThis: "Sign this declaration",
-  /** The footer control that actually produces signatures. */
-  sign: "Sign selected",
+  /** The inspector's control, and the only thing that produces a signature. */
+  sign: "Sign this declaration",
   ask: "Ask",
   searchTrigger: "Search symbols",
 } as const;
@@ -64,28 +62,6 @@ export class AppPage {
   /** The repository identity in the header. */
   get repositoryName(): Locator {
     return this.page.getByRole("banner").getByRole("heading");
-  }
-
-  /** The one control that produces signatures. */
-  get signButton(): Locator {
-    return this.page.getByRole("button", { name: /^Sign selected/ });
-  }
-
-  /** Whether signing is currently actionable. */
-  async signEnabled(): Promise<boolean> {
-    return (await this.signButton.getAttribute("aria-disabled")) !== "true";
-  }
-
-  /**
-   * Click the signing control even while the page marks it unavailable.
-   *
-   * The control is `aria-disabled` rather than `disabled`, deliberately, so a
-   * keyboard user can reach the reason it is unavailable. That leaves it
-   * clickable in the DOM, and "clicking it does nothing" is a claim worth
-   * asserting — Playwright's actionability check would otherwise refuse to try.
-   */
-  async clickSignAnyway(): Promise<void> {
-    await this.signButton.click({ force: true });
   }
 
   /**
@@ -240,23 +216,6 @@ export class TreeView {
     return (await this.accessibleName(key)).includes("signature stored");
   }
 
-  /** Whether a row is in the set the reviewer intends to sign. */
-  async isSelected(key: string): Promise<boolean> {
-    return (await this.accessibleName(key)).includes("selected for signing");
-  }
-
-  /** The row's checkbox, present only when there is something to sign. */
-  selectBox(key: string): Locator {
-    return this.row(key).getByRole("checkbox");
-  }
-
-  /** Put one declaration in the set to sign, from its own row. */
-  async choose(key: string): Promise<void> {
-    await this.row(key).scrollIntoViewIfNeeded();
-    await this.selectBox(key).click();
-    await expect(this.selectBox(key)).toHaveAttribute("aria-checked", "true");
-  }
-
   /**
    * Every currently rendered row's state, keyed by symbol.
    *
@@ -276,11 +235,7 @@ export class TreeView {
         const key = element.getAttribute("data-key");
         if (key === null) continue;
         const name = element.getAttribute("aria-label") ?? "";
-        marked[key] = name.includes("signature stored")
-          ? "signed"
-          : name.includes("selected for signing")
-            ? "selected"
-            : "untouched";
+        marked[key] = name.includes("signature stored") ? "signed" : "untouched";
       }
       return marked;
     });
@@ -470,9 +425,20 @@ export class InspectorPanel {
     return (await this.declaration.textContent()) ?? "";
   }
 
-  /** The checkbox that puts this declaration in the set to sign. */
-  get signThis(): Locator {
-    return this.page.getByTestId("declaration-select");
+  /**
+   * The control that signs this declaration, and the only one that signs at all.
+   *
+   * Absent for a declaration a stored event already covers, and absent for a
+   * symbol with nothing to sign, so `toHaveCount(0)` is a real assertion about
+   * both.
+   */
+  get signButton(): Locator {
+    return this.page.getByTestId("declaration-sign");
+  }
+
+  /** Whether the signing control is currently actionable. */
+  async signEnabled(): Promise<boolean> {
+    return (await this.signButton.getAttribute("aria-disabled")) !== "true";
   }
 
   /** The "signature stored" line, present only when an event covers this text. */

@@ -26,7 +26,6 @@ export {
   CONTEXT_BEARING_KINDS,
   CONVERSATION_GLYPH,
   HIDDEN_WORK_GLYPH,
-  SELECTED_GLYPH,
   SIGNED_GLYPH,
   conversationState,
   formatRow,

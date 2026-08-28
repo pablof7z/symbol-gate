@@ -83,8 +83,7 @@ test.describe("what the surface never shows", () => {
     await app.tree.root.waitFor({ state: "visible" });
     await openSomething(app);
 
-    await app.tree.choose(RUST.membership);
-    await app.signButton.click();
+    await app.inspector.signButton.click();
     await expect.poll(() => app.tree.isSigned(RUST.membership)).toBe(true);
 
     const whole = await app.html();
@@ -113,9 +112,9 @@ test.describe("the surface is usable", () => {
     await expectNoAxeViolations(app.page, testInfo, { name: "tree" });
   });
 
-  test("no axe violations with a declaration open and chosen", async ({ app }, testInfo) => {
+  test("no axe violations with a declaration open and signable", async ({ app }, testInfo) => {
     await openSomething(app);
-    await app.tree.choose(RUST.membership);
+    await expect(app.inspector.signButton).toBeVisible();
     await expectNoAxeViolations(app.page, testInfo, { name: "inspector" });
   });
 

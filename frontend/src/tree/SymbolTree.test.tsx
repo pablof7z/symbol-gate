@@ -261,31 +261,27 @@ describe("row anatomy", () => {
     );
   });
 
-  it("gives a row with nothing to sign no selection control at all", () => {
+  it("puts no control on a row, whether or not it can be signed", () => {
+    // Signing is per symbol and happens in the panel, over the declaration
+    // text the reviewer is reading. A row names a declaration; it offers no
+    // way to approve one, and there is nothing left here to tick.
     renderWhole(nip29);
+    expect(nip29.some((node) => node.reviewable)).toBe(true);
     for (const node of nip29) {
-      if (node.reviewable) continue;
-      const row = rowByKey(node.key);
-      expect(within(row).queryByRole("checkbox")).toBeNull();
-      expect(row.getAttribute("aria-label")).not.toContain("selected for signing");
+      expect(within(rowByKey(node.key)).queryByRole("checkbox")).toBeNull();
     }
   });
 
-  it("offers exactly one selection control on a row that can be signed", () => {
+  it("says nothing in any row's name about a choice the reviewer made", () => {
+    // Every word in a row's accessible name reports something the server said.
     renderWhole(nip29);
-    const reviewable = nip29.filter((n) => n.reviewable);
-    expect(reviewable.length).toBeGreaterThan(0);
-    for (const node of reviewable) {
-      const boxes = within(rowByKey(node.key)).getAllByRole("checkbox");
-      expect(boxes).toHaveLength(1);
-      expect(boxes[0]!.getAttribute("aria-checked")).toBe("false");
+    for (const node of nip29) {
+      expect(rowByKey(node.key).getAttribute("aria-label")).not.toContain("selected for signing");
     }
   });
 
   it("exposes no control that signs anything", () => {
-    // Signing is one click on one control, in the footer. The tree offers the
-    // choice of what to sign and nothing else: every button here is a type
-    // link, and the only other control is the row's own checkbox.
+    // Every button in the tree is a type link, and there is no other control.
     renderWhole(nip29);
     for (const button of screen.getAllByRole("button")) {
       expect(button.dataset.typeLink).toBeDefined();
@@ -506,16 +502,10 @@ describe("state is never carried by colour alone", () => {
     });
   }
 
-  it("puts selection, stored evidence and the question channel in the accessible name and a glyph", () => {
+  it("puts stored evidence and the question channel in the accessible name and a glyph", () => {
     const nodes = withState();
-    const selected = new Set(nodes.filter((n) => n.reviewable).map((n) => n.key));
     render(
-      <SymbolTree
-        nodes={nodes}
-        selected={selected}
-        collapsed={new Set<string>()}
-        overscan={nodes.length}
-      />,
+      <SymbolTree nodes={nodes} collapsed={new Set<string>()} overscan={nodes.length} />,
     );
 
     let signed = 0;
@@ -525,9 +515,6 @@ describe("state is never carried by colour alone", () => {
       const row = rowByKey(node.key);
       const label = row.getAttribute("aria-label")!;
       const text = row.textContent ?? "";
-
-      expect(label.startsWith("selected for signing,")).toBe(true);
-      expect(text).toContain("◆");
 
       if (node.signed) {
         expect(label).toContain("signature stored");
@@ -548,26 +535,10 @@ describe("state is never carried by colour alone", () => {
   });
 });
 
-describe("choosing what to sign", () => {
+describe("what a row does not do", () => {
   const target = "rust::pkg:nmp-nip29/mod:simple_group/struct:SimpleGroup/method:publish";
 
-  it("reports the key when the row's checkbox is clicked", async () => {
-    const user = userEvent.setup();
-    const toggled: string[] = [];
-    render(
-      <SymbolTree
-        nodes={nip29}
-        collapsed={new Set<string>()}
-        overscan={nip29.length}
-        onToggleSelected={(key) => toggled.push(key)}
-      />,
-    );
-
-    await user.click(within(rowByKey(target)).getByRole("checkbox"));
-    expect(toggled).toEqual([target]);
-  });
-
-  it("does not move the cursor or expand the branch when the checkbox is clicked", async () => {
+  it("has no per-row control to click at all", async () => {
     const user = userEvent.setup();
     const cursor: string[] = [];
     render(
@@ -579,59 +550,37 @@ describe("choosing what to sign", () => {
       />,
     );
 
-    await user.click(within(rowByKey(target)).getByRole("checkbox"));
-    expect(cursor).toEqual([]);
+    const row = rowByKey(target);
+    expect(within(row).queryByRole("checkbox")).toBeNull();
+
+    // Clicking the row places the cursor, which is all a row has ever done on
+    // its own, and is what puts the declaration in the panel where the one
+    // control that signs it lives.
+    await user.click(row);
+    expect(cursor).toEqual([target]);
   });
 
-  it("renders the caller's set, and nothing of its own", () => {
-    render(
-      <SymbolTree
-        nodes={nip29}
-        selected={new Set([target])}
-        collapsed={new Set<string>()}
-        overscan={nip29.length}
-      />,
-    );
-
-    const checked = rows().filter(
-      (row) => within(row).queryByRole("checkbox")?.getAttribute("aria-checked") === "true",
-    );
-    expect(checked.map((row) => row.dataset.key)).toEqual([target]);
-  });
-
-  it("selects the focused row with Space, expandable or not", async () => {
+  it("expands the focused branch with Space, and leaves a leaf alone", async () => {
+    // Space used to tick a row. With nothing to tick it is expansion, the same
+    // as Enter, and there is no second action left for it to shadow. Real,
+    // uncontrolled expansion state, so the toggle is genuine.
     const user = userEvent.setup();
-    const toggled: string[] = [];
-    render(
-      <SymbolTree
-        nodes={nip29}
-        collapsed={new Set<string>()}
-        overscan={nip29.length}
-        onToggleSelected={(key) => toggled.push(key)}
-      />,
-    );
+    const branch = nip29.find((n) => n.has_children)!;
+    render(<SymbolTree nodes={nip29} overscan={nip29.length} />);
 
-    rowByKey(target).focus();
+    const row = rowByKey(branch.key);
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    row.focus();
     await user.keyboard(" ");
-    expect(toggled).toEqual([target]);
-  });
+    expect(rowByKey(branch.key).getAttribute("aria-expanded")).toBe("true");
 
-  it("leaves Space alone on a row with nothing to sign", async () => {
-    const user = userEvent.setup();
-    const toggled: string[] = [];
-    const context = nip29.find((n) => !n.reviewable && n.has_children)!;
-    render(
-      <SymbolTree
-        nodes={nip29}
-        collapsed={new Set<string>()}
-        overscan={nip29.length}
-        onToggleSelected={(key) => toggled.push(key)}
-      />,
-    );
-
-    rowByKey(context.key).focus();
+    // A leaf has nothing to expand, and Space no longer has anything else to do
+    // to it.
+    await user.keyboard("*");
+    const leaf = nip29.find((n) => n.reviewable && !n.has_children)!;
+    rowByKey(leaf.key).focus();
     await user.keyboard(" ");
-    expect(toggled).toEqual([]);
+    expect(rowByKey(leaf.key).getAttribute("aria-expanded")).toBeNull();
   });
 });
 

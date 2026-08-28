@@ -1,15 +1,16 @@
 /**
- * Signing.
+ * Signing, one declaration at a time.
  *
  * Every test here is an assertion about what the browser is *not* allowed to
- * do: sign something the reviewer did not choose, sign anything other than the
- * exact declaration text it displayed, add a ceremony that trains a reviewer to
- * dismiss dialogs, claim an approval a stored event does not establish, or let
- * signer material reach the DOM or a log.
+ * do: sign a declaration other than the one on screen, sign anything but the
+ * exact text it displayed, accumulate a sitting's worth of them behind one
+ * prompt, add a ceremony that trains a reviewer to dismiss dialogs, claim an
+ * approval a stored event does not establish, blur three different failures
+ * into one, or let signer material reach the DOM or a log.
  *
  * The store is real. Only the transport and the extension are faked, so the
- * events a signature is requested over are the ones the session actually holds
- * rather than ones this file supplied.
+ * event a signature is requested over is the one the session actually holds
+ * rather than one this file supplied.
  */
 
 import { render, screen, waitFor } from "@testing-library/react";
@@ -18,13 +19,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { axe } from "vitest-axe";
 
 import { ApiError } from "@/api/errors";
+import { NO_EXTENSION_MESSAGE } from "@/api/nostr";
 import type { SessionResponse } from "@/api/types";
 import type { SessionStore } from "@/state/session";
 import { createSessionStore } from "@/state/session";
 import { node, readyResponse, reviewableNode, session } from "@/testing/session";
 
 import blockedExtraction from "../../fixtures/blocked-extraction.json";
-import { NOTHING_SELECTED, SIGNING_STATUS, SIGN_LABEL, SignButton } from "./SignButton";
+import { FAILURE_TITLE, SIGNING_LABEL, SIGNING_STATUS, SIGN_LABEL, SignButton } from "./SignButton";
 import { Toaster } from "./Toaster";
 import {
   createFakeEventStream,
@@ -39,21 +41,23 @@ const BLOCKED = blockedExtraction as SessionResponse;
 
 const RELAY_URL = "rust::mod:relay/struct:RelayUrl";
 const PARSE = "rust::mod:relay/fn:parse";
+const MODULE = "rust::mod:relay";
 const RELAY_DECLARATION = "pub struct RelayUrl(String)";
 const PARSE_DECLARATION = "pub fn parse(text: &str) -> Result<RelayUrl>";
 
 /** Two signable declarations and the module they sit in. */
-function surface(): SessionResponse {
+function surface(overrides: Partial<Parameters<typeof reviewableNode>[1]> = {}): SessionResponse {
   return readyResponse(
     session([
-      node("rust::mod:relay", { kind: "module", has_children: true }),
+      node(MODULE, { kind: "module", has_children: true }),
       reviewableNode(RELAY_URL, {
-        parent_key: "rust::mod:relay",
+        parent_key: MODULE,
         name: "RelayUrl",
         declaration: RELAY_DECLARATION,
+        ...overrides,
       }),
       reviewableNode(PARSE, {
-        parent_key: "rust::mod:relay",
+        parent_key: MODULE,
         name: "parse",
         declaration: PARSE_DECLARATION,
       }),
@@ -113,73 +117,63 @@ describe("SignButton", () => {
     vi.restoreAllMocks();
   });
 
-  describe("what makes it available", () => {
-    it("is inert until the reviewer has chosen something to sign", async () => {
+  describe("when it is there at all", () => {
+    it("is available immediately, with nothing to choose first", async () => {
+      // The reviewer read this declaration and is approving it now. There is no
+      // basket to fill and no precondition to satisfy.
       const { store } = await mountStore(surface());
-      render(<SignButton store={store} />);
+      render(<SignButton symbolKey={PARSE} store={store} />);
 
-      expect(signButton().getAttribute("aria-disabled")).toBe("true");
-      expect(signButton().dataset.signState).toBe("blocked");
-    });
-
-    it("says why, rather than leaving an unexplained dead control", async () => {
-      const { store } = await mountStore(surface());
-      render(<SignButton store={store} />);
-
-      expect(screen.getByRole("status")).toHaveTextContent(NOTHING_SELECTED);
-    });
-
-    it("becomes available the moment one declaration is chosen", async () => {
-      const { store } = await mountStore(surface());
-      render(<SignButton store={store} />);
-
-      store.toggleSelected(PARSE);
-
-      await waitFor(() => {
-        expect(signButton().getAttribute("aria-disabled")).toBe("false");
-      });
+      expect(signButton()).toHaveTextContent(SIGN_LABEL);
+      expect(signButton().getAttribute("aria-disabled")).toBe("false");
       expect(signButton().dataset.signState).toBe("ready");
     });
 
-    it("counts what would be signed, so the number is never a surprise", async () => {
-      const { store } = await mountStore(surface());
-      render(<SignButton store={store} />);
+    it("is absent for a declaration a stored event already covers", async () => {
+      // Re-signing text that is already covered writes a second event saying
+      // exactly what the first one says. The "signature stored" line beside the
+      // declaration is what stands here instead.
+      const { store } = await mountStore(surface({ signed: true }));
+      const { container } = render(<SignButton symbolKey={RELAY_URL} store={store} />);
 
-      store.setSelected([RELAY_URL, PARSE]);
+      expect(container).toBeEmptyDOMElement();
+    });
+
+    it("comes back on its own when the declaration changes under the signature", async () => {
+      const { store, api } = await mountStore(surface({ signed: true }));
+      const { container } = render(<SignButton symbolKey={RELAY_URL} store={store} />);
+      expect(container).toBeEmptyDOMElement();
+
+      // A rescan produced different bytes, so nothing stored covers them.
+      api.setSession(surface({ declaration: "pub struct RelayUrl(Url)" }));
+      await store.refresh();
 
       await waitFor(() => {
-        expect(signButton()).toHaveTextContent(`${SIGN_LABEL} (2)`);
+        expect(signButton()).toBeInTheDocument();
       });
     });
 
-    it("stays focusable while unavailable, so the reason is reachable", async () => {
+    it("is absent for a symbol with nothing to sign", async () => {
       const { store } = await mountStore(surface());
-      render(<SignButton store={store} />);
+      const { container } = render(<SignButton symbolKey={MODULE} store={store} />);
 
-      // `aria-disabled`, never `disabled`: a disabled button is not focusable,
-      // which would put the reason out of a keyboard user's reach.
-      expect(signButton()).not.toBeDisabled();
-      expect(signButton()).toHaveAttribute("aria-disabled", "true");
+      expect(container).toBeEmptyDOMElement();
     });
 
     it("renders nothing at all on a blocking screen", async () => {
       const { store } = await mountStore(BLOCKED);
-      const { container } = render(<SignButton store={store} />);
+      const { container } = render(<SignButton symbolKey={PARSE} store={store} />);
 
       expect(container).toBeEmptyDOMElement();
     });
   });
 
   describe("what it signs", () => {
-    it("signs exactly the declarations the reviewer chose", async () => {
+    it("signs the declaration under it, and no other", async () => {
       const user = userEvent.setup();
       const { store, signer, api } = await mountStore(surface());
       api.setSignResult(storedResult(1));
-      render(<SignButton store={store} />);
-      store.toggleSelected(PARSE);
-      await waitFor(() => {
-        expect(signButton().getAttribute("aria-disabled")).toBe("false");
-      });
+      render(<SignButton symbolKey={PARSE} store={store} />);
 
       await user.click(signButton());
 
@@ -193,11 +187,7 @@ describe("SignButton", () => {
       const user = userEvent.setup();
       const { store, signer, api } = await mountStore(surface());
       api.setSignResult(storedResult(1));
-      render(<SignButton store={store} />);
-      store.toggleSelected(RELAY_URL);
-      await waitFor(() => {
-        expect(signButton().getAttribute("aria-disabled")).toBe("false");
-      });
+      render(<SignButton symbolKey={RELAY_URL} store={store} />);
 
       await user.click(signButton());
 
@@ -213,12 +203,8 @@ describe("SignButton", () => {
     it("posts exactly what the extension returned", async () => {
       const user = userEvent.setup();
       const { store, api, signer } = await mountStore(surface());
-      api.setSignResult(storedResult(2));
-      render(<SignButton store={store} />);
-      store.setSelected([RELAY_URL, PARSE]);
-      await waitFor(() => {
-        expect(signButton().getAttribute("aria-disabled")).toBe("false");
-      });
+      api.setSignResult(storedResult(1));
+      render(<SignButton symbolKey={RELAY_URL} store={store} />);
 
       await user.click(signButton());
 
@@ -230,25 +216,22 @@ describe("SignButton", () => {
       );
     });
 
-    it("prompts once, not once per declaration", async () => {
+    it("prompts for one declaration, never for a sitting's worth", async () => {
       const user = userEvent.setup();
       const { store, api, signer } = await mountStore(surface());
-      api.setSignResult(storedResult(2));
-      render(<SignButton store={store} />);
-      store.setSelected([RELAY_URL, PARSE]);
-      await waitFor(() => {
-        expect(signButton().getAttribute("aria-disabled")).toBe("false");
-      });
+      api.setSignResult(storedResult(1));
+      render(<SignButton symbolKey={PARSE} store={store} />);
 
       await user.click(signButton());
 
       await waitFor(() => {
         expect(api.calls.sign).toHaveLength(1);
       });
-      // One batch handed over, two events inside it. Batching exists only so
-      // the extension is invoked once; each event still stands alone.
+      // One prompt, one event. A batch would put a single approval over
+      // declarations read at different moments.
       expect(signer.batches).toHaveLength(1);
-      expect(signer.batches[0]).toHaveLength(2);
+      expect(signer.batches[0]).toHaveLength(1);
+      expect(api.calls.sign[0]?.events).toHaveLength(1);
     });
   });
 
@@ -257,34 +240,16 @@ describe("SignButton", () => {
       const user = userEvent.setup();
       const { store, api } = await mountStore(surface());
       api.setSignResult(storedResult(1));
-      render(<SignButton store={store} />);
-      store.toggleSelected(PARSE);
-      await waitFor(() => {
-        expect(signButton().getAttribute("aria-disabled")).toBe("false");
-      });
+      render(<SignButton symbolKey={PARSE} store={store} />);
 
       await user.click(signButton());
 
-      // The explicit selection plus the extension's own prompt — which shows
-      // the declaration text — is the ceremony. Another `Are you sure?` trains
-      // a reviewer to dismiss dialogs.
+      // The extension's own prompt — which shows the declaration text — is the
+      // ceremony. Another `Are you sure?` trains a reviewer to dismiss dialogs.
       await waitFor(() => {
         expect(api.calls.sign).toHaveLength(1);
       });
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    });
-
-    it("issues no request at all when nothing is chosen", async () => {
-      const user = userEvent.setup();
-      const { store, api, signer } = await mountStore(surface());
-      render(<SignButton store={store} />);
-      const before = api.totalCalls();
-
-      await user.click(signButton());
-
-      expect(api.calls.sign).toHaveLength(0);
-      expect(signer.batches).toHaveLength(0);
-      expect(api.totalCalls()).toBe(before);
     });
 
     it("announces progress without blocking the rest of the page", async () => {
@@ -296,19 +261,82 @@ describe("SignButton", () => {
           release = resolve;
         }),
       );
-      render(<SignButton store={store} />);
-      store.toggleSelected(PARSE);
-      await waitFor(() => {
-        expect(signButton().getAttribute("aria-disabled")).toBe("false");
-      });
+      render(<SignButton symbolKey={PARSE} store={store} />);
 
       await user.click(signButton());
 
       await waitFor(() => {
         expect(screen.getByRole("status")).toHaveTextContent(SIGNING_STATUS);
       });
+      expect(signButton()).toHaveTextContent(SIGNING_LABEL);
       expect(signButton()).toHaveAttribute("aria-busy", "true");
       release!(storedResult(1));
+    });
+
+    it("says nothing about a round it is not the subject of", async () => {
+      // A prompt open on one declaration must not paint "Signing…" onto the
+      // control the reviewer sees after moving on.
+      const user = userEvent.setup();
+      const { store, api } = await mountStore(surface());
+      let release: ((result: ReturnType<typeof storedResult>) => void) | null = null;
+      api.setSignResult(
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+      );
+      const { rerender } = render(<SignButton symbolKey={PARSE} store={store} />);
+      await user.click(signButton());
+      await waitFor(() => {
+        expect(signButton()).toHaveAttribute("aria-busy", "true");
+      });
+
+      rerender(<SignButton symbolKey={RELAY_URL} store={store} />);
+
+      expect(signButton()).toHaveAttribute("aria-busy", "false");
+      // Still unavailable, because the extension takes one prompt at a time.
+      expect(signButton().getAttribute("aria-disabled")).toBe("true");
+      release!(storedResult(1));
+    });
+
+    it("asks for one signature however many times it is pressed", async () => {
+      const user = userEvent.setup();
+      const { store, api, signer } = await mountStore(surface());
+      let release: ((result: ReturnType<typeof storedResult>) => void) | null = null;
+      api.setSignResult(
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+      );
+      render(<SignButton symbolKey={PARSE} store={store} />);
+
+      await user.click(signButton());
+      await waitFor(() => {
+        expect(signButton()).toHaveAttribute("aria-busy", "true");
+      });
+      await user.click(signButton());
+      await user.click(signButton());
+
+      expect(signer.batches).toHaveLength(1);
+      release!(storedResult(1));
+    });
+
+    it("stays focusable while unavailable, so the reason is reachable", async () => {
+      const user = userEvent.setup();
+      const { store, api } = await mountStore(surface());
+      api.setSignResult(
+        new Promise(() => {
+          // never resolves: the extension is still prompting
+        }),
+      );
+      render(<SignButton symbolKey={PARSE} store={store} />);
+      await user.click(signButton());
+
+      // `aria-disabled`, never `disabled`: a disabled button is not focusable,
+      // which would put the announced status out of a keyboard user's reach.
+      await waitFor(() => {
+        expect(signButton()).toHaveAttribute("aria-disabled", "true");
+      });
+      expect(signButton()).not.toBeDisabled();
     });
   });
 
@@ -319,19 +347,15 @@ describe("SignButton", () => {
       api.setSignResult(storedResult(1));
       render(
         <>
-          <SignButton store={store} />
+          <SignButton symbolKey={PARSE} store={store} />
           <Toaster />
         </>,
       );
-      store.toggleSelected(PARSE);
-      await waitFor(() => {
-        expect(signButton().getAttribute("aria-disabled")).toBe("false");
-      });
 
       await user.click(signButton());
 
       await waitFor(() => {
-        expect(document.body.textContent).toContain("Stored 1");
+        expect(document.body.textContent).toContain("Signature stored");
       });
       const text = document.body.textContent ?? "";
       expect(text).toContain("symbol-gate verify");
@@ -339,90 +363,107 @@ describe("SignButton", () => {
       expect(text).not.toMatch(/\bverified\b/i);
     });
 
-    it("reports a partial round as partial, naming what did land", async () => {
-      const user = userEvent.setup();
-      const { store, api, signer } = await mountStore(surface());
-      api.setSignResult(storedResult(1));
-      render(
-        <>
-          <SignButton store={store} />
-          <Toaster />
-        </>,
-      );
-      store.setSelected([RELAY_URL, PARSE]);
-      await waitFor(() => {
-        expect(signButton().getAttribute("aria-disabled")).toBe("false");
-      });
-      signer.setOutcome({
-        kind: "partial",
-        events: [
-          {
-            kind: 29999,
-            created_at: 1,
-            tags: [["symbol", RELAY_URL]],
-            content: RELAY_DECLARATION,
-            id: "a".repeat(64),
-            pubkey: "b".repeat(64),
-            sig: "c".repeat(128),
-          },
-        ],
-        message: "user rejected",
-      });
-
-      await user.click(signButton());
-
-      await waitFor(() => {
-        expect(document.body.textContent).toContain("Stored 1 of 2");
-      });
-      expect(document.body.textContent).toContain("user rejected");
-    });
-
-    it("claims nothing when the write failed", async () => {
+    it("does not claim this round stored anything the repository already had", async () => {
       const user = userEvent.setup();
       const { store, api } = await mountStore(surface());
-      api.setSignFailure(new ApiError("io", "the repository is read-only", 500, []));
+      api.setSignResult(storedResult(0));
       render(
         <>
-          <SignButton store={store} />
+          <SignButton symbolKey={PARSE} store={store} />
           <Toaster />
         </>,
       );
-      store.toggleSelected(PARSE);
-      await waitFor(() => {
-        expect(signButton().getAttribute("aria-disabled")).toBe("false");
-      });
 
       await user.click(signButton());
 
       await waitFor(() => {
-        expect(document.body.textContent).toContain("Nothing was signed");
+        expect(document.body.textContent).toContain("was already stored");
       });
-      expect(document.body.textContent).toContain("the repository is read-only");
-      expect(document.body.textContent).not.toMatch(/\bstored\b/i);
+    });
+
+    it("tells a reviewer with no extension what they actually need", async () => {
+      const user = userEvent.setup();
+      const { store, signer } = await mountStore(surface());
+      signer.setOutcome({ kind: "unavailable" });
+      render(
+        <>
+          <SignButton symbolKey={PARSE} store={store} />
+          <Toaster />
+        </>,
+      );
+
+      await user.click(signButton());
+
+      await waitFor(() => {
+        expect(document.body.textContent).toContain(FAILURE_TITLE.no_extension);
+      });
+      expect(document.body.textContent).toContain(NO_EXTENSION_MESSAGE);
     });
 
     it("carries the extension's own words when the reviewer declines", async () => {
       const user = userEvent.setup();
-      const { store, signer } = await mountStore(surface());
+      const { store, api, signer } = await mountStore(surface());
       signer.setOutcome({ kind: "refused", message: "user rejected" });
       render(
         <>
-          <SignButton store={store} />
+          <SignButton symbolKey={PARSE} store={store} />
           <Toaster />
         </>,
       );
-      store.toggleSelected(PARSE);
-      await waitFor(() => {
-        expect(signButton().getAttribute("aria-disabled")).toBe("false");
-      });
 
       await user.click(signButton());
 
       await waitFor(() => {
         expect(document.body.textContent).toContain("user rejected");
       });
-      // The choice survives, so the reviewer can try again without re-picking.
-      expect([...store.getState().selected]).toEqual([PARSE]);
+      expect(document.body.textContent).toContain(FAILURE_TITLE.declined);
+      // Nothing left the browser, and the control is still there to try again.
+      expect(api.calls.sign).toHaveLength(0);
+      expect(signButton()).toBeInTheDocument();
+    });
+
+    it("separates a declined prompt from a write the repository refused", async () => {
+      // The reviewer did approve this one; the repository does not have it.
+      // Telling them "not signed" would be false, and would send them back to
+      // re-read a declaration they already judged.
+      const user = userEvent.setup();
+      const { store, api } = await mountStore(surface());
+      api.setSignFailure(new ApiError("io", "the repository is read-only", 500, []));
+      render(
+        <>
+          <SignButton symbolKey={PARSE} store={store} />
+          <Toaster />
+        </>,
+      );
+
+      await user.click(signButton());
+
+      await waitFor(() => {
+        expect(document.body.textContent).toContain(FAILURE_TITLE.write_failed);
+      });
+      expect(document.body.textContent).toContain("the repository is read-only");
+      expect(document.body.textContent).not.toContain(FAILURE_TITLE.declined);
+      expect(document.body.textContent).not.toMatch(/\bstored\b/i);
+    });
+
+    it("lets the refetched session say what is signed, not the round itself", async () => {
+      const user = userEvent.setup();
+      const { store, api } = await mountStore(surface());
+      api.setSignResult(storedResult(1));
+      render(<SignButton symbolKey={RELAY_URL} store={store} />);
+      const fetchesBefore = api.calls.getSession;
+
+      // The server now reports the declaration as covered. The store learns
+      // that by asking, never by assuming its own event was the one written.
+      api.setSession(surface({ signed: true }));
+      await user.click(signButton());
+
+      await waitFor(() => {
+        expect(api.calls.getSession).toBeGreaterThan(fetchesBefore);
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: /^Sign/ })).not.toBeInTheDocument();
+      });
     });
   });
 
@@ -436,14 +477,10 @@ describe("SignButton", () => {
       });
       render(
         <>
-          <SignButton store={store} />
+          <SignButton symbolKey={PARSE} store={store} />
           <Toaster />
         </>,
       );
-      store.toggleSelected(PARSE);
-      await waitFor(() => {
-        expect(signButton().getAttribute("aria-disabled")).toBe("false");
-      });
 
       await user.click(signButton());
       await waitFor(() => {
@@ -460,18 +497,24 @@ describe("SignButton", () => {
   });
 
   describe("accessibility", () => {
-    it("has no axe violations while unavailable", async () => {
+    it("has no axe violations at rest", async () => {
       const { store } = await mountStore(surface());
-      const { container } = render(<SignButton store={store} />);
+      const { container } = render(<SignButton symbolKey={PARSE} store={store} />);
       expect(await axe(container)).toHaveNoViolations();
     });
 
-    it("has no axe violations once a declaration is chosen", async () => {
-      const { store } = await mountStore(surface());
-      const { container } = render(<SignButton store={store} />);
-      store.toggleSelected(PARSE);
+    it("has no axe violations while the extension is prompting", async () => {
+      const user = userEvent.setup();
+      const { store, api } = await mountStore(surface());
+      api.setSignResult(
+        new Promise(() => {
+          // never resolves
+        }),
+      );
+      const { container } = render(<SignButton symbolKey={PARSE} store={store} />);
+      await user.click(signButton());
       await waitFor(() => {
-        expect(signButton().getAttribute("aria-disabled")).toBe("false");
+        expect(signButton()).toHaveAttribute("aria-busy", "true");
       });
       expect(await axe(container)).toHaveNoViolations();
     });

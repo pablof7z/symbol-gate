@@ -192,27 +192,35 @@ describe("the shell on a narrow viewport", () => {
     expect(opened).not.toBeNull();
     const panel = within(opened as HTMLElement);
 
-    // The exact text a signature would cover, and the one control that puts it
-    // in the set to sign.
+    // The exact text a signature would cover, and the one control that signs
+    // it — both inside the Sheet, because on a phone there is nowhere else for
+    // either of them to be.
     expect(panel.getByTestId("declaration-text")).toBeInTheDocument();
-    expect(panel.getByTestId("declaration-select")).toBeInTheDocument();
+    expect(panel.getByTestId("declaration-sign")).toBeInTheDocument();
     // The question box lives inside the Sheet's focus trap, which is the part
     // that could plausibly have broken there.
     expect(panel.getByRole("textbox", { name: /ask about/i })).toBeInTheDocument();
   });
 
-  it("chooses the declaration under the cursor from the keyboard", async () => {
+  it("signs the declaration under the cursor from the keyboard", async () => {
     await renderShell(true);
     await userEvent.keyboard("j");
-    expect(inspectedKey()).not.toBeNull();
+    const key = inspectedKey();
+    expect(key).not.toBeNull();
 
-    // `S` on the row under the cursor. Nothing here signs — the footer control
-    // does that, and only on a deliberate click. The Sheet is modal, so the
-    // footer is `aria-hidden` while it is open; what this asserts is that the
-    // keystroke reached the store and came back into the panel.
+    // `S` on the row under the cursor asks the reviewer's extension for a
+    // signature over that one declaration, right now. There is no extension in
+    // jsdom, so the round stops at "no extension" — which is exactly the proof
+    // that the keystroke reached the store and started a round for this symbol
+    // rather than adding it to something.
     await userEvent.keyboard("s");
 
-    expect(within(sheet() as HTMLElement).getByTestId("declaration-select")).toBeChecked();
+    await waitFor(() => {
+      expect(screen.getByText(/NIP-07 browser extension/)).toBeInTheDocument();
+    });
+    // And the panel is still showing the declaration it was asked about.
+    expect(inspectedKey()).toBe(key);
+    expect(within(sheet() as HTMLElement).getByTestId("declaration-text")).toBeInTheDocument();
   });
 });
 
@@ -385,47 +393,26 @@ describe("kind filter persistence", () => {
     await hideStructKind();
   });
 
-  it("changes nothing about what is selected or what is signed", async () => {
-    await renderShell(false);
-    await expandTree();
-    const signState = () =>
-      document.querySelector("[data-sign-state]")?.getAttribute("data-sign-state");
-    const selectedCount = () =>
-      document.querySelectorAll('[role="checkbox"][aria-checked="true"]').length;
-
-    const signBefore = signState();
-    const selectedBefore = selectedCount();
-
-    await hideStructKind();
-
-    expect(signState()).toBe(signBefore);
-    expect(selectedCount()).toBe(selectedBefore);
-  });
-
-  it("keeps a selected declaration selected when its kind is hidden", async () => {
-    // The filter is a lens over rows. Ticking a declaration and then hiding
-    // its kind must not un-tick it: the reviewer chose it, and a presentation
-    // choice may not undo that.
+  it("changes nothing about what is signed, or about what can be", async () => {
+    // The filter is a lens over rows. It narrows what the tree draws and
+    // touches no declaration and no signature. Asserted through the panel,
+    // because the panel is where signing now happens.
     await renderShell(false);
     await expandTree();
 
-    const row = document.querySelector<HTMLElement>(`[data-key="${STRUCT_KEY}"]`);
-    expect(row).not.toBeNull();
-    const box = within(row as HTMLElement).queryByRole("checkbox");
-    if (box === null) return; // this fixture row is not separately approvable
-    await userEvent.click(box);
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: /^Sign/ })).toHaveAttribute(
-        "aria-disabled",
-        "false",
-      );
-    });
+    // `J` puts the cursor on the first declaration no stored event covers,
+    // which is the one a reviewer would be about to sign.
+    await userEvent.keyboard("j");
+    const key = inspectedKey();
+    expect(key).not.toBeNull();
+    const declaration = screen.getByTestId("declaration-text").textContent;
+    expect(screen.getByTestId("declaration-sign")).toBeInTheDocument();
 
     await hideStructKind();
 
-    expect(screen.getByRole("button", { name: /^Sign/ })).toHaveAttribute(
-      "aria-disabled",
-      "false",
-    );
+    // Same symbol, same bytes, and still one control to sign it with.
+    expect(inspectedKey()).toBe(key);
+    expect(screen.getByTestId("declaration-text").textContent).toBe(declaration);
+    expect(screen.getByTestId("declaration-sign")).toBeInTheDocument();
   });
 });

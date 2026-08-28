@@ -1,19 +1,20 @@
 /**
  * One tree row.
  *
- * Renders the row anatomy in its fixed order: disclosure, selection marker,
- * name, compact declaration shape, labels, summary, then — right-aligned — the
- * declaration kind, the hidden-work glyph, the question marker, and the
- * signature marker. Names and types are the dominant content; everything else
- * is quieter, by token rather than by ad-hoc styling.
+ * Renders the row anatomy in its fixed order: disclosure, name, compact
+ * declaration shape, labels, summary, then — right-aligned — the declaration
+ * kind, the hidden-work glyph, the question marker, and the signature marker.
+ * Names and types are the dominant content; everything else is quieter, by
+ * token rather than by ad-hoc styling.
  *
- * # Two different meanings of "selected"
+ * # Nothing on a row leads to a signature
  *
  * `cursor` is where the reviewer is: the row the inspector is showing, one at a
- * time, announced as `aria-selected`. `selected` is membership of the set of
- * declarations the reviewer intends to sign next — the session store's
- * `selected` — which is many rows at once and survives moving the cursor
- * elsewhere. Only the second one leads to a signature.
+ * time, announced as `aria-selected`. That is the row's only relationship to
+ * signing — it says which declaration the panel is putting in front of the
+ * reviewer, and the panel is where the control to sign it lives. A row carries
+ * no way to approve anything, and none of its markers is a decision: every one
+ * of them reports something the server said.
  *
  * # The signature marker is not an approval marker
  *
@@ -59,7 +60,6 @@ import { cn } from "@/lib/utils";
 import {
   CONVERSATION_GLYPH,
   HIDDEN_WORK_GLYPH,
-  SELECTED_GLYPH,
   SIGNED_GLYPH,
   formatRow,
   rowAccessibleName,
@@ -82,16 +82,12 @@ export interface SymbolRowProps {
   rowId: string;
   /** Whether the reviewer's cursor is on this row. */
   cursor: boolean;
-  /** Whether this declaration is in the set the reviewer intends to sign. */
-  selected: boolean;
   /** Whether this row holds the tree's single tab stop. */
   tabbable: boolean;
   /** Collapsed, with unsigned declarations still inside the branch. */
   hiddenWork: boolean;
   rowHeight: number;
   onCursor: (index: number) => void;
-  /** Add or remove this declaration from the set to sign. */
-  onToggleSelected: (key: string) => void;
   onToggle: (key: string) => void;
   /** Expand this row and every collapsed descendant beneath it, at once. */
   onExpandAll: (key: string) => void;
@@ -132,20 +128,18 @@ function SymbolRowImpl(props: SymbolRowProps) {
     index,
     rowId,
     cursor,
-    selected,
     tabbable,
     hiddenWork,
     rowHeight,
     onCursor,
-    onToggleSelected,
     onToggle,
     onExpandAll,
   } = props;
   const { node } = row;
 
-  // Formatting lives inside the memoized row so selecting one declaration
-  // reformats exactly one row, not the whole projection.
-  const content = useMemo(() => formatRow(node, selected), [node, selected]);
+  // Formatting lives inside the memoized row so one row changing — a signature
+  // landing on it — reformats exactly that row, not the whole projection.
+  const content = useMemo(() => formatRow(node), [node]);
 
   const style: CSSProperties = {
     height: rowHeight,
@@ -196,35 +190,6 @@ function SymbolRowImpl(props: SymbolRowProps) {
         </span>
       ) : (
         <span aria-hidden="true" className="w-3 flex-none" />
-      )}
-
-      {/* Selection marker. The one control on the row that leads to a
-          signature, so it is a real checkbox rather than a click on the row:
-          adding a declaration to the set you are about to sign must be
-          deliberate and separately reachable from the keyboard. Rows the policy
-          does not make separately approvable have nothing to sign and get an
-          inert spacer instead. It stops propagation so choosing a declaration
-          never also expands the branch. */}
-      {content.reviewable ? (
-        <span
-          role="checkbox"
-          aria-checked={content.selected}
-          aria-label={`select ${content.name} for signing`}
-          tabIndex={-1}
-          data-select={node.key}
-          className={cn(
-            "sg-marker cursor-pointer",
-            content.selected ? "text-sg-selected" : "text-sg-muted",
-          )}
-          onClick={(event) => {
-            event.stopPropagation();
-            onToggleSelected(node.key);
-          }}
-        >
-          {content.selected ? SELECTED_GLYPH : "·"}
-        </span>
-      ) : (
-        <span aria-hidden="true" className="sg-marker" />
       )}
 
       {/* Name. No click handler of its own: the row's own onClick already

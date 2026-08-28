@@ -10,10 +10,15 @@
  * # One event per symbol
  *
  * Each event's `content` is one declaration, verbatim — the text the reviewer
- * read on the row. Batching several into one sitting is only so the extension
- * prompts once rather than once per declaration; each event stands alone as
- * evidence, and a symbol whose declaration later changes loses its approval
- * without touching the others signed alongside it.
+ * read in the panel. The application asks for one at a time: a reviewer
+ * approves one declaration, and one extension prompt showing exactly that text
+ * is what they are approving. Each event stands alone as evidence, and a symbol
+ * whose declaration later changes loses its approval without touching any
+ * other.
+ *
+ * {@link signApprovals} nonetheless takes an array and handles a run of them,
+ * including one that stops partway. It is the general shape of "hand these to a
+ * key-holder" and costs nothing to keep correct; the application passes one.
  *
  * The event is an envelope, not a message. Symbol Gate publishes nothing and
  * has no relay configuration. Kind 29999 is in the ephemeral range, which

@@ -40,8 +40,8 @@ const PARAM_RELAY =
   "rust::pkg:nmp-nip29/mod:simple_group/fn:create_simple_group/param:relay";
 
 /** The row's rendered text, exactly as the DOM will read it. */
-function rowText(node: TreeNode, selected = false): string {
-  const content = formatRow(node, selected);
+function rowText(node: TreeNode): string {
+  const content = formatRow(node);
   return content.name + content.slots.map(shapeSlotText).join("");
 }
 
@@ -182,7 +182,7 @@ describe("summaries", () => {
       if (!CONTEXT_BEARING_KINDS.has(node.kind)) continue;
       expect(showsSummaryInRow(node)).toBe(true);
       if (node.summary !== null) {
-        expect(formatRow(node, false).summary).toBe(node.summary);
+        expect(formatRow(node).summary).toBe(node.summary);
       }
     }
   });
@@ -190,12 +190,12 @@ describe("summaries", () => {
   it("shows a member summary when the source supplies one", () => {
     const field = find("remaining", "field");
     expect(field.summary).not.toBeNull();
-    expect(formatRow(field, false).summary).toBe(field.summary);
+    expect(formatRow(field).summary).toBe(field.summary);
   });
 
   it("never invents a summary", () => {
     for (const node of nodes) {
-      const summary = formatRow(node, false).summary;
+      const summary = formatRow(node).summary;
       expect(summary === null || summary === node.summary).toBe(true);
     }
   });
@@ -203,23 +203,24 @@ describe("summaries", () => {
 
 describe("row state", () => {
   it("gives a context row no state at all", () => {
-    // Nothing to sign, so nothing to select and nothing a stored event could
-    // cover. Whatever the selection happens to hold.
+    // Nothing to sign, and nothing a stored event could cover.
     const context = makeNode("ctx", { kind: "module" });
-    const content = formatRow(context, true);
+    const content = formatRow(context);
     expect(content.reviewable).toBe(false);
-    expect(content.selected).toBe(false);
     expect(content.signed).toBe(false);
   });
 
-  it("marks a reviewable row the reviewer selected", () => {
-    const row = reviewableNode("fn:publish");
-    expect(formatRow(row, true).selected).toBe(true);
-    expect(formatRow(row, false).selected).toBe(false);
+  it("carries no state the reviewer chose, because a row holds none", () => {
+    // Signing is per symbol and happens in the panel. A row reports what the
+    // server said about a declaration and nothing the browser decided, so
+    // there is no field here for a client-side intention to live in.
+    const content = formatRow(reviewableNode("fn:publish"));
+    expect(Object.keys(content)).not.toContain("selected");
+    expect(rowAccessibleName(content)).not.toContain("selected for signing");
   });
 
   it("reports a stored event as stored, and never as approved", () => {
-    const content = formatRow(reviewableNode("fn:publish", { signed: true }), false);
+    const content = formatRow(reviewableNode("fn:publish", { signed: true }));
     expect(content.signed).toBe(true);
     expect(rowAccessibleName(content)).toContain("signature stored");
     expect(rowAccessibleName(content)).not.toContain("approved");
@@ -229,7 +230,7 @@ describe("row state", () => {
     // `signed` cannot be true for a context row on the wire, but a row that is
     // not separately approvable must not paint one either way.
     const odd = makeNode("ctx", { signed: true });
-    expect(formatRow(odd, false).signed).toBe(false);
+    expect(formatRow(odd).signed).toBe(false);
   });
 });
 
@@ -248,10 +249,10 @@ describe("the question channel", () => {
   });
 
   it("says which way it is waiting, in words", () => {
-    const asked = formatRow(reviewableNode("fn:x", { question: "why?" }), false);
+    const asked = formatRow(reviewableNode("fn:x", { question: "why?" }));
     expect(rowAccessibleName(asked)).toContain("question asked");
 
-    const answered = formatRow(reviewableNode("fn:x", { question: "why?", note: "y" }), false);
+    const answered = formatRow(reviewableNode("fn:x", { question: "why?", note: "y" }));
     expect(rowAccessibleName(answered)).toContain("answered");
   });
 });
@@ -276,7 +277,6 @@ describe("shapeFormColorClass", () => {
   it("names every bucket class after its form, so it never collides with a state-role class", () => {
     for (const form of SHAPE_FORMS) {
       const cls = shapeFormColorClass(form);
-      expect(cls).not.toBe("text-sg-selected");
       expect(cls).not.toBe("text-sg-signed");
       expect(cls).not.toBe("text-sg-asked");
     }
@@ -284,7 +284,7 @@ describe("shapeFormColorClass", () => {
 });
 
 describe("rowAccessibleName", () => {
-  it("states selection and stored evidence as words", () => {
+  it("states stored evidence as words", () => {
     const content = formatRow(
       reviewableNode(PARAM_RELAY, {
         name: "relay",
@@ -292,23 +292,21 @@ describe("rowAccessibleName", () => {
         shape: shape({ form: "parameter_decl", declared_type: "RelayUrl" }),
         signed: true,
       }),
-      true,
     );
     const name = rowAccessibleName(content);
-    expect(name).toContain("selected for signing");
     expect(name).toContain("relay: RelayUrl");
     expect(name).toContain("signature stored");
   });
 
   it("says nothing about state for an untouched context row", () => {
-    const name = rowAccessibleName(formatRow(find("offset", "field"), false));
+    const name = rowAccessibleName(formatRow(find("offset", "field")));
     expect(name).not.toContain("selected");
     expect(name).not.toContain("signature");
     expect(name).not.toContain("question");
   });
 
   it("announces hidden work under a collapsed ancestor", () => {
-    const content = formatRow(find("cursor", "module"), false);
+    const content = formatRow(find("cursor", "module"));
     expect(rowAccessibleName(content, { hiddenWork: true })).toContain(
       "contains unsigned declarations",
     );
@@ -332,7 +330,7 @@ describe("the declaring type on an orphan row", () => {
   }
 
   it("distinguishes rows that would otherwise be identical", () => {
-    const owners = FOREIGN.map((key) => formatRow(orphan(key), false).owner);
+    const owners = FOREIGN.map((key) => formatRow(orphan(key)).owner);
     expect(owners).toEqual(["&'a Vec", "PublicKey", "[PublicKey; N]"]);
     expect(new Set(owners).size).toBe(FOREIGN.length);
   });
@@ -342,18 +340,18 @@ describe("the declaring type on an orphan row", () => {
     // be the qualified path the design refuses.
     for (const node of nodes) {
       if (node.parent_key === null) continue;
-      expect(formatRow(node, false).owner, node.key).toBeNull();
+      expect(formatRow(node).owner, node.key).toBeNull();
     }
   });
 
   it("says nothing on a package root, which has no declaring type", () => {
     const root = nodes.find((n) => n.parent_key === null && n.kind === "package");
     expect(root, "the fixture has a package root").toBeDefined();
-    expect(formatRow(root!, false).owner).toBeNull();
+    expect(formatRow(root!).owner).toBeNull();
   });
 
   it("announces the declaring type to a screen reader", () => {
-    const content = formatRow(orphan(FOREIGN[0]!), false);
+    const content = formatRow(orphan(FOREIGN[0]!));
     expect(rowAccessibleName(content)).toContain("on &'a Vec");
   });
 });

@@ -7,7 +7,7 @@ import { fixtureNodes, member, node as makeNode, reviewableNode } from "@/testin
 import edgeCasesJson from "../../fixtures/edge-cases.json";
 import rustNip29Json from "../../fixtures/rust-nip29.json";
 import { Inspector } from "./Inspector";
-import type { AskSlotContext, InspectorSubject } from "./Inspector";
+import type { AskSlotContext, InspectorSubject, SignSlotContext } from "./Inspector";
 import { installResizeObserver, nodeForKey, visibleText } from "./testSupport";
 
 installResizeObserver();
@@ -83,36 +83,57 @@ describe("the declaration", () => {
   });
 });
 
-describe("choosing to sign", () => {
-  it("offers a checkbox, unchecked by default", () => {
-    render(<Inspector subject={signable()} onToggleSelected={vi.fn()} />);
-    expect(screen.getByTestId("declaration-select")).not.toBeChecked();
+describe("the place the signing control goes", () => {
+  /** A stand-in for the shell's control, so the slot's contract is testable. */
+  function signSlot(seen: SignSlotContext[]) {
+    return (context: SignSlotContext) => {
+      seen.push(context);
+      return <button type="button">sign it</button>;
+    };
+  }
+
+  it("renders the caller's control directly beneath the text it would cover", () => {
+    render(<Inspector subject={signable()} slots={{ renderSign: signSlot([]) }} />);
+
+    // Inside the declaration block, so what is being approved is the thing
+    // immediately above the button and not something elsewhere on the page.
+    const block = screen.getByTestId("declaration");
+    expect(within(block).getByRole("button", { name: "sign it" })).toBeInTheDocument();
   });
 
-  it("reports the key the reviewer ticked", async () => {
-    const user = userEvent.setup();
-    const onToggleSelected = vi.fn();
-    render(<Inspector subject={signable()} onToggleSelected={onToggleSelected} />);
+  it("names the declaration on screen, and nothing about it that it invented", () => {
+    const seen: SignSlotContext[] = [];
+    render(<Inspector subject={signable()} slots={{ renderSign: signSlot(seen) }} />);
 
-    await user.click(screen.getByTestId("declaration-select"));
-
-    expect(onToggleSelected).toHaveBeenCalledWith(HOST);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toEqual({ symbolKey: HOST, symbol: HOST, signed: false });
   });
 
-  it("renders the caller's answer, never one of its own", () => {
-    render(<Inspector subject={signable()} selected onToggleSelected={vi.fn()} />);
-    expect(screen.getByTestId("declaration-select")).toBeChecked();
+  it("passes the stored state through rather than acting on it", () => {
+    // Whether a control appears for a declaration a stored event already
+    // covers is the shell's decision. The panel reports the fact and offers
+    // the place; it holds no policy about re-signing.
+    const seen: SignSlotContext[] = [];
+    render(
+      <Inspector
+        subject={signable(HOST, { signed: true })}
+        slots={{ renderSign: signSlot(seen) }}
+      />,
+    );
+
+    expect(seen[0]?.signed).toBe(true);
   });
 
-  it("shows the state read-only when the caller offers no way to change it", () => {
-    render(<Inspector subject={signable()} selected />);
-    expect(screen.queryByTestId("declaration-select")).not.toBeInTheDocument();
+  it("renders the declaration on its own when no control is offered", () => {
+    render(<Inspector subject={signable()} />);
     expect(screen.getByTestId("declaration-text")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "sign it" })).not.toBeInTheDocument();
   });
 
-  it("offers nothing to sign on a symbol that has nothing to sign", () => {
-    render(<Inspector subject={context()} onToggleSelected={vi.fn()} />);
-    expect(screen.queryByTestId("declaration-select")).not.toBeInTheDocument();
+  it("never calls the slot for a symbol with nothing to sign", () => {
+    const seen: SignSlotContext[] = [];
+    render(<Inspector subject={context()} slots={{ renderSign: signSlot(seen) }} />);
+    expect(seen).toEqual([]);
   });
 });
 

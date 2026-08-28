@@ -2,10 +2,10 @@
  * The session store.
  *
  * What is asserted here is what the store is allowed to do, which is very
- * little: hold the last thing the local process said, hold the reviewer's
- * selection, and hand a batch of declarations to the extension. Everything it
- * must *not* do — derive approval, patch a session from an event, keep a
- * decision, or claim a stored event is a verified one — is asserted just as
+ * little: hold the last thing the local process said, and hand one declaration
+ * at a time to the extension. Everything it must *not* do — derive approval,
+ * patch a session from an event, keep a decision, accumulate a basket of rows,
+ * or claim a stored event is a verified one — is asserted just as
  * deliberately.
  */
 
@@ -315,56 +315,28 @@ describe("the index", () => {
   });
 });
 
-describe("the selection", () => {
+describe("what the store does not hold", () => {
   beforeEach(async () => {
     api.getSession.mockResolvedValue(readyResponse(surface()));
     await started();
   });
 
-  it("starts empty", () => {
-    expect(store.getState().selected.size).toBe(0);
+  it("keeps no set of rows waiting to be signed", () => {
+    // A reviewer approves the declaration in front of them. There is no basket
+    // to accumulate into, so there is no field here for one, and no way for a
+    // choice made ten minutes ago to end up inside a prompt raised now.
+    expect(Object.keys(store.getState())).not.toContain("selected");
+    expect(store).not.toHaveProperty("toggleSelected");
+    expect(store).not.toHaveProperty("setSelected");
+    expect(store).not.toHaveProperty("clearSelected");
   });
 
-  it("ticks and unticks one row", () => {
-    store.toggleSelected("rust::mod:relay/fn:parse");
-    expect([...store.getState().selected]).toEqual(["rust::mod:relay/fn:parse"]);
+  it("goes nowhere near storage across a signing round", async () => {
+    // Nothing about a review survives a reload, because a signature is the only
+    // durable record and it lives in the repository.
+    api.sign.mockResolvedValue(signResult(1));
+    await store.sign("rust::mod:relay/fn:parse");
 
-    store.toggleSelected("rust::mod:relay/fn:parse");
-    expect(store.getState().selected.size).toBe(0);
-  });
-
-  it("replaces the whole set, and clears it", () => {
-    store.setSelected(["rust::mod:relay/fn:parse", "rust::mod:relay/struct:RelayUrl"]);
-    expect(store.getState().selected.size).toBe(2);
-
-    store.clearSelected();
-    expect(store.getState().selected.size).toBe(0);
-  });
-
-  it("drops a key the new session no longer offers", async () => {
-    store.setSelected(["rust::mod:relay/fn:parse", "gone::forever"]);
-
-    await store.refresh();
-
-    expect([...store.getState().selected]).toEqual(["rust::mod:relay/fn:parse"]);
-  });
-
-  it("drops a key the new session reports as already covered", async () => {
-    // This is how a completed round empties the basket: the server says the
-    // declaration is covered, so there is nothing left to sign for it. The
-    // store never guesses which of its own signatures were written.
-    store.setSelected(["rust::mod:relay/struct:RelayUrl", "rust::mod:relay/fn:parse"]);
-    api.getSession.mockResolvedValue(readyResponse(surface({ signed: true })));
-
-    await store.refresh();
-
-    expect([...store.getState().selected]).toEqual(["rust::mod:relay/fn:parse"]);
-  });
-
-  it("goes nowhere near storage", () => {
-    // A basket that survived a reload would be a decision the reviewer made in
-    // a session they can no longer see.
-    store.setSelected(["rust::mod:relay/fn:parse"]);
     expect(Object.keys(localStorage)).toHaveLength(0);
   });
 });
@@ -372,14 +344,12 @@ describe("the selection", () => {
 describe("signing", () => {
   beforeEach(async () => {
     api.getSession.mockResolvedValue(readyResponse(surface()));
-    api.sign.mockResolvedValue(signResult(2));
+    api.sign.mockResolvedValue(signResult(1));
     await started();
   });
 
   it("signs the declaration itself, verbatim, and not a digest of it", async () => {
-    store.setSelected(["rust::mod:relay/struct:RelayUrl"]);
-
-    await store.sign();
+    await store.sign("rust::mod:relay/struct:RelayUrl");
 
     expect(handed).toHaveLength(1);
     const [event] = handed[0]!;
@@ -388,96 +358,88 @@ describe("signing", () => {
     expect(event?.tags).toEqual([[SYMBOL_TAG, "rust::mod:relay/struct:RelayUrl"]]);
   });
 
-  it("builds one event per selected row and no more", async () => {
-    store.setSelected(["rust::mod:relay/struct:RelayUrl", "rust::mod:relay/fn:parse"]);
+  it("builds one event, for the symbol it was given and no other", async () => {
+    // The whole point of signing per symbol: the prompt the reviewer answers
+    // covers exactly the declaration they just read, and nothing they read at
+    // some other moment.
+    await store.sign("rust::mod:relay/struct:RelayUrl");
 
-    await store.sign();
-
-    expect(handed[0]).toHaveLength(2);
-    expect(handed[0]!.map((e) => e.content)).toEqual([
-      "pub struct RelayUrl(String)",
-      "pub fn parse(text: &str) -> Result<RelayUrl>",
-    ]);
+    expect(handed[0]).toHaveLength(1);
+    expect(handed[0]![0]!.content).toBe("pub struct RelayUrl(String)");
   });
 
-  it("posts exactly the events the extension returned", async () => {
-    store.setSelected(["rust::mod:relay/fn:parse"]);
+  it("reads the declaration from the session, not from anything a caller passed", async () => {
+    // Only a key crosses the boundary. Text a component rendered before a
+    // rescan cannot become the signed bytes.
+    api.getSession.mockResolvedValue(
+      readyResponse(surface({ declaration: "pub struct RelayUrl(Url)" })),
+    );
+    await store.refresh();
 
-    await store.sign();
+    await store.sign("rust::mod:relay/struct:RelayUrl");
+
+    expect(handed[0]![0]!.content).toBe("pub struct RelayUrl(Url)");
+  });
+
+  it("posts exactly the event the extension returned", async () => {
+    await store.sign("rust::mod:relay/fn:parse");
 
     const body = api.sign.mock.calls[0]![0];
     expect(body.events).toHaveLength(1);
     expect(Object.keys(body)).toEqual(["events"]);
   });
 
-  it("refuses before the network when nothing is selected", async () => {
-    const outcome = await store.sign();
+  it("never reaches a row that has nothing to sign", async () => {
+    // A context row cannot produce an event: there is no symbol path to tag
+    // and no declaration to be the content.
+    const outcome = await store.sign("rust::mod:relay");
 
-    expect(outcome).toEqual({ kind: "failed", message: "Nothing is selected to sign." });
+    expect(outcome).toMatchObject({ kind: "failed", reason: "nothing_to_sign" });
     expect(handed).toHaveLength(0);
     expect(api.sign).not.toHaveBeenCalled();
   });
 
-  it("never reaches a row that has nothing to sign", async () => {
-    // A context row cannot produce an event: there is no symbol path to tag
-    // and no declaration to be the content.
-    store.setSelected(["rust::mod:relay"]);
-
-    const outcome = await store.sign();
-
-    expect(outcome.kind).toBe("failed");
-    expect(api.sign).not.toHaveBeenCalled();
-  });
-
-  it("stops before the network when there is no signer", async () => {
+  it("says so, and stops before the network, when there is no extension", async () => {
     signerOutcome = () => ({ kind: "unavailable" });
-    store.setSelected(["rust::mod:relay/fn:parse"]);
 
-    const outcome = await store.sign();
+    const outcome = await store.sign("rust::mod:relay/fn:parse");
 
-    expect(outcome.kind).toBe("failed");
+    expect(outcome).toMatchObject({ kind: "failed", reason: "no_extension" });
     expect(api.sign).not.toHaveBeenCalled();
   });
 
-  it("keeps every tick when the reviewer declines the first prompt", async () => {
+  it("distinguishes the reviewer declining from the write failing", async () => {
+    // Two different things to tell them: nothing left the browser, versus a
+    // real signature the repository would not take.
     signerOutcome = () => ({ kind: "refused", message: "user rejected" });
-    store.setSelected(["rust::mod:relay/fn:parse"]);
-
-    const outcome = await store.sign();
-
-    expect(outcome).toEqual({ kind: "failed", message: "user rejected" });
-    // Nothing left the browser, so the reviewer can try again without
-    // re-selecting everything.
-    expect([...store.getState().selected]).toEqual(["rust::mod:relay/fn:parse"]);
+    const declined = await store.sign("rust::mod:relay/fn:parse");
+    expect(declined).toEqual({
+      kind: "failed",
+      key: "rust::mod:relay/fn:parse",
+      reason: "declined",
+      message: "user rejected",
+    });
     expect(api.sign).not.toHaveBeenCalled();
-  });
 
-  it("stores what the reviewer did sign when they decline partway", async () => {
-    signerOutcome = (events) => ({
-      kind: "partial",
-      events: [signedEvent(events[0]!)],
-      message: "user rejected",
+    signerOutcome = null;
+    api.sign.mockRejectedValue(new ApiError("io", "the repository is read-only", 500, []));
+    const notStored = await store.sign("rust::mod:relay/fn:parse");
+    expect(notStored).toEqual({
+      kind: "failed",
+      key: "rust::mod:relay/fn:parse",
+      reason: "write_failed",
+      message: "the repository is read-only",
     });
-    api.sign.mockResolvedValue(signResult(1));
-    store.setSelected(["rust::mod:relay/struct:RelayUrl", "rust::mod:relay/fn:parse"]);
-
-    const outcome = await store.sign();
-
-    expect(outcome).toEqual({
-      kind: "partial",
-      stored: 1,
-      unsigned: 1,
-      message: "user rejected",
-    });
-    expect(api.sign.mock.calls[0]![0].events).toHaveLength(1);
   });
 
   it("reports what was stored and never that anything was approved", async () => {
-    store.setSelected(["rust::mod:relay/struct:RelayUrl", "rust::mod:relay/fn:parse"]);
+    const outcome = await store.sign("rust::mod:relay/struct:RelayUrl");
 
-    const outcome = await store.sign();
-
-    expect(outcome).toEqual({ kind: "stored", stored: 2 });
+    expect(outcome).toEqual({
+      kind: "stored",
+      key: "rust::mod:relay/struct:RelayUrl",
+      stored: 1,
+    });
     const status = store.getState().signing;
     expect(status.kind).toBe("stored");
     if (status.kind !== "stored") return;
@@ -485,52 +447,77 @@ describe("signing", () => {
     expect(JSON.stringify(status)).not.toContain("approved");
   });
 
-  it("refetches after a round, whatever it produced", async () => {
-    store.setSelected(["rust::mod:relay/fn:parse"]);
+  it("refetches after a stored signature rather than marking the row itself", async () => {
+    // The row's `signed` flag comes from the next complete session. The store
+    // never guesses that its own signature was the one written.
     const before = api.getSession.mock.calls.length;
 
-    await store.sign();
+    await store.sign("rust::mod:relay/fn:parse");
 
     expect(api.getSession.mock.calls.length).toBeGreaterThan(before);
-  });
-
-  it("carries the server's own message when the write fails", async () => {
-    api.sign.mockRejectedValue(new ApiError("io", "the repository is read-only", 500, []));
-    store.setSelected(["rust::mod:relay/fn:parse"]);
-
-    const outcome = await store.sign();
-
-    expect(outcome).toEqual({ kind: "failed", message: "the repository is read-only" });
+    expect(store.getState().phase).toEqual({ kind: "ready", session: expect.anything() });
   });
 
   it("never retries the write", async () => {
     api.sign.mockRejectedValue(new ApiError("io", "gone", 500, []));
-    store.setSelected(["rust::mod:relay/fn:parse"]);
 
-    await store.sign();
+    await store.sign("rust::mod:relay/fn:parse");
 
     expect(api.sign).toHaveBeenCalledTimes(1);
   });
 
-  it("marks the round in progress while the extension is prompting", async () => {
+  it("marks the round in progress against the symbol it is prompting for", async () => {
     let release: (() => void) | null = null;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    store.setSelected(["rust::mod:relay/fn:parse"]);
     api.sign.mockImplementation(async () => {
       await gate;
       return signResult(1);
     });
 
-    const pending = store.sign();
+    const pending = store.sign("rust::mod:relay/fn:parse");
     await vi.waitFor(() => {
-      expect(store.getState().signing.kind).toBe("in_progress");
+      expect(store.getState().signing).toEqual({
+        kind: "in_progress",
+        key: "rust::mod:relay/fn:parse",
+      });
     });
     release!();
     await pending;
 
     expect(store.getState().signing.kind).toBe("stored");
+  });
+
+  it("refuses a second round while one prompt is still open", async () => {
+    // The extension takes one prompt at a time. A second would queue behind
+    // the first for a declaration the reviewer has since moved away from.
+    let release: (() => void) | null = null;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    api.sign.mockImplementation(async () => {
+      await gate;
+      return signResult(1);
+    });
+
+    const pending = store.sign("rust::mod:relay/fn:parse");
+    await vi.waitFor(() => {
+      expect(store.getState().signing.kind).toBe("in_progress");
+    });
+
+    const second = await store.sign("rust::mod:relay/struct:RelayUrl");
+
+    expect(second).toEqual({ kind: "busy" });
+    // The round that is running is still the true one, untouched.
+    expect(store.getState().signing).toEqual({
+      kind: "in_progress",
+      key: "rust::mod:relay/fn:parse",
+    });
+    expect(handed).toHaveLength(1);
+
+    release!();
+    await pending;
   });
 });
 
@@ -561,14 +548,16 @@ describe("asking a question", () => {
     expect(api.getSession.mock.calls.length).toBeGreaterThan(before);
   });
 
-  it("changes nothing about the selection or what is signed", async () => {
+  it("changes nothing about what can be signed", async () => {
     api.ask.mockResolvedValue({ schema_version: 1, api_version: 1, note: "run symbol-gate ask" });
-    store.setSelected(["rust::mod:relay/fn:parse"]);
 
     await store.ask("rust::mod:relay/fn:parse", "why?");
 
-    expect([...store.getState().selected]).toEqual(["rust::mod:relay/fn:parse"]);
+    // A question is not a rejection: the declaration is untouched and still
+    // signable, and no signing round was started or ended by asking it.
     expect(store.getState().signing.kind).toBe("idle");
+    const node = sessionIndexFor(surface()).byKey.get("rust::mod:relay/fn:parse");
+    expect(node?.declaration).toBe("pub fn parse(text: &str) -> Result<RelayUrl>");
   });
 
   it("surfaces a failure as a typed error", async () => {
@@ -597,16 +586,17 @@ describe("rescan", () => {
     expect(store.getState().phase).toEqual({ kind: "ready", session: rescanned });
   });
 
-  it("keeps a tick that survived the rescan and drops one that did not", async () => {
+  it("leaves a key the rescan dropped unsignable, rather than remembering it", async () => {
     api.getSession.mockResolvedValue(readyResponse(surface()));
     await started();
-    store.setSelected(["rust::mod:relay/fn:parse", "rust::mod:relay/struct:RelayUrl"]);
 
     api.rescan.mockResolvedValue(
       readyResponse(makeSession([reviewableNode("rust::mod:relay/fn:parse")])),
     );
     await store.rescan();
 
-    expect([...store.getState().selected]).toEqual(["rust::mod:relay/fn:parse"]);
+    const outcome = await store.sign("rust::mod:relay/struct:RelayUrl");
+    expect(outcome).toMatchObject({ kind: "failed", reason: "nothing_to_sign" });
+    expect(handed).toHaveLength(0);
   });
 });

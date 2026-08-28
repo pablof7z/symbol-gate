@@ -76,7 +76,29 @@ export interface AskSlotContext {
   note: string | null;
 }
 
+/** Passed to the signing control the shell owns. */
+export interface SignSlotContext {
+  /** The canonical key of the declaration on screen. */
+  symbolKey: string;
+  /** Its readable symbol path — the `symbol` tag its event would carry. */
+  symbol: string;
+  /** Whether a stored event already covers this exact text. */
+  signed: boolean;
+}
+
 export interface InspectorSlots {
+  /**
+   * Rendered inside the declaration block, directly beneath the exact text a
+   * signature would cover, and **only** where there is text to cover.
+   *
+   * The panel offers the place and the shell supplies the control, for the same
+   * reason it supplies the question form: producing a signature needs the
+   * session store and the reviewer's extension, and this panel is allowed to
+   * know about neither. Whether the control appears at all — for a declaration
+   * a stored event already covers, say — is the slot's decision, not the
+   * panel's.
+   */
+  renderSign?: (context: SignSlotContext) => React.ReactNode;
   /**
    * Rendered at the end of the panel, and **only** for a reviewable
    * declaration. A member and an excluded symbol never call it: there is no
@@ -88,15 +110,6 @@ export interface InspectorSlots {
 export interface InspectorProps {
   subject: InspectorSubject;
   slots?: InspectorSlots;
-  /**
-   * Whether this declaration is in the set the reviewer intends to sign.
-   *
-   * The panel shows the state and offers the toggle; the set itself belongs to
-   * the session store, because it outlives the cursor.
-   */
-  selected?: boolean;
-  /** Toggles {@link selected}. Without it the panel shows the state read-only. */
-  onToggleSelected?: (key: string) => void;
   /**
    * Resolves a type name that appears inside a value to a symbol key.
    *
@@ -253,8 +266,6 @@ function absenceReason(resolved: Resolved): { text: string; statesVisibility: bo
 export function Inspector({
   subject,
   slots,
-  selected = false,
-  onToggleSelected,
   resolveType,
   onNavigateToSymbol,
   onNavigateBack,
@@ -315,6 +326,7 @@ export function Inspector({
   // same fact twice — one line apart.
   const facts = symbolFacts(resolved, navigation, absence?.statesVisibility ?? false);
   const ask = slots?.renderAsk;
+  const sign = slots?.renderSign;
 
   return (
     <section
@@ -348,11 +360,17 @@ export function Inspector({
 
           {resolved.declaration !== null ? (
             <DeclarationBlock
-              symbolKey={resolved.key}
               declaration={resolved.declaration}
-              selected={selected}
               signed={resolved.signed}
-              {...(onToggleSelected !== undefined ? { onToggleSelected } : {})}
+              sign={
+                sign !== undefined && resolved.symbol !== null
+                  ? sign({
+                      symbolKey: resolved.key,
+                      symbol: resolved.symbol,
+                      signed: resolved.signed,
+                    })
+                  : null
+              }
             />
           ) : null}
 
@@ -402,28 +420,23 @@ export function Inspector({
 }
 
 interface DeclarationBlockProps {
-  symbolKey: string;
   /** The exact text a signature covers. Rendered verbatim. */
   declaration: string;
-  selected: boolean;
   signed: boolean;
-  onToggleSelected?: (key: string) => void;
+  /** The shell's signing control, or `null` where there is none to offer. */
+  sign: React.ReactNode;
 }
 
 /**
- * The declaration, the choice to sign it, and what is already stored.
+ * The declaration, the way to sign it, and what is already stored.
  *
  * The text is inside a `<pre>` so every space and newline the renderer produced
  * survives to the screen. This is the one block in the application whose
- * rendering is load-bearing rather than presentational.
+ * rendering is load-bearing rather than presentational — and the control sits
+ * immediately under it, because the thing being approved is the thing directly
+ * above the button.
  */
-function DeclarationBlock({
-  symbolKey,
-  declaration,
-  selected,
-  signed,
-  onToggleSelected,
-}: DeclarationBlockProps) {
+function DeclarationBlock({ declaration, signed, sign }: DeclarationBlockProps) {
   return (
     <section aria-label="Declaration" data-testid="declaration">
       <div className="mb-1.5 flex items-baseline justify-between gap-2">
@@ -445,17 +458,7 @@ function DeclarationBlock({
         {declaration}
       </pre>
 
-      {onToggleSelected !== undefined ? (
-        <label className="mt-2 flex items-center gap-2 text-[0.75rem] text-[hsl(var(--sg-secondary))]">
-          <input
-            type="checkbox"
-            checked={selected}
-            onChange={() => onToggleSelected(symbolKey)}
-            data-testid="declaration-select"
-          />
-          Sign this declaration
-        </label>
-      ) : null}
+      {sign}
     </section>
   );
 }

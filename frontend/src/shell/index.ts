@@ -14,7 +14,15 @@ export type { BlockingDetails, BlockingStateProps } from "./BlockingState";
 export { Header, SEARCH_TRIGGER_LABEL } from "./Header";
 export type { HeaderProps } from "./Header";
 
-export { NOTHING_SELECTED, SIGNING_STATUS, SIGN_LABEL, SignButton } from "./SignButton";
+export {
+  ALREADY_STORED_TITLE,
+  FAILURE_TITLE,
+  SIGNING_LABEL,
+  SIGNING_STATUS,
+  SIGN_LABEL,
+  STORED_TITLE,
+  SignButton,
+} from "./SignButton";
 export type { SignButtonProps } from "./SignButton";
 
 export { QuestionComposer } from "./QuestionComposer";

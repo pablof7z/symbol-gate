@@ -74,22 +74,31 @@ test("dismissing the inspector returns to the tree with the cursor intact", asyn
   await expect(sheet).toBeVisible();
 });
 
-test("the declaration and the way to sign it are reachable inside the Sheet", async ({ app }) => {
-  // The whole product on a phone: read the exact text, choose it, and the
-  // footer control becomes available. Signing itself is one deliberate click,
-  // and the Sheet is modal, so the footer is out of reach until it is closed.
+test("the declaration and the way to sign it are reachable inside the Sheet", async ({
+  app,
+  stub,
+}) => {
+  // The whole product on a phone: read the exact text and sign that text, both
+  // inside the Sheet. The Sheet is modal, so a control anywhere else would be
+  // out of reach at exactly the moment the reviewer wants it.
+  await app.installSigner();
+  await app.page.reload();
+  await app.tree.root.waitFor({ state: "visible" });
+
   await expandTo(app, RUST.crate, RUST.groupModule);
   await tapRow(app, RUST.membership, "Membership");
 
   const sheet = app.page.getByTestId("inspector-sheet");
   await expect(sheet.getByTestId("declaration-text")).toBeVisible();
+  await expect(sheet.getByTestId("declaration-sign")).toBeVisible();
 
-  await app.inspector.signThis.click();
-  await expect(app.inspector.signThis).toBeChecked();
+  await sheet.getByTestId("declaration-sign").click();
 
+  await expect.poll(() => stub.requestsTo("/sign").length).toBe(1);
+  // And the row behind the Sheet learns it from the refetched session.
   await app.page.getByRole("button", { name: "Close" }).click();
   await expect(sheet).toHaveCount(0);
-  await expect.poll(() => app.signEnabled()).toBe(true);
+  await expect.poll(() => app.tree.isSigned(RUST.membership)).toBe(true);
 });
 
 test("the question box is usable inside the Sheet's focus trap", async ({ app, stub }) => {

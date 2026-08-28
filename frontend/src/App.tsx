@@ -3,7 +3,8 @@
  *
  * Three regions and nothing else: a small header, the actual symbol tree, and
  * the panel for whatever the cursor is on. There is no fourth region to grow a
- * counter in, and that is the point.
+ * counter in, and that is the point — and no footer to accumulate a batch in
+ * either. Signing happens in the panel, on the one declaration it is showing.
  *
  * This file owns the wiring and none of the behaviour:
  *
@@ -17,7 +18,7 @@
  *   `Escape` cannot pop a history that something else is still holding.
  *
  * Before a complete session exists there is no shell at all — one blocking
- * screen, no tree, no selection, no signing.
+ * screen, no tree, no signing.
  */
 
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -31,7 +32,6 @@ import { useSelectedKey, useSelectedProjectedKey, useSelectionActions } from "@/
 import type { FatalReason, SessionStore } from "@/state/session";
 import {
   sessionStore,
-  useSelected,
   useSessionActions,
   useSessionIndex,
   useSessionLifecycle,
@@ -43,7 +43,7 @@ import { BlockingState } from "./shell/BlockingState";
 import { Header } from "./shell/Header";
 import { QuestionComposer } from "./shell/QuestionComposer";
 import type { QuestionComposerHandle } from "./shell/QuestionComposer";
-import { SignButton } from "./shell/SignButton";
+import { SignButton, reportSignOutcome } from "./shell/SignButton";
 import { Toaster } from "./shell/Toaster";
 import { useShortcuts } from "./shell/useShortcuts";
 
@@ -71,7 +71,7 @@ export function App({ store = sessionStore }: AppProps = {}) {
     case "unavailable":
       // This client could not load the session at all. Unlike a core `blocked`
       // state, retrying is meaningful — so the screen offers exactly that and
-      // nothing else. Still no tree, no selection, no signing.
+      // nothing else. Still no tree and no signing.
       return (
         <BlockingState
           blocking={{ code: phase.error.code, message: phase.error.message, remedy: null }}
@@ -94,7 +94,6 @@ export function App({ store = sessionStore }: AppProps = {}) {
 function ReviewShell({ store }: { store: SessionStore }) {
   const index = useSessionIndex(store);
   const actions = useSessionActions(store);
-  const selected = useSelected(store);
   const selection = useSelectionActions();
   const cursorKey = useSelectedProjectedKey();
 
@@ -213,9 +212,13 @@ function ReviewShell({ store }: { store: SessionStore }) {
   const cursorNode = cursorKey === null ? null : (index?.byKey.get(cursorKey) ?? null);
 
   useShortcuts({
-    onToggleSelected: () => {
-      if (cursorNode === null || !cursorNode.reviewable) return;
-      actions.toggleSelected(cursorNode.key);
+    // `S` signs the declaration under the cursor, immediately. The reviewer's
+    // extension raises its own prompt over that declaration's text, which is
+    // the ceremony — a keystroke can ask for it and cannot answer it. The store
+    // refuses a second round while one prompt is open.
+    onSign: () => {
+      if (cursorNode === null || !cursorNode.reviewable || cursorNode.signed) return;
+      void actions.sign(cursorNode.key).then(reportSignOutcome);
     },
     onNext: () => {
       moveToUnsigned(1);
@@ -300,8 +303,6 @@ function ReviewShell({ store }: { store: SessionStore }) {
           tree={
             <SymbolTree
               nodes={index.nodes}
-              selected={selected}
-              onToggleSelected={actions.toggleSelected}
               cursorKey={cursorKey}
               onCursorKey={placeCursor}
               onNavigateToType={navigate}
@@ -312,8 +313,6 @@ function ReviewShell({ store }: { store: SessionStore }) {
           inspector={
             <Inspector
               subject={subject}
-              selected={cursorNode !== null && selected.has(cursorNode.key)}
-              onToggleSelected={actions.toggleSelected}
               onNavigateToSymbol={navigate}
               {...(navigation.canGoBack
                 ? {
@@ -323,6 +322,12 @@ function ReviewShell({ store }: { store: SessionStore }) {
                   }
                 : {})}
               slots={{
+                // The one control that produces a signature, beside the exact
+                // text it would cover. It renders nothing for a declaration a
+                // stored event already covers.
+                renderSign: (context) => (
+                  <SignButton key={context.symbolKey} symbolKey={context.symbolKey} store={store} />
+                ),
                 renderAsk: (context) => (
                   <QuestionComposer
                     ref={questionRef}
@@ -337,16 +342,6 @@ function ReviewShell({ store }: { store: SessionStore }) {
           }
         />
       </main>
-
-      {/*
-        Signing sits after the review surface, not above it. The work is reading
-        declarations and choosing them; signing is the single act that follows,
-        so it reads last. In the header it competed with the tree for the
-        reviewer's attention.
-      */}
-      <footer className="flex shrink-0 items-center justify-end border-t border-border px-sg-gutter py-2">
-        <SignButton store={store} />
-      </footer>
 
       <SearchPalette
         nodes={index.nodes}

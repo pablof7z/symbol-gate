@@ -21,10 +21,11 @@
  * declaration, and that is decided by `symbol-gate verify` against a key from
  * outside the repository — not here, and not by the server either.
  *
- * The one piece of genuinely client-side state is **the selection**: which rows
- * the reviewer has ticked to sign next. It is a shopping basket, not a
- * decision. It lives in memory for this sitting, is never sent anywhere except
- * as the input to one signing round, and is cleared when that round completes.
+ * There is no client-side review state at all — no basket of rows waiting to be
+ * signed. A reviewer approves one declaration at a time, so signing takes the
+ * key of the symbol in front of them and produces one event for it. The only
+ * thing the store holds about signing is what the round it is running right now
+ * is doing, keyed by that symbol.
  *
  * Built on React 19's `useSyncExternalStore` over a plain store object.
  */
@@ -84,7 +85,30 @@ export type SessionPhase =
   | { kind: "unavailable"; error: ApiError };
 
 /**
- * The outcome of this client's own signing round.
+ * Why one signing round produced no stored event.
+ *
+ * Four genuinely different things, and a control that treated them alike would
+ * be telling the reviewer the wrong story about which one happened:
+ *
+ * - `no_extension` — there is no NIP-07 provider at all. Nothing was asked of
+ *   anyone; the reviewer has to install one before any of this works.
+ * - `declined` — the extension was asked and did not return a signature. The
+ *   reviewer said no, or their key was unreachable. Nothing left the browser.
+ * - `write_failed` — a real signature exists and `POST /sign` refused it. The
+ *   approval was genuinely given and the repository does not have it, which is
+ *   the one case worth retrying on its own.
+ * - `nothing_to_sign` — the key names no declaration this session offers. A
+ *   stale cursor or a bug, never something the reviewer did.
+ */
+export type SignFailure = "no_extension" | "declined" | "write_failed" | "nothing_to_sign";
+
+/**
+ * What this client's signing round is doing, and which symbol it is doing it to.
+ *
+ * Keyed by canonical key throughout. The extension can hold a prompt open for
+ * as long as a hardware key takes to touch, and the reviewer is free to keep
+ * reading in the meantime — so a status that did not name its symbol would
+ * paint "Signing…" onto whatever declaration they moved to next.
  *
  * `stored` deliberately does not say "approved". Storing an event is not
  * verifying it: nothing in the round consulted a trusted key, and the server
@@ -92,10 +116,9 @@ export type SessionPhase =
  */
 export type SigningStatus =
   | { kind: "idle" }
-  | { kind: "in_progress" }
-  | { kind: "stored"; stored: number; note: string }
-  | { kind: "partial"; stored: number; unsigned: number; message: string }
-  | { kind: "failed"; message: string };
+  | { kind: "in_progress"; key: string }
+  | { kind: "stored"; key: string; stored: number; note: string }
+  | { kind: "failed"; key: string; reason: SignFailure; message: string };
 
 /** Everything a component can read. One immutable object per change. */
 export interface SessionStoreState {
@@ -109,22 +132,20 @@ export interface SessionStoreState {
   lastError: ApiError | null;
   /** True while a `GET /session` is in flight. */
   loading: boolean;
-  /**
-   * Canonical keys the reviewer has ticked to sign next.
-   *
-   * A basket, never a decision: held in memory for this sitting, sent nowhere
-   * but into one signing round, and cleared when that round completes. A
-   * symbol's approval comes from a signature over its declaration, and nothing
-   * here is that.
-   */
-  selected: ReadonlySet<string>;
 }
 
-/** What one signing round did. */
+/**
+ * What one signing round did, returned to whoever asked for it.
+ *
+ * `busy` is the one outcome that leaves the store untouched: a round is already
+ * in flight and the extension has a prompt open. Starting a second would queue
+ * a prompt behind it for a declaration the reviewer has since moved away from,
+ * which is exactly what a per-symbol control exists to prevent.
+ */
 export type SignOutcome =
-  | { kind: "stored"; stored: number }
-  | { kind: "partial"; stored: number; unsigned: number; message: string }
-  | { kind: "failed"; message: string };
+  | { kind: "stored"; key: string; stored: number }
+  | { kind: "busy" }
+  | { kind: "failed"; key: string; reason: SignFailure; message: string };
 
 /** What asking a question did. */
 export type AskOutcome = { kind: "asked" } | { kind: "failed"; error: ApiError };
@@ -223,19 +244,16 @@ export interface SessionActions {
   refresh(): Promise<void>;
   /** Ask the server to read the source again. */
   rescan(): Promise<void>;
-  /** Tick or untick one row. */
-  toggleSelected(key: string): void;
-  /** Tick exactly this set of rows. */
-  setSelected(keys: Iterable<string>): void;
-  /** Untick everything. */
-  clearSelected(): void;
   /**
-   * Sign every selected declaration and store the events.
+   * Sign one declaration and store the event.
    *
-   * Signing *is* approval: there is nothing to decide first. What is signed is
-   * each row's `declaration`, verbatim and unmodified.
+   * Signing *is* approval: there is nothing to decide first, and nothing to
+   * accumulate. What is signed is that row's own `declaration` as the store
+   * holds it at this moment — looked up from `key` here rather than passed in
+   * by a caller, so text a component rendered some time ago cannot become the
+   * signed bytes.
    */
-  sign(): Promise<SignOutcome>;
+  sign(key: string): Promise<SignOutcome>;
   /** Record a question about one symbol. */
   ask(symbol: string, question: string): Promise<AskOutcome>;
 }
@@ -255,12 +273,17 @@ export interface SessionStoreOptions {
   api?: ReviewApiClient;
   subscribe?: (handlers: EventStreamHandlers, options?: SubscribeOptions) => EventStreamSubscription;
   /**
-   * How to obtain signatures over a batch of approval events.
+   * How to obtain a signature over one approval event.
    *
    * Defaults to the reviewer's NIP-07 extension. Injected only by tests, and
-   * deliberately shaped as "hand these events to someone who has a key" rather
+   * deliberately shaped as "hand this event to someone who has a key" rather
    * than "give me a key": there is no path through this store by which a
    * private key could reach it.
+   *
+   * The array is always exactly one event long, because one round approves one
+   * declaration. `signApprovals` is written for any number of them; a partial
+   * result therefore cannot occur here, and the store treats one if it ever saw
+   * one the same way it treats a refusal.
    */
   sign?: (events: UnsignedEvent[]) => Promise<SignerOutcome>;
 }
@@ -271,8 +294,19 @@ const INITIAL_STATE: SessionStoreState = {
   signing: { kind: "idle" },
   lastError: null,
   loading: false,
-  selected: new Set<string>(),
 };
+
+/**
+ * What a key naming no signable declaration is reported as.
+ *
+ * Not a reviewer-facing sentence about what they should do differently, because
+ * there is nothing they did: the cursor was on something the current session no
+ * longer offers.
+ */
+const NOTHING_TO_SIGN = "This declaration is not in the current session.";
+
+/** The extension returned without an error and without a signature either. */
+const NO_SIGNATURE = "The extension did not return a signature.";
 
 /** Build an independent store. The application uses {@link sessionStore}. */
 export function createSessionStore(options: SessionStoreOptions = {}): SessionStore {
@@ -328,24 +362,7 @@ export function createSessionStore(options: SessionStoreOptions = {}): SessionSt
       response.state === "ready"
         ? { kind: "ready", session: response.session }
         : { kind: "blocked", blocking: response.blocking };
-    // Prune the basket down to what is still worth signing. A key the new
-    // session does not offer cannot be signed at all, and one it now reports as
-    // covered by a stored event has been dealt with — which is how a completed
-    // round empties the basket without this store guessing which of its
-    // signatures the server actually wrote.
-    const offered =
-      response.state === "ready"
-        ? new Set(
-            response.session.nodes
-              .filter((n) => n.reviewable && !n.signed)
-              .map((n) => n.key),
-          )
-        : new Set<string>();
-    const selected = new Set<string>();
-    for (const key of state.selected) {
-      if (offered.has(key)) selected.add(key);
-    }
-    setState({ phase, selected, lastError: null, loading: false });
+    setState({ phase, lastError: null, loading: false });
   };
 
   const loadSession = async (): Promise<void> => {
@@ -428,82 +445,52 @@ export function createSessionStore(options: SessionStoreOptions = {}): SessionSt
       }
     },
 
-    toggleSelected(key) {
-      const selected = new Set(state.selected);
-      if (!selected.delete(key)) selected.add(key);
-      setState({ selected });
-    },
+    async sign(key) {
+      const fail = (reason: SignFailure, message: string): SignOutcome => {
+        setState({ signing: { kind: "failed", key, reason, message } });
+        return { kind: "failed", key, reason, message };
+      };
 
-    setSelected(keys) {
-      setState({ selected: new Set(keys) });
-    },
+      // One prompt at a time. `S` is a single unmodified letter and the
+      // extension can sit on a prompt for a minute; without this, a reviewer
+      // moving on and pressing it again would stack a second prompt behind the
+      // first for a declaration they are no longer looking at. Deliberately
+      // leaves the in-flight status alone — the round that is running is still
+      // the true one.
+      if (state.signing.kind === "in_progress") return { kind: "busy" };
 
-    clearSelected() {
-      if (state.selected.size === 0) return;
-      setState({ selected: new Set<string>() });
-    },
-
-    async sign() {
-      const index = selectSessionIndex(state);
-      if (index === null) {
-        const message = "There is no current review session.";
-        setState({ signing: { kind: "failed", message } });
-        return { kind: "failed", message };
+      // The declaration is read here, from the session the store holds now,
+      // and passed through untouched: a signature covers bytes, and one changed
+      // space is a different declaration.
+      const node = selectSessionIndex(state)?.byKey.get(key) ?? null;
+      if (node === null || !node.reviewable || node.symbol === null || node.declaration === null) {
+        return fail("nothing_to_sign", NOTHING_TO_SIGN);
       }
 
-      // Build one event per selected row, from the row's own declaration. The
-      // text is passed through untouched: a signature covers bytes, and one
-      // changed space is a different declaration.
-      const rows = [...state.selected]
-        .map((key) => index.byKey.get(key))
-        .filter((node): node is TreeNode => node?.symbol != null && node.declaration != null);
-      if (rows.length === 0) {
-        const message = "Nothing is selected to sign.";
-        setState({ signing: { kind: "failed", message } });
-        return { kind: "failed", message };
-      }
+      setState({ signing: { kind: "in_progress", key } });
+      const outcome = await signer([approvalEvent(node.symbol, node.declaration)]);
 
-      setState({ signing: { kind: "in_progress" } });
-      const events = rows.map((node) =>
-        approvalEvent(node.symbol as string, node.declaration as string),
-      );
-      const outcome = await signer(events);
-
-      if (outcome.kind === "unavailable") {
-        setState({ signing: { kind: "failed", message: NO_EXTENSION_MESSAGE } });
-        return { kind: "failed", message: NO_EXTENSION_MESSAGE };
+      if (outcome.kind === "unavailable") return fail("no_extension", NO_EXTENSION_MESSAGE);
+      // `partial` cannot arise from a single event, and if it somehow did it
+      // would mean the same thing a refusal does: no signature for this symbol.
+      if (outcome.kind === "refused" || outcome.kind === "partial") {
+        return fail("declined", outcome.message);
       }
-      if (outcome.kind === "refused") {
-        // Nothing left the browser. Every tick survives, so the reviewer can
-        // try again without re-selecting.
-        setState({ signing: { kind: "failed", message: outcome.message } });
-        return { kind: "failed", message: outcome.message };
-      }
+      const event = outcome.events[0];
+      if (event === undefined) return fail("declined", NO_SIGNATURE);
 
-      const signed = outcome.events;
       try {
-        const result = await api.sign({ events: signed });
-        const unsigned = events.length - signed.length;
-        if (outcome.kind === "partial") {
-          setState({
-            signing: {
-              kind: "partial",
-              stored: result.stored,
-              unsigned,
-              message: outcome.message,
-            },
-          });
-          await refresh();
-          return { kind: "partial", stored: result.stored, unsigned, message: outcome.message };
-        }
-        setState({ signing: { kind: "stored", stored: result.stored, note: result.note } });
+        const result = await api.sign({ events: [event] });
+        setState({ signing: { kind: "stored", key, stored: result.stored, note: result.note } });
+        // The row's own `signed` flag comes from the next complete session and
+        // from nowhere else. The store never marks its own work as landed: it
+        // asks, and reports what the server says on the way back.
         await refresh();
-        return { kind: "stored", stored: result.stored };
+        return { kind: "stored", key, stored: result.stored };
       } catch (cause) {
         const error = toApiError(cause);
-        setState({ signing: { kind: "failed", message: error.message } });
         recordFailure(error);
-        return { kind: "failed", message: error.message };
+        return fail("write_failed", error.message);
       }
     },
 
@@ -551,7 +538,6 @@ export function useSessionSelector<T>(
 const SELECT_PHASE = (state: SessionStoreState): SessionPhase => state.phase;
 const SELECT_CONNECTION = (state: SessionStoreState): ConnectionState => state.connection;
 const SELECT_SIGNING = (state: SessionStoreState): SigningStatus => state.signing;
-const SELECT_SELECTED = (state: SessionStoreState): ReadonlySet<string> => state.selected;
 
 /** The whole state. */
 export function useSessionState(store: SessionStore = sessionStore): SessionStoreState {
@@ -611,11 +597,6 @@ export function useConnectionState(store: SessionStore = sessionStore): Connecti
 /** The outcome of this client's own signing round. */
 export function useSigningStatus(store: SessionStore = sessionStore): SigningStatus {
   return useSessionSelector(SELECT_SIGNING, store);
-}
-
-/** The canonical keys ticked to sign next. */
-export function useSelected(store: SessionStore = sessionStore): ReadonlySet<string> {
-  return useSessionSelector(SELECT_SELECTED, store);
 }
 
 /** Everything a component can do. */

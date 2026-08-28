@@ -4,8 +4,8 @@
  * Four steps, and every one of them is asserted here:
  *
  * 1. the server sends the symbols, each with the exact text to sign;
- * 2. the reviewer signs the declarations that look right;
- * 3. the browser posts the signed events and the server writes them;
+ * 2. the reviewer reads one declaration and signs that one, there and then;
+ * 3. the browser posts the signed event and the server writes it;
  * 4. approval is derived per symbol by comparing declarations, never recorded.
  *
  * The negative claims matter as much as the positive ones. Nothing here decides
@@ -33,6 +33,19 @@ async function reveal(app: AppPage, ...keys: string[]): Promise<void> {
       await expect(row).toHaveAttribute("aria-expanded", "true");
     }
   }
+}
+
+/**
+ * Read one declaration in the panel and sign it, the way a reviewer does.
+ *
+ * Selecting the row is what puts the declaration on screen; the control that
+ * signs it is beneath that text and nowhere else.
+ */
+async function sign(app: AppPage, key: string): Promise<void> {
+  await app.tree.scrollUntilRendered(key);
+  await app.tree.select(key);
+  await expect(app.inspector.signButton).toBeVisible();
+  await app.inspector.signButton.click();
 }
 
 /** The declaration the server sent for one key. */
@@ -77,17 +90,14 @@ test.describe("the exact text to sign", () => {
   });
 });
 
-test.describe("signing what looks right", () => {
+test.describe("signing the one declaration in front of you", () => {
   test("hands the extension the declaration, and posts what it returns", async ({ app, stub }) => {
     await app.installSigner();
     await app.page.reload();
     await app.tree.root.waitFor({ state: "visible" });
 
     await reveal(app, RUST.crate, RUST.groupModule);
-    await app.tree.choose(TARGET);
-    await expect.poll(() => app.signEnabled()).toBe(true);
-
-    await app.signButton.click();
+    await sign(app, TARGET);
 
     await expect.poll(() => stub.requestsTo("/sign").length).toBe(1);
     // The extension is shown the declaration itself, not a digest of it: the
@@ -100,19 +110,27 @@ test.describe("signing what looks right", () => {
     expect(posted.events.map((event) => event.content)).toEqual([declarationOf(TARGET)]);
   });
 
-  test("prompts once for a batch, not once per declaration", async ({ app, stub }) => {
+  test("prompts for the declaration on screen and for nothing else", async ({ app, stub }) => {
+    // One prompt per symbol is the point. A batch would put a single approval
+    // over declarations the reviewer read at different moments.
     await app.installSigner();
     await app.page.reload();
     await app.tree.root.waitFor({ state: "visible" });
 
     await reveal(app, RUST.crate, RUST.groupModule, RUST.relayModule);
-    await app.tree.choose(TARGET);
-    await app.tree.choose(OTHER);
-    await app.signButton.click();
-
+    await sign(app, TARGET);
     await expect.poll(() => stub.requestsTo("/sign").length).toBe(1);
-    const posted = stub.requestsTo("/sign")[0]?.body as { events: unknown[] };
-    expect(posted.events).toHaveLength(2);
+
+    const first = stub.requestsTo("/sign")[0]?.body as { events: { content: string }[] };
+    expect(first.events.map((event) => event.content)).toEqual([declarationOf(TARGET)]);
+
+    // The second symbol is a second round, with its own prompt and its own
+    // request, carrying only its own declaration.
+    await sign(app, OTHER);
+    await expect.poll(() => stub.requestsTo("/sign").length).toBe(2);
+
+    const second = stub.requestsTo("/sign")[1]?.body as { events: { content: string }[] };
+    expect(second.events.map((event) => event.content)).toEqual([declarationOf(OTHER)]);
   });
 
   test("says stored, and never that anything was approved or verified", async ({ app }) => {
@@ -121,41 +139,51 @@ test.describe("signing what looks right", () => {
     await app.tree.root.waitFor({ state: "visible" });
 
     await reveal(app, RUST.crate, RUST.groupModule);
-    await app.tree.choose(TARGET);
-    await app.signButton.click();
+    await sign(app, TARGET);
 
-    await expect(app.toast(/Stored 1/)).toBeVisible();
+    await expect(app.toast(/Signature stored/)).toBeVisible();
     const text = await app.visibleText();
     expect(text).toContain("symbol-gate verify");
     expect(text).not.toMatch(/\bapproved\b/i);
     expect(text).not.toMatch(/\bverified\b/i);
   });
 
-  test("keeps what the reviewer did sign when they decline partway", async ({ app, stub }) => {
-    // Declining on the second of two prompts must not throw the first away.
-    await app.installSigner({ refuseAfter: 1 });
+  test("says nothing was signed, in the extension's words, when the reviewer declines",
+    async ({ app, stub }) => {
+      // Declining raises no request at all: nothing left the browser, and the
+      // control is still there to try again.
+      await app.installSigner({ refuseAfter: 0 });
+      await app.page.reload();
+      await app.tree.root.waitFor({ state: "visible" });
+
+      await reveal(app, RUST.crate, RUST.groupModule);
+      await app.tree.select(TARGET);
+      await app.inspector.signButton.click();
+
+      await expect(app.toast(/Not signed/)).toBeVisible();
+      await expect(app.toast(/user rejected/)).toBeVisible();
+      expect(stub.requestsTo("/sign")).toHaveLength(0);
+      await expect(app.inspector.signButton).toBeVisible();
+    });
+
+  test("offers nothing to press once a stored event covers the declaration", async ({
+    app,
+    stub,
+  }) => {
+    // Re-signing unchanged text would write a second event saying exactly what
+    // the first one says. The stored line stands in the control's place.
+    await app.installSigner();
     await app.page.reload();
     await app.tree.root.waitFor({ state: "visible" });
 
-    await reveal(app, RUST.crate, RUST.groupModule, RUST.relayModule);
-    await app.tree.choose(TARGET);
-    await app.tree.choose(OTHER);
-    await app.signButton.click();
-
+    await reveal(app, RUST.crate, RUST.groupModule);
+    await sign(app, TARGET);
     await expect.poll(() => stub.requestsTo("/sign").length).toBe(1);
-    const posted = stub.requestsTo("/sign")[0]?.body as { events: unknown[] };
-    expect(posted.events).toHaveLength(1);
-    await expect(app.toast(/Stored 1 of 2/)).toBeVisible();
-  });
 
-  test("issues no request at all when nothing is chosen", async ({ app, stub }) => {
-    await expect.poll(() => app.signEnabled()).toBe(false);
-    const before = stub.requestsTo("/sign").length;
-
-    await app.clickSignAnyway();
-    await app.page.waitForTimeout(100);
-
-    expect(stub.requestsTo("/sign")).toHaveLength(before);
+    await expect(app.inspector.signedNote).toBeVisible();
+    await expect(app.inspector.signButton).toHaveCount(0);
+    // And the declaration itself is still there to read.
+    await expect(app.inspector.declaration).toBeVisible();
   });
 });
 
@@ -168,8 +196,7 @@ test.describe("approval is derived, never recorded", () => {
     await reveal(app, RUST.crate, RUST.groupModule, RUST.relayModule);
     expect(await app.tree.isSigned(TARGET)).toBe(false);
 
-    await app.tree.choose(TARGET);
-    await app.signButton.click();
+    await sign(app, TARGET);
 
     await expect.poll(() => app.tree.isSigned(TARGET)).toBe(true);
     // And only its own row.
@@ -182,8 +209,7 @@ test.describe("approval is derived, never recorded", () => {
     await app.tree.root.waitFor({ state: "visible" });
 
     await reveal(app, RUST.crate, RUST.groupModule);
-    await app.tree.choose(TARGET);
-    await app.signButton.click();
+    await sign(app, TARGET);
     await expect.poll(() => app.tree.isSigned(TARGET)).toBe(true);
 
     // A rescan that produced the same declarations. Nothing was recorded and
@@ -201,10 +227,9 @@ test.describe("approval is derived, never recorded", () => {
     await app.tree.root.waitFor({ state: "visible" });
 
     await reveal(app, RUST.crate, RUST.groupModule, RUST.relayModule);
-    await app.tree.choose(TARGET);
-    await app.tree.choose(OTHER);
-    await app.signButton.click();
+    await sign(app, TARGET);
     await expect.poll(() => app.tree.isSigned(TARGET)).toBe(true);
+    await sign(app, OTHER);
     await expect.poll(() => app.tree.isSigned(OTHER)).toBe(true);
 
     // One symbol's declaration changes. Nothing else does.
@@ -255,8 +280,7 @@ test.describe("the server decides nothing", () => {
     await app.tree.root.waitFor({ state: "visible" });
 
     await reveal(app, RUST.crate, RUST.groupModule);
-    await app.tree.choose(TARGET);
-    await app.signButton.click();
+    await sign(app, TARGET);
 
     await expect.poll(() => stub.requestsTo("/sign").length).toBe(1);
     expect(STORED_NOTE).toContain("not verified");
@@ -289,17 +313,17 @@ test.describe("the question channel", () => {
     await app.tree.root.waitFor({ state: "visible" });
 
     await reveal(app, RUST.crate, RUST.groupModule);
-    await app.tree.choose(TARGET);
     await app.tree.select(TARGET);
 
     await app.inspector.questionBox.fill("Why this name?");
     await app.inspector.askButton.click();
     await expect.poll(() => stub.requestsTo("/ask").length).toBe(1);
 
-    // A question is not a rejection. The declaration is still selected and
-    // still signable.
+    // A question is not a rejection. The declaration is unchanged and still
+    // signable, with the same control in the same place.
     await expect(app.inspector.declaration).toHaveText(declarationOf(TARGET));
-    await expect.poll(() => app.signEnabled()).toBe(true);
+    await expect(app.inspector.signButton).toBeVisible();
+    await expect.poll(() => app.inspector.signEnabled()).toBe(true);
   });
 
   test("an answer never invalidates a signature, because it is not signed text", async ({
@@ -311,8 +335,7 @@ test.describe("the question channel", () => {
     await app.tree.root.waitFor({ state: "visible" });
 
     await reveal(app, RUST.crate, RUST.groupModule);
-    await app.tree.choose(TARGET);
-    await app.signButton.click();
+    await sign(app, TARGET);
     await expect.poll(() => app.tree.isSigned(TARGET)).toBe(true);
 
     stub.externalAnswer(TARGET, "A long answer that rewrites this symbol's documentation.");
@@ -324,14 +347,13 @@ test.describe("the question channel", () => {
 });
 
 test.describe("nothing is persisted", () => {
-  test("the reviewer's selection and every signature stay out of web storage", async ({ app }) => {
+  test("no declaration and no signature reaches web storage", async ({ app }) => {
     await app.installSigner();
     await app.page.reload();
     await app.tree.root.waitFor({ state: "visible" });
 
     await reveal(app, RUST.crate, RUST.groupModule);
-    await app.tree.choose(TARGET);
-    await app.signButton.click();
+    await sign(app, TARGET);
     await expect.poll(() => app.tree.isSigned(TARGET)).toBe(true);
 
     const stored = JSON.stringify(await app.storageDump());

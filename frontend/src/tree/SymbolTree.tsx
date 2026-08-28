@@ -7,11 +7,10 @@
  * ranks, or hides a symbol — is visible in one file and testable without a
  * store.
  *
- * Two things a row can be, and they are independent. The **cursor** is where
- * the reviewer is: one row, `aria-selected`, driving the inspector. The
- * **selection** is the set of declarations they intend to sign next: many rows,
- * each a checkbox, unaffected by moving the cursor. Only the second one ends up
- * in a signature.
+ * A row has exactly one state the reviewer controls: the **cursor**, one row at
+ * a time, `aria-selected`, driving the inspector. Nothing on a row signs
+ * anything — the control that does lives in the panel the cursor drives, beside
+ * the declaration text it would cover.
  */
 
 import type {
@@ -41,15 +40,6 @@ import { ROW_HEIGHT, useVirtualRows } from "./useVirtualRows";
 export interface SymbolTreeProps {
   /** The server projection, in deterministic pre-order. Never re-sorted. */
   nodes: readonly TreeNode[];
-  /**
-   * The keys of the declarations the reviewer intends to sign next.
-   *
-   * Owned by the caller — the session store holds it, because it outlives this
-   * component and is what `POST /sign` is built from.
-   */
-  selected?: ReadonlySet<string>;
-  /** Called with the key whose membership of {@link selected} was toggled. */
-  onToggleSelected?: ((key: string) => void) | undefined;
   /**
    * The cursor's symbol key. Omit to let the tree own the cursor; pass `string
    * | null` to control it. A controlled key outside the visible rows reveals
@@ -116,8 +106,7 @@ function parentRowIndex(rows: readonly TreeRow[], at: number): number {
 
 export function SymbolTree({
   nodes,
-  selected: selectedProp,
-  onToggleSelected,
+
   cursorKey,
   onCursorKey,
   collapsed: collapsedProp,
@@ -135,7 +124,6 @@ export function SymbolTree({
   const shouldFocusRef = useRef(false);
 
   const index = useMemo(() => buildIndex(nodes), [nodes]);
-  const selected = selectedProp ?? NO_KEYS;
 
   // --- expansion ---------------------------------------------------------
 
@@ -372,13 +360,6 @@ export function SymbolTree({
     [moveFocusTo],
   );
 
-  const handleToggleSelected = useCallback(
-    (key: string) => {
-      onToggleSelected?.(key);
-    },
-    [onToggleSelected],
-  );
-
   const handleNavigateToType = useCallback(
     (symbolKey: string) => {
       // Focus is inside a link that may unmount when the target row replaces
@@ -457,13 +438,10 @@ export function SymbolTree({
           else placeCursor(row.node.key);
           return;
         case " ":
-          // The checkbox key, on the row's own checkbox. A reviewable row is
-          // always selectable this way, expandable or not — choosing what to
-          // sign is the action the tree exists for, and it must not be
-          // shadowed by expansion.
+          // Expansion, same as Enter. Nothing on a row produces a signature any
+          // more, so there is no second action for this key to shadow.
           event.preventDefault();
-          if (row.node.reviewable) onToggleSelected?.(row.node.key);
-          else if (row.expandable) toggle(row.node.key);
+          if (row.expandable) toggle(row.node.key);
           return;
         case "*":
           // The conventional tree-view "expand all beneath this row" key
@@ -483,7 +461,6 @@ export function SymbolTree({
       moveFocusTo,
       toggle,
       placeCursor,
-      onToggleSelected,
       expandAllBeneath,
     ],
   );
@@ -557,12 +534,10 @@ export function SymbolTree({
                   index={position}
                   rowId={`${treeId}-r${position}`}
                   cursor={cursor === row.node.key}
-                  selected={selected.has(row.node.key)}
                   tabbable={position === focusIndex}
                   hiddenWork={hiddenWork}
                   rowHeight={rowHeight}
                   onCursor={handleCursorRow}
-                  onToggleSelected={handleToggleSelected}
                   onToggle={toggle}
                   onExpandAll={expandAllBeneath}
                   onNavigateToType={handleNavigateToType}

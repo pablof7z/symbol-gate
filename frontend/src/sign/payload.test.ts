@@ -160,16 +160,6 @@ describe("reading the payload", () => {
     expect(result.payload.total).toBe(0);
   });
 
-  it("carries whether the policy is signed, which no signature here can fix", () => {
-    const unsignedPolicy = readPayload(comment(payload({ policy_signed: false })));
-    expect(unsignedPolicy.kind === "payload" && unsignedPolicy.payload.policySigned).toBe(false);
-    expect(
-      readPayload(comment(payload())).kind === "payload" &&
-        (readPayload(comment(payload())) as { payload: { policySigned: boolean } }).payload
-          .policySigned,
-    ).toBe(true);
-  });
-
   it("reads the body the workflow actually posts, wrapper and prose fences included", () => {
     const result = readPayload(REAL_COMMENT);
 
@@ -184,7 +174,6 @@ describe("reading the payload", () => {
     expect(result.payload.declarations[1]?.declaration).toBe(
       "/// Every symbol a human is expected to approve, with its declaration.\npub fn declarations(&self, scan: &ScanResult) -> Vec<SymbolDeclaration>",
     );
-    expect(result.payload.policySigned).toBe(true);
     expect(result.payload.total).toBe(2);
     expect(result.payload.pullRequest).toBe(42);
   });
@@ -402,7 +391,4 @@ describe("what it refuses", () => {
     expect(refusal(comment(payload({ total: 7 })))).toContain("7 declarations");
   });
 
-  it("refuses a payload that does not say whether the policy is signed", () => {
-    expect(refusal(comment(payload({ policy_signed: undefined })))).toContain("policy is signed");
-  });
 });

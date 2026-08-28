@@ -43,14 +43,8 @@ fn run(ctx: &Ctx, cli: &Cli) -> Result<Outcome> {
         Command::Init(args) => commands::init::run(ctx, args),
         Command::Scan => commands::scan::run(ctx),
         Command::Status => commands::status::run(ctx),
-        Command::Review(args) => match &args.command {
-            Some(command) => commands::review::run(ctx, command),
-            // A bare `review` is the interactive entry point, not a usage error.
-            None => commands::serve::serve(ctx, None, true),
-        },
         Command::Feedback => commands::feedback::run(ctx),
         Command::Verify => commands::verify::run(ctx),
-        Command::Signer(args) => commands::signer::run(ctx, &args.command),
         Command::Serve(args) => commands::serve::run(ctx, args),
     }
 }

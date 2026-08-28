@@ -87,7 +87,6 @@ link=$(jq -rn --arg repo "$REPO_URL" --arg commit "$HEAD_SHA" --arg pr "$PR_NUMB
    + "&pr=" + ($pr | @uri)')
 
 unsigned=$(jq -r '.result.unsigned | length' "$listing")
-policy_signed=$(jq -r '.result.policy_signed' "$listing")
 
 # Render the comment body: $1 declarations quoted for a human, and the
 # machine-readable payload included when $2 is true.
@@ -119,7 +118,6 @@ build_body() {
         repository: $repo,
         commit: $commit,
         pr: $pr,
-        policy_signed: $r.policy_signed,
         # `total` counts unsigned declarations and nothing else — never the
         # size of the whole surface. So `complete: true` implies
         # `total == (unsigned | length)`, and the signing page enforces exactly
@@ -133,9 +131,6 @@ build_body() {
         unsigned: (if $payload then $u else [] end)
       } | tojson) as $json
     | [$marker]
-      + (if $r.policy_signed then []
-         else ["> **The extraction policy is not signed.** Until it is, `verify` fails whatever else carries a signature.", ""]
-         end)
       + (if $n == 0
          then ["### Symbol Gate: every declaration carries a signature",
                "",
@@ -152,7 +147,7 @@ build_body() {
       + (if $n > $named
          then [(($n - $named) | tostring) + " more not quoted here; the signing page lists all " + ($n | tostring) + ".", ""]
          else [] end)
-      + (if $n > 0 or ($r.policy_signed | not)
+      + (if $n > 0
          then ["[Review and sign these declarations](" + $link + ")", ""]
          else [] end)
       + ["<details>",
@@ -193,7 +188,7 @@ if [ -n "$comment_id" ]; then
     | gh api --method PATCH "repos/$REPO/issues/comments/$comment_id" --input - >/dev/null \
     || { log "could not update comment $comment_id; the verify result stands regardless."; exit 0; }
   log "updated comment $comment_id ($unsigned awaiting a signature)."
-elif [ "$unsigned" -eq 0 ] && [ "$policy_signed" = "true" ]; then
+elif [ "$unsigned" -eq 0 ]; then
   log "nothing is awaiting a signature and there is no comment to update; posting nothing."
 else
   jq -n --rawfile body "$body" '{body: $body}' \

@@ -63,23 +63,6 @@ export const LOADING_MESSAGE = "Reading the pull request comment…";
 /** What the retry control says. Pressing it is the only thing that re-requests. */
 export const RETRY_LABEL = "Try again";
 
-/**
- * What an unsigned extraction policy means for the reviewer.
- *
- * `verify` requires a trusted signature over the current policy before it runs
- * an extractor at all, because the policy decides which symbols are reviewable
- * in the first place. Without one the check fails however many declarations get
- * signed here — and the policy cannot be signed here: its event's content is
- * the canonical policy projection, which the comment does not carry.
- *
- * The declarations stay signable anyway. Those signatures are real evidence and
- * keep counting once the policy is signed, so throwing the reviewer out would
- * waste a trip they have already made.
- */
-export const POLICY_UNSIGNED_NOTE =
-  "No trusted key has signed this repository's extraction policy, so symbol-gate verify fails " +
-  "whatever is signed here. Signing the policy needs symbol-gate serve in a checkout; the " +
-  "signatures below still count once someone has.";
 
 /** Props for {@link SignPage}. */
 export interface SignPageProps {
@@ -199,15 +182,6 @@ function Declarations({
       <p className="mt-4 text-sg-secondary" data-testid="untrusted-note">
         {UNTRUSTED_NOTE}
       </p>
-
-      {payload.policySigned ? null : (
-        <p
-          className="mt-2 text-sg-secondary text-[hsl(var(--destructive))]"
-          data-testid="policy-unsigned"
-        >
-          {POLICY_UNSIGNED_NOTE}
-        </p>
-      )}
 
       {drifted ? (
         <p className="mt-2 text-sg-secondary" data-testid="commit-drift">

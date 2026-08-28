@@ -38,13 +38,11 @@ use symbol_gate_core::canonical::NORMALIZATION_VERSION;
 use symbol_gate_core::error::ErrorCode;
 use symbol_gate_core::extractor::native::NativeExtractorDocument;
 use symbol_gate_core::extractor::{SymbolCandidate, EXTRACTOR_CONTRACT_VERSION};
-use symbol_gate_core::nostr::{Event, UnsignedEvent};
 use symbol_gate_core::policy::{
     default_exclude_globs, default_source_globs, CivilDate, ExtractorConfig, ExtractorProtocol,
     GeneratedCodePolicy, Policy, SymbolKindPolicy, UnindexedFilePolicy, UnsignedAllowance,
     POLICY_FORMAT_VERSION,
 };
-use symbol_gate_core::signing::Signer;
 use symbol_gate_core::store::{RepoPaths, UserPaths};
 use symbol_gate_core::symbol::{
     CanonicalNode, Origin, Shape, ShapeForm, SymbolKey, SymbolKind, Visibility,
@@ -52,6 +50,8 @@ use symbol_gate_core::symbol::{
 use symbol_gate_core::verify::{verify, UnapprovedReason, VerificationOutcome};
 use symbol_gate_core::workspace::Workspace;
 use symbol_gate_core::{Error, Result};
+
+mod common;
 
 // ---------------------------------------------------------------------------
 // A reviewer with a key
@@ -72,26 +72,6 @@ impl Reviewer {
     }
 }
 
-impl Signer for Reviewer {
-    fn sign(&self, unsigned: &UnsignedEvent) -> Result<Event> {
-        let pubkey = self.hex();
-        let id = unsigned.id_for(&pubkey);
-        let sig = self.0.sign_raw(&hex::decode(&id).expect("hex id"), &[0u8; 32]).expect("sign");
-        Ok(Event {
-            id,
-            pubkey,
-            created_at: unsigned.created_at,
-            kind: unsigned.kind,
-            tags: unsigned.tags.clone(),
-            content: unsigned.content.clone(),
-            sig: hex::encode(sig.to_bytes()),
-        })
-    }
-
-    fn hint(&self) -> Option<String> {
-        None
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -207,12 +187,12 @@ impl Fixture {
 
     /// Sign the policy and every declaration currently in the surface.
     fn sign_everything(&self) {
-        self.workspace().sign(&self.reviewer).expect("signs");
+        common::sign_all(&self.workspace(), &self.reviewer.0);
     }
 
     /// Sign with a key the repository does not trust.
     fn sign_everything_as_a_stranger(&self) {
-        self.workspace().sign(&Reviewer::new(199)).expect("signs");
+        common::sign_all(&self.workspace(), &Reviewer::new(199).0);
     }
 
     fn verify(&self) -> Result<VerificationOutcome> {
@@ -337,14 +317,19 @@ fn the_default_policy_tolerates_no_unsigned_declaration() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. The grant is signed
+// 2. The grant is not signed
 // ---------------------------------------------------------------------------
 
-/// The point of putting the allowance in the policy: a repository cannot widen
-/// its own gate. Editing the number without signing the policy stops `verify`
-/// before it looks at a single symbol.
+/// Nothing signs the allowance, so nothing stops a commit from raising it.
+///
+/// While `verify` required a signature over the policy, editing this number
+/// without signing stopped the run before it looked at a single symbol. That
+/// check was removed deliberately, and this is what removing it costs: a commit
+/// that widens the gate is honored the moment it lands, and the only record
+/// that it moved is `policy_digest` in the output. Whoever can write to the
+/// repository can set the number.
 #[test]
-fn raising_the_allowance_without_signing_it_fails_closed() {
+fn raising_the_allowance_needs_no_signature() {
     let mut fixture = Fixture::new();
     fixture.sign_everything();
     fixture.set_nodes(&structs(&["Widget", "Gadget"]));
@@ -352,9 +337,9 @@ fn raising_the_allowance_without_signing_it_fails_closed() {
     // The unsigned edit an attacker — or an impatient commit — would make.
     fixture.allow(5, 30);
 
-    let err = fixture.expect_failure();
-    assert_eq!(err.code, ErrorCode::PolicyChanged);
-    assert_eq!(err.code.exit_code(), 5, "a configuration failure, not a review backlog");
+    let outcome = fixture.verify().expect("an unsigned allowance is honored");
+    assert_eq!(outcome.allowance, 5);
+    assert_eq!(outcome.tolerated.len(), 1, "the new declaration is tolerated, not approved");
 }
 
 /// And once it is signed, it works. Two unreviewed declarations under an

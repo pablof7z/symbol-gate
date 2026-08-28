@@ -15,7 +15,7 @@ mod json;
 use clap::{CommandFactory, Parser};
 
 use cli::{
-    Cli, Command, SignerCommand,
+    Cli, Command,
 
 };
 use json::{FailureEnvelope, SuccessEnvelope};
@@ -43,12 +43,8 @@ fn every_command_parses_to_its_reported_name() {
         (vec!["init"], "init"),
         (vec!["scan"], "scan"),
         (vec!["status"], "status"),
-        (vec!["review"], "review"),
-        (vec!["review", "list"], "review list"),
-        (vec!["review", "sign"], "review sign"),
         (vec!["feedback"], "feedback"),
         (vec!["verify"], "verify"),
-        (vec!["signer", "set", "--command", "sg-sign"], "signer set"),
         (vec!["serve"], "serve"),
     ];
     for (args, expected_name) in expected {
@@ -126,22 +122,12 @@ fn verify_takes_no_trust_argument_at_all() {
 
 
 #[test]
-fn signer_set_with_no_command_parses_and_is_refused_at_run_time() {
-    // Parsing succeeds so the refusal can explain the two real signing paths
-    // rather than printing a usage screen.
-    let cli = parse(&["signer", "set"]);
-    let Command::Signer(signer) = cli.command else { panic!("expected signer") };
-    let SignerCommand::Set(args) = signer.command;
-    assert!(args.command.is_empty());
-}
-
-#[test]
 fn the_global_flags_parse_on_either_side_of_the_subcommand() {
     for args in [
         vec!["--json", "-C", "/repo", "status"],
         vec!["status", "--json", "-C", "/repo"],
-        vec!["--directory", "/repo", "--json", "review", "list"],
-        vec!["review", "list", "--json", "--directory", "/repo"],
+        vec!["--directory", "/repo", "--json", "verify"],
+        vec!["verify", "--json", "--directory", "/repo"],
     ] {
         let cli = parse(&args);
         assert!(cli.json, "{args:?}");
@@ -151,13 +137,6 @@ fn the_global_flags_parse_on_either_side_of_the_subcommand() {
 
 
 
-
-#[test]
-fn a_bare_review_parses_as_the_interactive_entry_point() {
-    let cli = parse(&["review"]);
-    let Command::Review(review) = cli.command else { panic!("expected review") };
-    assert!(review.command.is_none());
-}
 
 #[test]
 fn serve_takes_a_port_and_a_no_open_flag() {

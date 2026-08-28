@@ -32,19 +32,18 @@ use symbol_gate_core::canonical::NORMALIZATION_VERSION;
 use symbol_gate_core::error::ErrorCode;
 use symbol_gate_core::extractor::native::NativeExtractorDocument;
 use symbol_gate_core::extractor::{SymbolCandidate, EXTRACTOR_CONTRACT_VERSION};
-use symbol_gate_core::nostr::{Event, UnsignedEvent};
 use symbol_gate_core::policy::{
     default_exclude_globs, default_source_globs, ExtractorConfig, ExtractorProtocol,
     GeneratedCodePolicy, Policy, SymbolKindPolicy, UnindexedFilePolicy, POLICY_FORMAT_VERSION,
 };
-use symbol_gate_core::signing::Signer;
 use symbol_gate_core::store::{RepoPaths, UserPaths};
 use symbol_gate_core::symbol::{
     CanonicalNode, Origin, Shape, ShapeForm, SymbolKey, SymbolKind, Visibility,
 };
 use symbol_gate_core::verify::{verify, UnapprovedReason};
-use symbol_gate_core::workspace::{SignOutcome, Workspace};
-use symbol_gate_core::Result;
+use symbol_gate_core::workspace::Workspace;
+
+mod common;
 
 // ---------------------------------------------------------------------------
 // A reviewer with a key
@@ -69,26 +68,6 @@ impl Reviewer {
     }
 }
 
-impl Signer for Reviewer {
-    fn sign(&self, unsigned: &UnsignedEvent) -> Result<Event> {
-        let pubkey = self.hex();
-        let id = unsigned.id_for(&pubkey);
-        let sig = self.0.sign_raw(&hex::decode(&id).expect("hex id"), &[0u8; 32]).expect("sign");
-        Ok(Event {
-            id,
-            pubkey,
-            created_at: unsigned.created_at,
-            kind: unsigned.kind,
-            tags: unsigned.tags.clone(),
-            content: unsigned.content.clone(),
-            sig: hex::encode(sig.to_bytes()),
-        })
-    }
-
-    fn hint(&self) -> Option<String> {
-        None
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -204,8 +183,8 @@ impl Fixture {
         write_file(&self.paths.trusted_keys(), &format!("{}\n", Reviewer::new(199).hex()));
     }
 
-    fn sign(&self) -> SignOutcome {
-        self.workspace().sign(&self.reviewer).expect("signs")
+    fn sign(&self) -> common::Signed {
+        common::sign_all(&self.workspace(), &self.reviewer.0)
     }
 
     fn store(&self) -> ApprovalStore {
@@ -355,13 +334,6 @@ fn a_signed_repository_verifies_from_a_copy_with_no_server() {
     assert!(verified.proof_note.contains("key possession"));
 }
 
-#[test]
-fn an_unsigned_policy_is_refused_before_any_symbol_is_considered() {
-    let fixture = Fixture::new(one_struct());
-    let err = verify(&fixture.paths).unwrap_err();
-    assert_eq!(err.code, ErrorCode::PolicyChanged);
-    assert!(err.message.contains("no trusted key has signed"), "{}", err.message);
-}
 
 /// A field is part of its struct's declaration, so it is covered by the
 /// struct's signature and never signed on its own.
@@ -485,7 +457,7 @@ fn an_approval_signed_by_an_untrusted_key_approves_nothing() {
     assert!(!fixture.store().is_empty());
     fixture.trust_only_a_stranger();
     let err = verify(&fixture.paths).unwrap_err();
-    assert_eq!(err.code, ErrorCode::PolicyChanged);
+    assert_eq!(err.code, ErrorCode::SurfaceMismatch);
 }
 
 #[test]
@@ -506,23 +478,6 @@ fn tampering_with_a_stored_declaration_breaks_its_own_signature() {
     assert!(err.message.contains("demo::Widget"), "{}", err.message);
 }
 
-/// A signature over a declaration is not a signature over the policy, and the
-/// policy decides which symbols are reviewable at all.
-#[test]
-fn an_edited_policy_is_no_longer_signed() {
-    let mut fixture = Fixture::new(one_struct());
-    fixture.sign();
-    verify(&fixture.paths).expect("verifies");
-
-    // Excluding a kind removes symbols from review entirely. Unsigned, that
-    // would be an attacker's cheapest possible move.
-    fixture.policy.reviewable.excluded_kinds.push(SymbolKind::Struct);
-    fixture.policy = fixture.policy.clone().normalized();
-    fixture.save_policy();
-
-    let err = verify(&fixture.paths).unwrap_err();
-    assert_eq!(err.code, ErrorCode::PolicyChanged);
-}
 
 /// The trusted key is committed alongside the code it approves, and that file is
 /// the only thing consulted: with it gone, no copy anywhere else stands in.
@@ -644,13 +599,11 @@ fn symbol_paths_read_like_the_code_they_name() {
 fn status_counts_what_is_stored_and_never_claims_authorization() {
     let fixture = Fixture::new(two_structs());
     let before = fixture.workspace().status().expect("status");
-    assert!(!before.policy_signed);
     assert_eq!(before.signed, 0);
     assert_eq!(before.unsigned.len(), before.symbols);
 
     fixture.sign();
     let after = fixture.workspace().status().expect("status");
-    assert!(after.policy_signed);
     assert!(after.unsigned.is_empty(), "{:?}", after.unsigned);
     assert_eq!(after.signed, after.symbols);
 }

@@ -40,7 +40,7 @@ pub fn run(ctx: &Ctx) -> Result<Outcome> {
     let status = workspace.status()?;
 
     // The verdict first; the arithmetic behind it after.
-    let mut lines = vec![if status.unsigned.is_empty() && status.policy_signed {
+    let mut lines = vec![if status.unsigned.is_empty() {
         format!("signed: every one of {}", plural(status.symbols, "symbol", "symbols"))
     } else {
         format!(
@@ -50,11 +50,8 @@ pub fn run(ctx: &Ctx) -> Result<Outcome> {
         )
     }];
 
-    if !status.policy_signed {
-        lines.push("the extraction policy is not signed".to_string());
-    }
-    // The human rendering stays a count with names: `review list` is the form
-    // that prints declaration text, and this one has to stay skimmable.
+    // A count with names, not declaration text: the review application is
+    // where a declaration is read, and this has to stay skimmable.
     for entry in status.unsigned.iter().take(NAMED) {
         lines.push(format!("  {}", entry.symbol));
     }

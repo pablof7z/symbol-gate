@@ -225,30 +225,12 @@ pub fn verify(paths: &RepoPaths) -> Result<VerificationOutcome> {
     //    repository full of garbage costs a directory read and decides nothing.
     let store = ApprovalStore::load(paths)?;
 
-    // 4. The policy is signed too, and it is checked before any extractor runs.
-    //    It decides which symbols are reviewable at all: unsigned, an attacker
-    //    edits it, symbols vanish from review, and this function would happily
-    //    report that everything left is approved.
+    // 4. The policy is reported, not gated on. It decides which symbols are
+    //    reviewable at all, so an edit to it can take symbols out of review
+    //    without any signature changing -- read `policy_digest` to see that it
+    //    moved. Requiring a signature over it is deliberately not done here.
     let policy_digest = policy.digest()?;
-    let policy_document = policy.document()?;
     let mut signers: Vec<SignatureCheck> = Vec::new();
-    match trusted_signature(store.policy(), &policy_document, trusted) {
-        Some(check) => signers.push(check),
-        None => {
-            return Err(Error::new(
-                ErrorCode::PolicyChanged,
-                format!(
-                    "no trusted key has signed this extraction policy (digest {policy_digest}). \
-                     The policy decides which symbols are reviewable at all, so an unsigned one \
-                     could remove symbols from review without anything noticing. Approve it in \
-                     the review application, or run `symbol-gate review` to sign it."
-                ),
-            )
-            .with_detail(ErrorDetail::File(
-                paths.relativize(&policy_path).unwrap_or_default(),
-            )))
-        }
-    }
 
     // 5. Fresh extraction. Coverage and extraction failures propagate unchanged:
     //    a repository that cannot be fully indexed has not been verified.

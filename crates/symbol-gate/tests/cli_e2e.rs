@@ -325,15 +325,45 @@ impl Repo {
     /// There is nothing to approve first: signing *is* approval, and what is
     /// approved is derived from the events rather than recorded in a decision.
     fn sign_everything(&self, private: &Path) -> Value {
-        self.run(&[
-            "--json",
-            "review",
-            "sign",
-            "--signer-command",
-            &private.display().to_string(),
-        ])
-        .expect_ok()
-        .result()
+        use std::io::Write;
+        use symbol_gate_core::nostr::{Event, UnsignedEvent};
+        use symbol_gate_core::workspace::Workspace;
+
+        // What the review application does, driven from a test: build the event
+        // for each uncovered declaration, hand it to a signer that owns the key,
+        // and store what comes back.
+        let workspace = Workspace::open_at(self.root()).expect("workspace opens");
+        let scan = workspace.scan().expect("scan");
+        let store = workspace.approvals().expect("approvals");
+
+        let mut symbols = 0usize;
+        for entry in workspace.declarations(&scan) {
+            let covered = store
+                .for_symbol(&entry.symbol)
+                .iter()
+                .any(|stored| stored.event.content == entry.declaration);
+            if covered {
+                continue;
+            }
+            let unsigned = UnsignedEvent::approval(&entry.symbol, &entry.declaration, 0);
+            let mut child = std::process::Command::new(private)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("signer spawns");
+            child
+                .stdin
+                .take()
+                .expect("signer stdin")
+                .write_all(&serde_json::to_vec(&unsigned).expect("serializes"))
+                .expect("writes to signer");
+            let out = child.wait_with_output().expect("signer runs");
+            assert!(out.status.success(), "signer failed");
+            let event: Event = serde_json::from_slice(&out.stdout).expect("signed event");
+            workspace.store_approval(&event).expect("stores approval");
+            symbols += 1;
+        }
+        serde_json::json!({ "symbols": symbols })
     }
 }
 
@@ -468,7 +498,6 @@ fn every_command_emits_exactly_one_json_value_with_the_documented_envelope() {
     for args in [
         vec!["--json", "scan"],
         vec!["--json", "status"],
-        vec!["--json", "review", "list"],
         vec!["--json", "feedback"],
     ] {
         // `result` asserts the envelope's exact key set and command name.
@@ -520,11 +549,10 @@ fn the_whole_loop_runs_from_json_output_alone() {
     let repo = Repo::new();
     let Some(private) = repo.keypair("id") else { return };
 
-    // Nothing is signed to begin with, and `review list` says what needs to be.
-    let listed = repo.run(&["--json", "review", "list"]).expect_ok().result();
+    // Nothing is signed to begin with, and `status` says what needs to be.
+    let listed = repo.run(&["--json", "status"]).expect_ok().result();
     let unsigned = listed["unsigned"].as_array().expect("unsigned").clone();
     assert!(!unsigned.is_empty(), "nothing to sign");
-    assert_eq!(listed["policy_signed"], false);
     // Every entry carries the exact text a signature must cover.
     for entry in &unsigned {
         assert!(entry["symbol"].is_string(), "{entry}");
@@ -533,7 +561,6 @@ fn the_whole_loop_runs_from_json_output_alone() {
 
     // Sign it all, then verify against a key from outside the repository.
     let signed = repo.sign_everything(&private);
-    assert!(signed["policy"].as_bool().expect("policy"), "the policy was not signed");
     assert_eq!(signed["symbols"], unsigned.len());
 
     let verified = repo
@@ -546,7 +573,6 @@ fn the_whole_loop_runs_from_json_output_alone() {
     // And nothing is left unsigned.
     let after = repo.run(&["--json", "status"]).expect_ok().result();
     assert_eq!(after["unsigned"].as_array().expect("unsigned").len(), 0);
-    assert_eq!(after["policy_signed"], true);
 }
 
 /// `status --json` is the whole input to a signing client that never sees the
@@ -568,22 +594,11 @@ fn status_json_carries_the_text_a_signature_covers_for_everything_unsigned() {
         assert!(entry["symbol"].is_string(), "{entry}");
         assert!(!entry["declaration"].as_str().expect("declaration").is_empty(), "{entry}");
     }
-    // What `review list` says is unsigned, `status` must say too: one derivation.
-    let listed = repo.run(&["--json", "review", "list"]).expect_ok().result();
-    assert_eq!(listed["unsigned"], before["unsigned"], "{before}");
-
-    // The policy is signed separately, so its text is carried while it is not.
-    assert_eq!(before["policy_signed"], false);
-    let document = before["policy_document"].as_str().expect("policy_document");
-    assert!(document.contains(&repo.repository_id), "{document}");
-
-    // Once signed, nobody needs either text, and neither is carried.
+    // Once signed, nobody needs the text, and it is not carried.
     let Some(private) = repo.keypair("id") else { return };
     repo.sign_everything(&private);
     let after = repo.run(&["--json", "status"]).expect_ok().result();
     assert_eq!(after["unsigned"].as_array().expect("unsigned").len(), 0);
-    assert_eq!(after["policy_signed"], true);
-    assert!(after.get("policy_document").is_none(), "{after}");
 }
 
 /// The property that makes the tool usable: approve a declaration once, not
@@ -613,7 +628,6 @@ fn an_untouched_declaration_stays_signed_and_a_new_one_does_not() {
     // Signing again covers only the new one.
     let again = repo.sign_everything(&private);
     assert_eq!(again["symbols"], 1);
-    assert_eq!(again["policy"], false);
     repo.run(&["--json", "verify"]).expect_ok();
 }
 
@@ -641,17 +655,19 @@ fn a_missing_trusted_key_exits_four() {
 }
 
 #[test]
-fn an_untrusted_signer_exits_four() {
+fn a_signature_by_an_untrusted_key_approves_nothing() {
     let repo = Repo::new();
     let Some(private) = repo.keypair("id") else { return };
     repo.sign_everything(&private);
 
     // Every signature is genuine, and none of them is by the key the repository
-    // now commits. The policy is checked first, so that is what refuses.
+    // now commits. A valid signature from an unauthorized key is not approval,
+    // so every symbol it covers reads as unapproved and says why.
     repo.trust("stranger");
     let run = repo.run(&["--json", "verify"]);
-    run.expect_code(5);
-    assert_eq!(run.error_code(), "policy_changed", "{}", run.describe());
+    run.expect_code(2);
+    assert_eq!(run.error_code(), "surface_mismatch", "{}", run.describe());
+    assert!(run.describe().contains("not trusted"), "{}", run.describe());
 }
 
 #[test]

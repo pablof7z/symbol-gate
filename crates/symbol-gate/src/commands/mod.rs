@@ -5,10 +5,8 @@
 
 pub mod feedback;
 pub mod init;
-pub mod review;
 pub mod scan;
 pub mod serve;
-pub mod signer;
 pub mod status;
 pub mod verify;
 

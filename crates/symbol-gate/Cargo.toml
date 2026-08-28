@@ -29,3 +29,5 @@ anyhow.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+symbol-gate-core.workspace = true
+serde_json.workspace = true

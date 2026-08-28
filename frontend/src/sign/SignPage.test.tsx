@@ -294,29 +294,6 @@ describe("reading the pull request", () => {
     expect(blocked).toContain("symbol-gate serve");
   });
 
-  it("says an unsigned policy fails the check whatever is signed here", async () => {
-    const unsignedPolicy = payload({ policy_signed: false });
-    render(
-      <SignPage
-        search={SEARCH}
-        fetcher={githubAnswering({ bodies: [stickyComment(unsignedPolicy)] })}
-      />,
-    );
-    await settled();
-
-    expect(screen.getByTestId("policy-unsigned").textContent).toContain("symbol-gate serve");
-    // And the declarations stay signable: those signatures are real evidence
-    // and keep counting once somebody signs the policy.
-    expect(screen.getAllByTestId("declaration-sign")).toHaveLength(2);
-  });
-
-  it("says nothing about the policy when a trusted key has signed it", async () => {
-    render(<SignPage search={SEARCH} fetcher={githubAnswering({ bodies: [stickyComment(payload())] })} />);
-    await settled();
-
-    expect(screen.queryByTestId("policy-unsigned")).toBeNull();
-  });
-
   it("mentions a comment that describes a different commit than the link", async () => {
     const drifted = payload({ commit: "0".repeat(40) });
     render(

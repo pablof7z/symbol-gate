@@ -56,13 +56,14 @@ use k256::schnorr::SigningKey;
 use symbol_gate_core::declaration::{hosts_member, symbol_path};
 use symbol_gate_core::error::{ErrorCode, ErrorDetail};
 use symbol_gate_core::extractor::presets::{RUST_PRESET, TYPESCRIPT_PRESET};
-use symbol_gate_core::nostr::{Event, PublicKey, UnsignedEvent};
+use symbol_gate_core::nostr::PublicKey;
 use symbol_gate_core::onboarding::{init, InitOptions};
-use symbol_gate_core::signing::Signer;
 use symbol_gate_core::store::{RepoPaths, UserPaths};
 use symbol_gate_core::surface::Surface;
 use symbol_gate_core::symbol::{CanonicalNode, SymbolKind};
 use symbol_gate_core::workspace::{Status, SymbolDeclaration, Workspace};
+
+mod common;
 
 // ---------------------------------------------------------------------------
 // Language descriptors — data, never a branch
@@ -121,7 +122,6 @@ struct Repo {
     root: PathBuf,
     user: UserPaths,
     signing: SigningKey,
-    npub: String,
     mutations: PathBuf,
 }
 
@@ -176,7 +176,7 @@ fn setup(lang: &Lang) -> Option<Repo> {
     }
     assert!(!outcome.created_approval, "init must never create approval evidence");
 
-    Some(Repo { _dir: dir, root, user, signing, npub, mutations })
+    Some(Repo { _dir: dir, root, user, signing, mutations })
 }
 
 macro_rules! repo_or_skip {
@@ -204,37 +204,6 @@ fn keygen() -> (SigningKey, String) {
     (signing, npub)
 }
 
-/// Signs approval events in-process, standing in for a NIP-07 extension.
-struct TestSigner {
-    key: SigningKey,
-    npub: String,
-}
-
-impl Signer for TestSigner {
-    fn sign(&self, unsigned: &UnsignedEvent) -> symbol_gate_core::Result<Event> {
-        let pubkey: String =
-            self.key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
-        let id = unsigned.id_for(&pubkey);
-        let id_bytes: Vec<u8> = (0..id.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&id[i..i + 2], 16).expect("hex"))
-            .collect();
-        let sig = self.key.sign_raw(&id_bytes, &[0u8; 32]).expect("signing succeeds");
-        Ok(Event {
-            id,
-            pubkey,
-            created_at: unsigned.created_at,
-            kind: unsigned.kind,
-            tags: unsigned.tags.clone(),
-            content: unsigned.content.clone(),
-            sig: sig.to_bytes().iter().map(|b| format!("{b:02x}")).collect(),
-        })
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(self.npub.clone())
-    }
-}
 
 /// Recursive copy. `node_modules` is symlinked rather than copied: it is 22 MB
 /// of dependency, excluded from scope by signed policy, and copying it per test
@@ -315,8 +284,7 @@ impl Repo {
 
     /// Sign every declaration no stored event covers, and the policy with them.
     fn sign_everything(&self) -> usize {
-        let signer = TestSigner { key: self.signing.clone(), npub: self.npub.clone() };
-        self.workspace().sign(&signer).expect("signing succeeds").symbols
+        common::sign_all(&self.workspace(), &self.signing).symbols
     }
 
     /// Sign everything, then prove `verify` accepts it.
@@ -676,20 +644,16 @@ fn section_sign_and_verify(lang: &Lang) {
     let before = repo.status();
     assert_eq!(before.signed, 0, "[{}] a fresh repository has no approvals", lang.id);
     assert_eq!(before.unsigned.len(), before.symbols);
-    assert!(!before.policy_signed, "[{}] the policy starts unsigned", lang.id);
 
-    // And `verify` refuses, naming the policy rather than the symbols: an
-    // unsigned policy decides which symbols are reviewable at all, so it is
-    // checked before a single extractor runs.
+    // And `verify` refuses, naming the symbols that carry no signature.
     let refusal = repo.workspace().verify().expect_err("an unsigned repo fails");
-    assert_eq!(refusal.code, ErrorCode::PolicyChanged);
+    assert_eq!(refusal.code, ErrorCode::SurfaceMismatch);
 
     let signed = repo.sign_everything();
     assert_eq!(signed, before.symbols, "[{}] every declaration is signed once", lang.id);
 
     let after = repo.status();
     assert!(after.unsigned.is_empty(), "[{}] nothing is left unsigned: {:?}", lang.id, after.unsigned);
-    assert!(after.policy_signed);
 
     let outcome = repo.workspace().verify().expect("the surface verifies");
     assert_eq!(outcome.approved, before.symbols);

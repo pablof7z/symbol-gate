@@ -65,17 +65,7 @@ export interface UnsignedPayload {
    * followed.
    */
   pullRequest: number | null;
-  /**
-   * Whether a trusted key has signed the current extraction policy.
-   *
-   * `false` is a blocker no signature produced here can clear. The policy is
-   * signed as its own event whose content is the canonical policy projection,
-   * `verify` refuses before running an extractor without it, and that
-   * projection is not in this payload — so the page cannot construct the event
-   * and cannot offer to sign it. It says so and names the command that can.
-   */
-  policySigned: boolean;
-  /** How many declarations the comment says are unsigned. */
+    /** How many declarations the comment says are unsigned. */
   total: number;
   /** The declarations, in the order the comment listed them. */
   declarations: UnsignedDeclaration[];
@@ -176,14 +166,6 @@ export function readPayload(body: string): PayloadResult {
     };
   }
 
-  const policySigned = record["policy_signed"];
-  if (typeof policySigned !== "boolean") {
-    return {
-      kind: "unreadable",
-      message: "The comment's symbol-gate block does not say whether the policy is signed.",
-    };
-  }
-
   const entries = record["unsigned"];
   if (!Array.isArray(entries)) {
     return { kind: "unreadable", message: "The comment's symbol-gate block lists no declarations." };
@@ -225,7 +207,6 @@ export function readPayload(body: string): PayloadResult {
       repository: optionalString(record["repository"]),
       commit: optionalString(record["commit"]),
       pullRequest: optionalPositiveInteger(record["pr"]),
-      policySigned,
       total,
       declarations,
     },

@@ -48,11 +48,6 @@ pub enum Command {
     /// Report whether the current surface is approved, and what differs.
     Status,
 
-    /// Review the difference between the signed surface and the current one.
-    ///
-    /// With no subcommand, opens the review application in a browser.
-    Review(ReviewArgs),
-
     /// Questions the reviewer asked, and where to answer them.
     Feedback,
 
@@ -62,9 +57,6 @@ pub enum Command {
     /// committed at `.symbol-gate/trusted_keys`, and there is no way to name
     /// another set.
     Verify,
-
-    /// The user-local signer configuration.
-    Signer(SignerArgs),
 
     /// Serve the review application for this repository.
     Serve(ServeArgs),
@@ -77,13 +69,8 @@ impl Command {
             Command::Init(_) => "init".into(),
             Command::Scan => "scan".into(),
             Command::Status => "status".into(),
-            Command::Review(args) => match &args.command {
-                Some(command) => format!("review {}", command.name()),
-                None => "review".into(),
-            },
             Command::Feedback => "feedback".into(),
             Command::Verify => "verify".into(),
-            Command::Signer(args) => format!("signer {}", args.command.name()),
             Command::Serve(_) => "serve".into(),
         }
     }
@@ -109,14 +96,6 @@ pub struct InitArgs {
     pub force: bool,
 }
 
-/// The `review` command group.
-#[derive(Debug, Args)]
-pub struct ReviewArgs {
-    /// The review subcommand; omitted, `review` opens the review application.
-    #[command(subcommand)]
-    pub command: Option<ReviewCommand>,
-}
-
 /// Arguments to `symbol-gate serve`.
 #[derive(Debug, Args)]
 pub struct ServeArgs {
@@ -130,100 +109,4 @@ pub struct ServeArgs {
     /// Do not open a browser window.
     #[arg(long = "no-open")]
     pub no_open: bool,
-}
-
-/// A `review` subcommand.
-///
-/// Two, because there are only two things to do without a browser: see what has
-/// no signature yet, and sign it. Signing *is* approval, so there is nothing to
-/// start, nothing to approve separately, and no session to be stale.
-#[derive(Debug, Subcommand)]
-pub enum ReviewCommand {
-    /// Show every declaration that has no signature yet, with its text.
-    List,
-
-    /// Sign every declaration that has no signature yet.
-    ///
-    /// Signing needs a Nostr key. The primary path is NIP-07 in the review web
-    /// application — run `symbol-gate serve`. From the command line there is no
-    /// signing path at all unless a signer command is configured, because the
-    /// key never reaches Symbol Gate.
-    ///
-    /// Signs only what is not already covered, so running it twice is not
-    /// running it twice.
-    Sign(SignArgs),
-}
-
-impl ReviewCommand {
-    /// The stable subcommand name.
-    pub fn name(&self) -> &'static str {
-        match self {
-            ReviewCommand::List => "list",
-            ReviewCommand::Sign(_) => "sign",
-        }
-    }
-}
-
-/// Arguments to `symbol-gate review sign`.
-#[derive(Debug, Args)]
-pub struct SignArgs {
-    /// Sign by running this command; put it last, since it consumes the rest of the line.
-    ///
-    /// The command receives the unsigned Nostr event on stdin with
-    /// `SYMBOL_GATE_SIGNER_CONTRACT=1` and writes the signed event on stdout.
-    /// There is no "sign with this private key" flag: Symbol Gate never reads,
-    /// stores, or transmits a private key.
-    #[arg(
-        long = "signer-command",
-        value_name = "ARGV",
-        num_args = 1..,
-        allow_hyphen_values = true
-    )]
-    pub signer_command: Vec<String>,
-
-}
-
-/// The `signer` command group.
-#[derive(Debug, Args)]
-pub struct SignerArgs {
-    /// The signer subcommand.
-    #[command(subcommand)]
-    pub command: SignerCommand,
-}
-
-/// A `signer` subcommand.
-#[derive(Debug, Subcommand)]
-pub enum SignerCommand {
-    /// Record the external command that signs approvals headlessly.
-    ///
-    /// There is no key-path form: Symbol Gate never touches a private key.
-    Set(SignerSetArgs),
-}
-
-impl SignerCommand {
-    /// The stable subcommand name.
-    pub fn name(&self) -> &'static str {
-        match self {
-            SignerCommand::Set(_) => "set",
-        }
-    }
-}
-
-/// Arguments to `symbol-gate signer set`.
-#[derive(Debug, Args)]
-pub struct SignerSetArgs {
-    /// Sign by running this command; put it last, since it consumes the rest of the line.
-    ///
-    /// The command receives the unsigned Nostr event JSON on stdin with
-    /// `SYMBOL_GATE_SIGNER_CONTRACT=1`, and writes the signed event JSON to
-    /// stdout. This is the headless path — a NIP-46 bunker, or a CI signer that
-    /// holds an nsec. The primary path is NIP-07 in the review web application,
-    /// which needs no configuration here at all.
-    #[arg(
-        long = "command",
-        value_name = "ARGV",
-        num_args = 1..,
-        allow_hyphen_values = true
-    )]
-    pub command: Vec<String>,
 }

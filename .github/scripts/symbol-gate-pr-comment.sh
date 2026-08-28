@@ -77,8 +77,14 @@ if ! "$SG" review list --json >"$listing" 2>"$work/err"; then
   exit 0
 fi
 
-link=$(jq -rn --arg repo "$REPO_URL" --arg commit "$HEAD_SHA" \
-  '"https://sign.f7z.io/?repo=" + ($repo | @uri) + "&commit=" + ($commit | @uri)')
+# `pr` is not redundant with `commit`: without it the signing page has to ask
+# GitHub which pull request a commit belongs to before it can find this comment,
+# and that is a second call against an unauthenticated hourly budget the whole
+# IP address shares.
+link=$(jq -rn --arg repo "$REPO_URL" --arg commit "$HEAD_SHA" --arg pr "$PR_NUMBER" \
+  '"https://sign.f7z.io/?repo=" + ($repo | @uri)
+   + "&commit=" + ($commit | @uri)
+   + "&pr=" + ($pr | @uri)')
 
 unsigned=$(jq -r '.result.unsigned | length' "$listing")
 policy_signed=$(jq -r '.result.policy_signed' "$listing")
@@ -93,7 +99,7 @@ policy_signed=$(jq -r '.result.policy_signed' "$listing")
 # extractor never renders, and `verify` would reject it.
 build_body() {
   jq -r --arg marker "$MARKER" --arg link "$link" \
-        --arg repo "$REPO_URL" --arg commit "$HEAD_SHA" \
+        --arg repo "$REPO_URL" --arg commit "$HEAD_SHA" --argjson pr "$PR_NUMBER" \
         --argjson named "$1" --argjson payload "$2" '
     def fence: "````\n" + . + "\n````";
     .result as $r
@@ -103,8 +109,17 @@ build_body() {
         schema_version: 1,
         repository: $repo,
         commit: $commit,
+        pr: $pr,
         policy_signed: $r.policy_signed,
+        # `total` counts unsigned declarations and nothing else — never the
+        # size of the whole surface. So `complete: true` implies
+        # `total == (unsigned | length)`, and the signing page enforces exactly
+        # that. Do not repurpose this field: widening it to mean "declarations
+        # in the surface" would fire that check on every valid comment and the
+        # page would refuse every payload it is sent.
         total: $n,
+        # The one field separating "nothing to sign" from "too large to carry":
+        # both have an empty `unsigned`, and only this says which.
         complete: $payload,
         unsigned: (if $payload then $u else [] end)
       } | tojson) as $json

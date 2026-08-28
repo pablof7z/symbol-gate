@@ -1188,6 +1188,49 @@ describe("kind filter", () => {
   });
 });
 
+describe("hide signed", () => {
+  const base = nip29[0]!;
+
+  function tree(hideSigned?: boolean, cursorKey: string | null = null) {
+    const nodes: TreeNode[] = [
+      { ...base, key: "mod", parent_key: null, kind: "module", name: "mod", reviewable: false, signed: false, has_children: true },
+      { ...base, key: "mod/done", parent_key: "mod", kind: "struct", name: "Done", reviewable: true, signed: true, has_children: false },
+      { ...base, key: "mod/todo", parent_key: "mod", kind: "struct", name: "Todo", reviewable: true, signed: false, has_children: false },
+    ];
+    return render(
+      <SymbolTree
+        nodes={nodes}
+        collapsed={new Set<string>()}
+        cursorKey={cursorKey}
+        overscan={nodes.length}
+        {...(hideSigned === undefined ? {} : { hideSigned })}
+      />,
+    );
+  }
+
+  it("shows every row, signed or not, when omitted", () => {
+    tree();
+    expect(rows().map((row) => row.dataset.key)).toEqual(["mod", "mod/done", "mod/todo"]);
+  });
+
+  it("elides only the signed row when set", () => {
+    tree(true);
+    expect(rows().map((row) => row.dataset.key)).toEqual(["mod", "mod/todo"]);
+  });
+
+  it("never hides the cursor's row, even when it is signed", () => {
+    tree(true, "mod/done");
+    const row = rowByKey("mod/done");
+    expect(row).toBeInTheDocument();
+    expect(row.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("has no axe violations with signed rows hidden", async () => {
+    const { container } = tree(true);
+    expect(await axe(container)).toHaveNoViolations();
+  });
+});
+
 describe("edge cases", () => {
   it("renders a 500-child container with correct positions", () => {
     renderWhole(edge);

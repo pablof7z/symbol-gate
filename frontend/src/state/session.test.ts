@@ -130,12 +130,7 @@ function build(): SessionStore {
 }
 
 function signResult(stored: number): SignResult {
-  return {
-    schema_version: 1,
-    api_version: 1,
-    stored,
-    note: "Stored, not verified. Run symbol-gate verify against a trusted key.",
-  };
+  return { schema_version: 1, api_version: 1, stored };
 }
 
 async function started(): Promise<void> {
@@ -442,8 +437,6 @@ describe("signing", () => {
     });
     const status = store.getState().signing;
     expect(status.kind).toBe("stored");
-    if (status.kind !== "stored") return;
-    expect(status.note).toContain("verify");
     expect(JSON.stringify(status)).not.toContain("approved");
   });
 

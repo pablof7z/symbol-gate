@@ -37,3 +37,6 @@ export {
 export type { ShortcutHandlers, UseShortcutsOptions } from "./useShortcuts";
 
 export { TOAST_DURATION_MS, Toaster } from "./Toaster";
+
+export { ThemeToggle } from "./ThemeToggle";
+export type { ThemeToggleProps } from "./ThemeToggle";

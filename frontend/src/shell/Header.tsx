@@ -2,11 +2,12 @@
  * The application header.
  *
  * The repository's short display name, and — right-aligned — the tree's
- * per-kind filter immediately to the left of an unobtrusive search trigger.
- * The filter is optional and owned by `ReviewShell`, not by this component:
- * it still narrows only the tree's own rows, the same as it always has, and
- * lives here purely because that is where the reviewer's eye already goes for
- * the other control that changes what the tree shows.
+ * per-kind filter and the theme toggle, immediately to the left of an
+ * unobtrusive search trigger. Both slots are optional and owned by
+ * `ReviewShell`, not by this component: the filter still narrows only the
+ * tree's own rows, the same as it always has, and each lives here purely
+ * because that is where the reviewer's eye already goes for a control that
+ * changes what they see rather than what they decide.
  *
  * `Sign` deliberately lives at the foot of the application rather than here.
  * Review is reading one declaration at a time, and signing is the act that follows
@@ -45,22 +46,25 @@ export interface HeaderProps {
   /** Open the search/command palette. Also bound to `/` at the shell level. */
   onOpenSearch: () => void;
   /**
-   * The tree's kind filter, rendered immediately to the left of search.
-   * Omitted (not merely `null`) when the session has no kinds to filter by —
-   * `KindFilter` itself renders nothing then, but the slot stays optional so
-   * this component never has to know that.
+   * The tree's kind filter, rendered immediately to the left of the theme
+   * toggle and search. Omitted (not merely `null`) when the session has no
+   * kinds to filter by — `KindFilter` itself renders nothing then, but the
+   * slot stays optional so this component never has to know that.
    */
   filter?: ReactNode;
+  /** The theme toggle, rendered between the filter and search. */
+  themeToggle?: ReactNode;
 }
 
 /** The repository identity, the tree's kind filter, and search access. */
-export function Header({ displayName, onOpenSearch, filter }: HeaderProps) {
+export function Header({ displayName, onOpenSearch, filter, themeToggle }: HeaderProps) {
   return (
     <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-sg-gutter">
       <h1 className="font-mono text-sg-name">{displayName}</h1>
 
       <div className="ml-auto flex items-center gap-1">
         {filter}
+        {themeToggle}
 
         <Button
           type="button"

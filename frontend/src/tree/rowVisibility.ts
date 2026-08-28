@@ -1,9 +1,9 @@
 /**
  * Which nodes get a row, and where the rest of the tree goes without them.
  *
- * Two independent rules decide it, and both **elide** rather than prune: the
- * row itself disappears and its children lift to the nearest ancestor that
- * still has one. Hiding `b` in
+ * Three independent rules decide it, and all of them **elide** rather than
+ * prune: the row itself disappears and its children lift to the nearest
+ * ancestor that still has one. Hiding `b` in
  *
  *     A / A.b / A.b.1 / A.b.2 / A.c.1 / A.c.2
  *
@@ -11,7 +11,7 @@
  * not sorted, not deduplicated. A node whose whole ancestor chain is hidden
  * lifts to the top level and becomes a root.
  *
- * The two rules:
+ * The three rules:
  *
  * - **The kind filter.** Unchecking a kind is a statement about what the
  *   reviewer wants to *look at*, not about what exists. `null` is the default
@@ -21,9 +21,14 @@
  *   It stays in `nodes` and in search, and it is still selectable and fully
  *   inspectable. It just gets no row. `null` review means the session did not
  *   state the rule, and a client that was not told the rule applies none of it.
+ * - **Hide signed.** A reviewer working through a large tree wants the rows a
+ *   stored signature already covers out of the way. Unlike the other two rules
+ *   this one can never hide unsigned work, so it never needs the
+ *   `elidedWork`/`hiddenWork` accounting `SymbolTree` does for the other two —
+ *   a row it removes has nothing left to act on.
  *
  * They compose by intersection over one pre-order walk, so a row whose parent
- * the *other* rule removed is never counted twice and never re-parented twice.
+ * another rule removed is never counted twice and never re-parented twice.
  *
  * This never invents a grouping or section node: every key in the elided tree
  * is a real key the server sent, and a kind's checkbox exists only when the
@@ -144,6 +149,11 @@ export interface RowRules {
    */
   review?: ReviewPolicyState | null;
   /**
+   * Elide every row a stored signature already covers. `false` or absent is
+   * the default: every signed row still shows.
+   */
+  hideSigned?: boolean;
+  /**
    * Keys that keep a row whatever the rules say.
    *
    * `SymbolTree` uses it for a symbol the reviewer deliberately un-checked the
@@ -173,6 +183,7 @@ export function visibleRowKeys(
 ): ReadonlySet<string> {
   const kinds = rules.kinds ?? null;
   const review = rules.review ?? null;
+  const hideSigned = rules.hideSigned ?? false;
   const exempt = rules.exempt ?? NO_KEYS;
 
   const visible = new Set<string>();
@@ -189,6 +200,7 @@ export function visibleRowKeys(
       continue;
     }
     if (kinds !== null && !kinds.has(node.kind)) continue;
+    if (hideSigned && node.signed) continue;
     visible.add(node.key);
   }
   return visible;
@@ -232,7 +244,9 @@ export interface ElidedTree {
  */
 export function elideHiddenRows(index: TreeIndex, rules: RowRules): ElidedTree {
   const noRules =
-    (rules.kinds ?? null) === null && (rules.review ?? null) === null;
+    (rules.kinds ?? null) === null &&
+    (rules.review ?? null) === null &&
+    (rules.hideSigned ?? false) === false;
   if (noRules) return { index, hostOf: NO_HOSTS };
 
   const visible = visibleRowKeys(index, rules);

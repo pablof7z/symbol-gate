@@ -255,6 +255,41 @@ describe("visibleRowKeys", () => {
     expect(visibleRowKeys(index, {})).toEqual(new Set(["mod", "priv"]));
     expect(visibleRowKeys(index, { review: null })).toEqual(new Set(["mod", "priv"]));
   });
+
+  it("drops a signed row when hideSigned is set, and keeps an unsigned one", () => {
+    const nodes = [
+      node({ key: "mod", kind: "module" }),
+      node({ key: "done", parent_key: "mod", kind: "function", signed: true }),
+      node({ key: "todo", parent_key: "mod", kind: "function", signed: false }),
+    ];
+    const visible = visibleRowKeys(buildIndex(nodes), { hideSigned: true });
+
+    expect(visible).toEqual(new Set(["mod", "todo"]));
+  });
+
+  it("shows every row, signed or not, when hideSigned is false or absent", () => {
+    const nodes = [
+      node({ key: "mod", kind: "module" }),
+      node({ key: "done", parent_key: "mod", kind: "function", signed: true }),
+    ];
+    const index = buildIndex(nodes);
+
+    expect(visibleRowKeys(index, {})).toEqual(new Set(["mod", "done"]));
+    expect(visibleRowKeys(index, { hideSigned: false })).toEqual(new Set(["mod", "done"]));
+  });
+
+  it("keeps an exempt signed row even when hideSigned is set", () => {
+    const nodes = [
+      node({ key: "mod", kind: "module" }),
+      node({ key: "done", parent_key: "mod", kind: "function", signed: true }),
+    ];
+    const visible = visibleRowKeys(buildIndex(nodes), {
+      hideSigned: true,
+      exempt: new Set(["done"]),
+    });
+
+    expect(visible).toEqual(new Set(["mod", "done"]));
+  });
 });
 
 describe("elideHiddenRows", () => {
@@ -413,6 +448,18 @@ describe("elideHiddenRows", () => {
     expect(flattenAll(view.index).map((row) => row.node.key)).toEqual(
       flattenAll(index).map((row) => row.node.key),
     );
+  });
+
+  it("elides a signed row and lifts its unsigned children to the nearest visible ancestor", () => {
+    const nodes = [
+      node({ key: "mod", kind: "module" }),
+      node({ key: "mod.done", parent_key: "mod", kind: "struct", signed: true }),
+      node({ key: "mod.done.field", parent_key: "mod.done", kind: "field" }),
+    ];
+    const view = elideHiddenRows(buildIndex(nodes), { hideSigned: true });
+
+    expect(flattenAll(view.index).map((row) => row.node.key)).toEqual(["mod", "mod.done.field"]);
+    expect(view.hostOf.get("mod.done")).toBe("mod");
   });
 });
 

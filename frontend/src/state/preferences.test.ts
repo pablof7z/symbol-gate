@@ -33,6 +33,8 @@ describe("round trip", () => {
     writePreference("splitWidthPercent", 48);
     writePreference("collapsedKeys", ["rust::pkg:a", "rust::pkg:a::Mod"]);
     writePreference("kindFilters", { "sg-abc123": ["parameter", "enum_variant"] });
+    writePreference("hideSignedByRepository", { "sg-abc123": true });
+    writePreference("theme", "dark");
 
     resetPreferenceCacheForTests();
 
@@ -41,6 +43,8 @@ describe("round trip", () => {
     expect(readPreference("kindFilters")).toEqual({
       "sg-abc123": ["parameter", "enum_variant"],
     });
+    expect(readPreference("hideSignedByRepository")).toEqual({ "sg-abc123": true });
+    expect(readPreference("theme")).toBe("dark");
   });
 
   it("clears everything", () => {
@@ -53,11 +57,13 @@ describe("round trip", () => {
 });
 
 describe("forbidden keys", () => {
-  it("allows exactly the four presentation keys", () => {
+  it("allows exactly the five presentation keys", () => {
     expect([...PREFERENCE_KEYS]).toEqual([
       "splitWidthPercent",
       "collapsedKeys",
-            "kindFilters",
+      "kindFilters",
+      "hideSignedByRepository",
+      "theme",
     ]);
   });
 
@@ -97,8 +103,10 @@ describe("forbidden keys", () => {
     const loaded = readPreferences();
     expect(Object.keys(loaded).sort()).toEqual([
       "collapsedKeys",
-            "kindFilters",
+      "hideSignedByRepository",
+      "kindFilters",
       "splitWidthPercent",
+      "theme",
     ]);
     expect(JSON.stringify(loaded)).not.toContain("Tzt7k9QpX2mA");
     expect(JSON.stringify(loaded)).not.toContain("approved");
@@ -109,8 +117,10 @@ describe("forbidden keys", () => {
       Record<string, unknown>;
     expect(Object.keys(persisted).sort()).toEqual([
       "collapsedKeys",
-            "kindFilters",
+      "hideSignedByRepository",
+      "kindFilters",
       "splitWidthPercent",
+      "theme",
     ]);
   });
 });
@@ -222,5 +232,34 @@ describe("corrupt storage", () => {
     expect(readPreference("kindFilters")).toEqual({
       "sg-good": ["parameter", "enum_variant"],
     });
+  });
+
+  it("ignores a hideSignedByRepository value that is not a repository-keyed object", () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ hideSignedByRepository: ["not", "a", "map"] }),
+    );
+    resetPreferenceCacheForTests();
+
+    expect(readPreference("hideSignedByRepository")).toEqual(
+      DEFAULT_PREFERENCES.hideSignedByRepository,
+    );
+  });
+
+  it("drops a hideSignedByRepository entry whose value is not a boolean", () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ hideSignedByRepository: { "sg-good": true, "sg-bad": "yes" } }),
+    );
+    resetPreferenceCacheForTests();
+
+    expect(readPreference("hideSignedByRepository")).toEqual({ "sg-good": true });
+  });
+
+  it("ignores a theme value outside the allowed set", () => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ theme: "solarized" }));
+    resetPreferenceCacheForTests();
+
+    expect(readPreference("theme")).toBe(DEFAULT_PREFERENCES.theme);
   });
 });

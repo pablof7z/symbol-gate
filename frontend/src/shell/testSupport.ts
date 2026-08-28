@@ -58,12 +58,7 @@ export interface FakeReviewApi extends ReviewApiClient {
 
 /** The response `POST /sign` gives when a test does not script one. */
 export function storedResult(stored: number): SignResult {
-  return {
-    schema_version: 1,
-    api_version: 1,
-    stored,
-    note: "Stored, not verified. Run symbol-gate verify against a trusted key.",
-  };
+  return { schema_version: 1, api_version: 1, stored };
 }
 
 /**

@@ -77,6 +77,14 @@ export interface SymbolTreeProps {
    * defaults: guessing the rule would hide rows a repository still reviews.
    */
   reviewPolicy?: ReviewPolicyState | null;
+  /**
+   * Elide every row a stored signature already covers, reparenting its
+   * children exactly as an unchecked kind's are (`rowVisibility.ts`). Unlike
+   * the kind filter and the review policy, this can never take away a row with
+   * unsigned work on it, so it needs no `hiddenWork` accounting of its own.
+   * `false` or omitted shows every row, signed or not — the default.
+   */
+  hideSigned?: boolean;
   /** Accessible name of the tree. */
   label?: string;
   className?: string;
@@ -114,6 +122,7 @@ export function SymbolTree({
   onNavigateToType,
   kindFilter,
   reviewPolicy,
+  hideSigned,
   label = "Symbol review surface",
   className,
   rowHeight = ROW_HEIGHT,
@@ -207,27 +216,35 @@ export function SymbolTree({
 
   // --- rows --------------------------------------------------------------
 
-  // The cursor's row is exempt from the kind filter, and its ancestors come
-  // with it so it keeps its real place. Nothing is exempt while the cursor
-  // already passes the filter — which is also what keeps the elision below
-  // from rebuilding on every arrow key.
+  // The cursor's row is exempt from the kind filter and from hide-signed, and
+  // its ancestors come with it so it keeps its real place. Nothing is exempt
+  // while the cursor already passes every rule — which is also what keeps the
+  // elision below from rebuilding on every arrow key.
   const exempt = useMemo(() => {
-    if (kindFilter === undefined || kindFilter === null) return NO_KEYS;
     if (cursor === null || cursor === undefined) return NO_KEYS;
     const node = index.byKey.get(cursor);
-    if (node === undefined || kindFilter.has(node.kind)) return NO_KEYS;
+    if (node === undefined) return NO_KEYS;
+    const hiddenByKind =
+      kindFilter !== undefined && kindFilter !== null && !kindFilter.has(node.kind);
+    const hiddenBySigned = (hideSigned ?? false) && node.signed;
+    if (!hiddenByKind && !hiddenBySigned) return NO_KEYS;
     return new Set([cursor, ...ancestorsOf(index, cursor)]);
-  }, [index, kindFilter, cursor]);
+  }, [index, kindFilter, hideSigned, cursor]);
 
-  // The hierarchy the reviewer perceives: the rows an unchecked kind or the
-  // review policy took away are gone, and their children hang off the nearest
-  // ancestor that still renders. Every row fact below — depth, position,
-  // sibling count, expandability — is read from this tree, so what ARIA says
-  // and what the eye sees are the same hierarchy. When neither rule removes
-  // anything it is `index` itself, by reference.
+  // The hierarchy the reviewer perceives: the rows an unchecked kind, the
+  // review policy, or hide-signed took away are gone, and their children hang
+  // off the nearest ancestor that still renders. Every row fact below — depth,
+  // position, sibling count, expandability — is read from this tree, so what
+  // ARIA says and what the eye sees are the same hierarchy. When no rule
+  // removes anything it is `index` itself, by reference.
   const rules = useMemo(
-    () => ({ kinds: kindFilter ?? null, review: reviewPolicy ?? null, exempt }),
-    [kindFilter, reviewPolicy, exempt],
+    () => ({
+      kinds: kindFilter ?? null,
+      review: reviewPolicy ?? null,
+      hideSigned: hideSigned ?? false,
+      exempt,
+    }),
+    [kindFilter, reviewPolicy, hideSigned, exempt],
   );
   const view = useMemo(() => elideHiddenRows(index, rules), [index, rules]);
   const rows = useMemo(

@@ -301,7 +301,7 @@ fn a_context_row_offers_nothing_to_sign() {
 // ---------------------------------------------------------------------------
 
 /// The property the whole design turns on: the server is not in the trust path.
-/// It writes what it is given and says plainly that writing is not verifying.
+/// It writes what it is given and decides nothing about it.
 #[test]
 fn signing_stores_the_event_and_claims_nothing_about_it() {
     let harness = Harness::start(FakeEngine::repository());
@@ -314,12 +314,6 @@ fn signing_stores_the_event_and_claims_nothing_about_it() {
 
     let parsed: serde_json::Value = serde_json::from_str(&response.body).expect("json");
     assert_eq!(parsed["stored"], 1);
-    // Said in the response, not only in a document nobody reads.
-    assert!(
-        parsed["note"].as_str().expect("note").contains("not verified"),
-        "{}",
-        response.body
-    );
     assert_eq!(harness.engine.stored(), 1);
 
     // And the row now reports that something covers it.

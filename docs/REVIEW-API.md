@@ -247,14 +247,17 @@ makes no signature more or less valid.
 // POST /sign
 { events: SignedEvent[] }
 
-{ schema_version: 1, api_version: 1, stored: number, note: string }
+{ schema_version: 1, api_version: 1, stored: number }
 ```
 
-One event per symbol.
+One event per symbol. `stored` is how many of them were actually new writes —
+zero means every event was already in the repository, which the extension uses
+to tell a re-sign from a first one.
 
-`note` says, in the response itself, that storing is not verifying. That is not
-decoration: a client that reported "approved" after a 200 would be claiming
-something no part of this exchange established.
+There is no disclaimer field here. Storing was never verifying and this
+endpoint decides nothing about the signature either way, but nothing in the
+frontend ever read a note carried on this response to say so — the one place it
+means something to say it is the extension's own UI, not the wire.
 
 ### `AskRequest` and `AskResult`
 

@@ -56,10 +56,6 @@ export const CONTENT_SECURITY_POLICY =
 /** The production bundle the stub serves. */
 const DIST_DIR = fileURLToPath(new URL("../../dist/", import.meta.url));
 
-/** The note every `/sign` response carries. Storing is not verifying. */
-export const STORED_NOTE =
-  "Stored, not verified. Run symbol-gate verify against a trusted key to decide.";
-
 /** The note every `/ask` response carries. */
 export const ASKED_NOTE = "Run symbol-gate ask to read the question and answer at the path.";
 
@@ -325,7 +321,6 @@ class StubImpl implements StubServer {
       schema_version: SCHEMA_VERSION,
       api_version: API_VERSION,
       stored,
-      note: STORED_NOTE,
     });
     this.announceSession("signing");
   }

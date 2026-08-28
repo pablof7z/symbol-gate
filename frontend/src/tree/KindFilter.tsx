@@ -1,6 +1,7 @@
 /**
- * The tree's per-kind visibility filter: a trigger button and a popover of
- * checkboxes, one per declaration kind actually present in the session.
+ * The tree's row visibility filter: a trigger button and a popover with a
+ * checkbox per declaration kind actually present in the session, plus a
+ * "Hide signed" checkbox for rows a stored signature already covers.
  *
  * This is presentation only. It narrows which rows `SymbolTree` renders; it
  * never touches a declaration, a selection, or a stored signature, and it
@@ -35,6 +36,14 @@ export interface KindFilterProps {
   value: ReadonlySet<SymbolKind> | null;
   /** Called with the next filter value, `null` to clear it. */
   onChange: (next: ReadonlySet<SymbolKind> | null) => void;
+  /**
+   * Whether rows a stored signature already covers are hidden. Defaults to
+   * `false`. Omitting {@link onHideSignedChange} leaves the whole "Signed"
+   * section out of the popover rather than rendering a control nothing drives.
+   */
+  hideSigned?: boolean;
+  /** Called with the next hide-signed value. */
+  onHideSignedChange?: (next: boolean) => void;
   className?: string;
 }
 
@@ -44,14 +53,21 @@ function triggerLabel(active: boolean): string {
 }
 
 /** The `+`-style trigger and its popover of kind checkboxes. */
-export function KindFilter({ kinds, value, onChange, className }: KindFilterProps) {
+export function KindFilter({
+  kinds,
+  value,
+  onChange,
+  hideSigned = false,
+  onHideSignedChange,
+  className,
+}: KindFilterProps) {
   if (kinds.length === 0) return null;
 
   const isChecked = (kind: SymbolKind) => value === null || value.has(kind);
-  // Active only when at least one present kind is actually excluded, so an
-  // explicit selection that happens to cover every kind reads the same as no
-  // filter — the reviewer sees every row either way.
-  const isActive = value !== null && kinds.some((kind) => !value.has(kind));
+  // Active when at least one present kind is actually excluded — an explicit
+  // selection that happens to cover every kind reads the same as no filter,
+  // the reviewer sees every row either way — or when signed rows are hidden.
+  const isActive = (value !== null && kinds.some((kind) => !value.has(kind))) || hideSigned;
 
   const toggle = (kind: SymbolKind) => {
     const next = new Set(value ?? kinds);
@@ -134,6 +150,22 @@ export function KindFilter({ kinds, value, onChange, className }: KindFilterProp
             </label>
           ))}
         </div>
+        {onHideSignedChange ? (
+          <div className="mt-2 flex flex-col gap-0.5 border-t border-border pt-2">
+            <span className="px-1 text-sg-secondary">Status</span>
+            <label className="flex cursor-pointer items-center gap-2 rounded-sm px-1 py-1 text-sg-ui hover:bg-muted">
+              <input
+                type="checkbox"
+                checked={hideSigned}
+                onChange={() => {
+                  onHideSignedChange(!hideSigned);
+                }}
+                className="h-3.5 w-3.5 accent-primary"
+              />
+              Hide signed
+            </label>
+          </div>
+        ) : null}
       </PopoverContent>
     </Popover>
   );

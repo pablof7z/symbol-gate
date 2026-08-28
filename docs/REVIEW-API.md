@@ -52,8 +52,7 @@ answer does not depend on the server having behaved. A server that stored garbag
 produces signatures that verify against nothing, and `verify` says so.
 
 So the server is not in the trust path at all. `symbol-gate verify` is, and it
-runs from a clone with a key from outside the repository — no server, no session,
-no network.
+runs from a clone with the trusted key — no server, no session, no network.
 
 ## Transport
 

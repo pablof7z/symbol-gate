@@ -137,6 +137,16 @@ Nothing signs `trusted_keys`. The policy event's content is the policy document
 and a declaration event's content is one declaration; neither covers the key file,
 and a key file signed by a key inside it would establish nothing anyway.
 
+Because the key file is in the repository, whoever can write to the repository can
+change which keys approve it. On a repository that accepts pull requests, a branch
+can add a key and sign against it, and `verify` on that branch passes: it reports
+that a key the branch lists signed those declarations, which is true and is all it
+ever claimed. What the check is worth therefore rests on `trusted_keys` being
+reviewed like any other file — a change to it is a commit, visible in the diff, and
+subject to whatever branch protection or review rule the repository already has.
+Verification against a copy of the key held outside the repository is what removes
+that dependency, and a reviewer who wants it can keep one and compare.
+
 A cryptographically valid signature from a key outside that set fails as
 `signer_untrusted`, distinct from `signature_invalid`. The distinction is
 deliberate: "someone signed this, but not a key this repository lists" and "this

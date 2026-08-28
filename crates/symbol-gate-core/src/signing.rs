@@ -296,9 +296,9 @@ impl TrustedKeys {
     /// shorter than its author believes is a security hole.
     ///
     /// The operator named this path, so the result is [`TrustSource::Named`].
-    /// Naming a path is not the same as the path being outside the repository
-    /// under review — `verify` still checks that, because `--trusted-key
-    /// .symbol-gate/reviewer.pub` is a mistake anyone can make.
+    /// Any readable path is accepted, including one inside the repository under
+    /// review: `--trusted-key .symbol-gate/trusted_keys` names a key committed
+    /// alongside the code, and that is a supported way to run `verify`.
     pub fn from_path(path: &Path) -> Result<TrustedKeys> {
         let bytes = crate::store::read_file(path)?;
         parse_trusted_keys(&bytes, path, TrustSource::Named { path: path.to_path_buf() })
@@ -387,73 +387,10 @@ impl TrustedKeys {
         .with_detail(ErrorDetail::File(path.display().to_string())))
     }
 
-    /// Refuse a trust source that resolves inside the repository under review.
-    ///
-    /// A repository that can supply the key its own approval is checked against
-    /// is not audited: an agent with write access would generate a keypair, drop
-    /// the public half in the tree, sign whatever surface it liked, and every
-    /// check would pass. It does not matter whether the repository *names* the
-    /// key — pointing at a directory the repository controls is the same
-    /// circularity one level up, which is exactly what a relocated
-    /// `SYMBOL_GATE_HOME` does.
-    ///
-    /// Both sides are canonicalized before comparison. A textual check would walk
-    /// straight past a symlink from outside the repository to a file inside it,
-    /// and would also disagree with itself when the repository root is reached
-    /// through a symlink (`/var` against `/private/var` on macOS). A path that
-    /// cannot be resolved is an error, never a pass: "I could not tell" and "it
-    /// is outside" are different answers and only one of them is safe.
-    pub fn ensure_outside_repository(&self, repository_root: &Path) -> Result<()> {
-        let Some(path) = self.source.path() else {
-            return Ok(());
-        };
-        let resolved = resolve_for_containment(path)?;
-        let root = resolve_for_containment(repository_root)?;
-        if !resolved.starts_with(&root) {
-            return Ok(());
-        }
-        Err(Error::new(
-            ErrorCode::TrustedKeyMissing,
-            format!(
-                "the trusted key source {} resolves to {}, inside the repository under review at \
-                 {}. A key inside the repository under review carries no authority, because the \
-                 repository controls it: it could generate its own keypair, put the public half \
-                 there, and approve itself. Name a key outside the repository with \
-                 `--trusted-key <path>`.",
-                path.display(),
-                resolved.display(),
-                root.display()
-            ),
-        )
-        .with_detail(ErrorDetail::File(path.display().to_string()))
-        .with_detail(ErrorDetail::Note(format!("resolved to {}", resolved.display()))))
-    }
-
     /// Whether any key is present.
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
-}
-
-/// Resolve a path for a containment decision, failing rather than guessing.
-///
-/// Symlinks and `..` must be gone before the comparison, so this is a real
-/// `canonicalize` and not a lexical cleanup. A path that does not exist, or that
-/// cannot be resolved for any other reason, produces
-/// [`ErrorCode::TrustedKeyMissing`] — never a silent "assume it is outside".
-fn resolve_for_containment(path: &Path) -> Result<PathBuf> {
-    path.canonicalize().map_err(|e| {
-        Error::new(
-            ErrorCode::TrustedKeyMissing,
-            format!(
-                "cannot resolve {} to decide whether it lies inside the repository under review: \
-                 {e}",
-                path.display()
-            ),
-        )
-        .with_detail(ErrorDetail::File(path.display().to_string()))
-        .with_source(e)
-    })
 }
 
 /// Parse a trusted-key document: one Nostr public key per line.
@@ -742,27 +679,34 @@ mod tests {
         assert_eq!(TrustedKeys::from_path(&path).unwrap_err().code, ErrorCode::TrustedKeyMissing);
     }
 
+    /// Where the file sits does not change what loading it produces: a key
+    /// committed inside the repository is a named trust source like any other.
     #[test]
-    fn a_trust_source_inside_the_repository_carries_no_authority() {
+    fn a_trust_source_inside_the_repository_loads_like_any_other() {
         let repo = tempfile::tempdir().unwrap();
         let k = key(17);
         let public = PublicKey::from_bytes(&k.verifying_key().to_bytes()).unwrap();
         let path = write_keys(repo.path(), "keys", &format!("{}\n", public.to_npub()));
         let keys = TrustedKeys::from_path(&path).unwrap();
-        let err = keys.ensure_outside_repository(repo.path()).unwrap_err();
-        assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
-        assert!(err.message.contains("no authority"), "{}", err.message);
+        assert_eq!(keys.keys.len(), 1);
+        assert_eq!(keys.keys[0].key, public);
+        assert!(keys.source.is_named());
+        assert_eq!(keys.source.path(), Some(path.as_path()));
     }
 
+    /// The same file one directory up loads identically, which is the point:
+    /// nothing in loading depends on containment.
     #[test]
-    fn a_trust_source_outside_the_repository_is_accepted() {
-        let repo = tempfile::tempdir().unwrap();
+    fn a_trust_source_outside_the_repository_loads_the_same_way() {
         let elsewhere = tempfile::tempdir().unwrap();
         let k = key(19);
         let public = PublicKey::from_bytes(&k.verifying_key().to_bytes()).unwrap();
         let path = write_keys(elsewhere.path(), "keys", &format!("{}\n", public.to_npub()));
         let keys = TrustedKeys::from_path(&path).unwrap();
-        assert!(keys.ensure_outside_repository(repo.path()).is_ok());
+        assert_eq!(keys.keys.len(), 1);
+        assert_eq!(keys.keys[0].key, public);
+        assert!(keys.source.is_named());
+        assert_eq!(keys.source.path(), Some(path.as_path()));
     }
 
     #[test]

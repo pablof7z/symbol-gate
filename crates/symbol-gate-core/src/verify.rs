@@ -124,18 +124,19 @@ impl UnapprovedReason {
 /// `.symbol-gate/policy.toml` or any other repository file: the repository is
 /// exactly what is under review, so anything it names about trust is worthless.
 ///
-/// Two further conditions on `trusted` are enforced here rather than left to the
-/// loader, so that no caller can reach this function having skipped them:
+/// One further condition on `trusted` is enforced here rather than left to the
+/// loader, so that no caller can reach this function having skipped it: the
+/// trust source must have been **named by the operator**, never picked up by
+/// default from the user-local store — see
+/// [`crate::signing::TrustedKeys::from_user_store`].
 ///
-/// * the trust source must have been **named by the operator**, never picked up
-///   by default from the user-local store — see
-///   [`crate::signing::TrustedKeys::from_user_store`]; and
-/// * the trust source must resolve **outside the repository under review** — see
-///   [`crate::signing::TrustedKeys::ensure_outside_repository`].
+/// It is checked before the policy is read and long before any extractor runs,
+/// so a repository can never spend our time, or run its own code, on evidence we
+/// would have had no authority to believe.
 ///
-/// Both are checked before the policy is read and long before any extractor
-/// runs, so a repository can never spend our time, or run its own code, on
-/// evidence we would have had no authority to believe.
+/// Where the named file lives is not constrained. A key committed inside the
+/// repository under review — `--trusted-key .symbol-gate/trusted_keys` — is
+/// accepted like any other.
 ///
 /// # What this does not defend against
 ///
@@ -172,13 +173,6 @@ pub fn verify(paths: &RepoPaths, trusted: &TrustedKeys) -> Result<VerificationOu
     //     user-local store would let a repository that was merely *scanned* once
     //     append its own key there and be believed forever after.
     trusted.ensure_named()?;
-
-    // 1b. And that source must not live inside the repository under review.
-    //     Naming a path is not the same as the path being outside our subject:
-    //     `--trusted-key .symbol-gate/reviewer.pub`, or a SYMBOL_GATE_HOME
-    //     relocated into the checkout, are both the repository choosing its own
-    //     auditor. Checked before the policy is read, so it costs nothing.
-    trusted.ensure_outside_repository(&paths.root)?;
 
     // 2. Policy. Absence is "not initialized", not an unclassified I/O failure.
     let policy_path = paths.policy();
@@ -413,22 +407,17 @@ fn unapproved_error(
 /// caller should prefer — refuses rather than picking a trust root on the
 /// operator's behalf.
 ///
-/// Every source is checked against `paths` before it is returned, so a key file
-/// inside the repository under review is refused here as well as in [`verify`].
+/// The source must be named, which is checked here as well as in [`verify`].
+/// Where the named file sits is not: a `trusted_keys` file committed inside the
+/// repository under review loads like one anywhere else.
 ///
 /// # Trust boundary
 ///
-/// Repository *files* are never consulted: there is deliberately no policy field
+/// Repository *files* are never consulted on their own: there is no policy field
 /// or convention by which `.symbol-gate/` can name the key that will be used to
-/// check it. That alone is not enough, because a repository does not have to
-/// name the key — it can name, or relocate, the *directory the key is read
-/// from*. `SYMBOL_GATE_HOME` is an ordinary environment variable, and whoever
-/// writes the CI configuration sets it; a checkout can carry its own
-/// `trusted_keys` and point Symbol Gate at it without ever mentioning a key.
-/// So the containment check is on the resolved path, not on where the path came
-/// from. A repository that could choose its own auditor is not audited.
+/// check it. The operator names the key on the invocation, and that path may
+/// point into the checkout if that is what the operator meant.
 pub fn load_trusted_keys(
-    paths: &RepoPaths,
     explicit: Option<&Path>,
     user: &UserPaths,
     use_user_store: bool,
@@ -485,7 +474,6 @@ pub fn load_trusted_keys(
         ));
     }
     keys.ensure_named()?;
-    keys.ensure_outside_repository(&paths.root)?;
     Ok(keys)
 }
 

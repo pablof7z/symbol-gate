@@ -196,7 +196,7 @@ impl Fixture {
     }
 
     /// The reviewer's key, loaded the way production loads one: from a file an
-    /// operator named, outside the repository under review.
+    /// operator named on the invocation.
     fn trusted(&self) -> TrustedKeys {
         TrustedKeys::from_path(&self.tools.path().join("trusted_keys")).expect("a hex key parses")
     }
@@ -527,17 +527,19 @@ fn an_edited_policy_is_no_longer_signed() {
     assert_eq!(err.code, ErrorCode::PolicyChanged);
 }
 
-/// A trust source inside the repository is the repository choosing its own
-/// auditor, and is refused before anything is read.
+/// The trusted key may be committed alongside the code it approves: a
+/// `trusted_keys` file inside the repository verifies exactly as one outside it.
 #[test]
-fn a_trust_source_inside_the_repository_is_refused() {
+fn a_trust_source_inside_the_repository_verifies() {
     let fixture = Fixture::new(one_struct());
+    let signed = fixture.sign();
+
     let inside = fixture.paths.base().join("trusted_keys");
     write_file(&inside, &format!("{}\n", fixture.reviewer.hex()));
 
     let keys = TrustedKeys::from_path(&inside).expect("parses");
-    let err = verify(&fixture.paths, &keys).unwrap_err();
-    assert_eq!(err.code, ErrorCode::TrustedKeyMissing);
+    let outcome = verify(&fixture.paths, &keys).expect("verifies against a key in the repository");
+    assert_eq!(outcome.approved, signed.symbols);
 }
 
 // ---------------------------------------------------------------------------

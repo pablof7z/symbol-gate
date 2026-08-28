@@ -130,9 +130,10 @@ No backend, no account system, no database, no background process, and no requir
 network access. `verify` works on a laptop with the network unplugged.
 
 Everything Symbol Gate needs is the working tree, the policy, the evidence in
-`.symbol-gate/approved/`, and a public key from outside the repository. That is the
-whole input set, and it is why the same check produces the same result in CI, on a
-reviewer's machine, and in an audit three years from now.
+`.symbol-gate/approved/`, and a trusted public key. That key may live anywhere the
+reviewer can read, including inside the checkout. That is the whole input set, and
+it is why the same check produces the same result in CI, on a reviewer's machine,
+and in an audit three years from now.
 
 ## No GitHub identity dependency
 

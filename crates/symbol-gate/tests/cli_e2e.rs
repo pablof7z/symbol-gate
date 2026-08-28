@@ -292,9 +292,8 @@ impl Repo {
 
     /// The reproducible test signer and the public key that accepts it.
     ///
-    /// Returns the signer command and a trusted-key file **outside** the
-    /// repository, since a key inside it carries no authority. No external tool
-    /// and no randomness, so these tests never skip.
+    /// Returns the signer command and a trusted-key file beside the repository.
+    /// No external tool and no randomness, so these tests never skip.
     fn keypair(&self, name: &str) -> Option<(PathBuf, PathBuf)> {
         let signer = test_signer_binary();
         if !signer.is_file() {
@@ -675,18 +674,21 @@ fn verification_works_from_a_copy_with_nothing_but_the_files_and_a_key() {
     );
 }
 
+/// The trusted key may be committed alongside the code: `--trusted-key
+/// .symbol-gate/trusted_keys` names a file in the checkout and verifies.
 #[test]
-fn a_trusted_key_inside_the_repository_carries_no_authority() {
+fn a_trusted_key_inside_the_repository_is_accepted() {
     let repo = Repo::new();
     let Some((private, public)) = repo.keypair("id") else { return };
     repo.sign_everything(&private);
 
     // The same key, moved inside the repository the reviewer is checking.
-    let inside = repo.root().join(".symbol-gate/reviewer.npub");
+    let inside = repo.root().join(".symbol-gate/trusted_keys");
     write_file(&inside, &std::fs::read_to_string(&public).expect("read key"));
 
-    let run = repo.run(&["--json", "verify", "--trusted-key", &inside.display().to_string()]);
-    assert_eq!(run.error_code(), "trusted_key_missing", "{}", run.describe());
+    repo.run(&["--json", "verify", "--trusted-key", &inside.display().to_string()])
+        .expect_ok()
+        .result();
 }
 
 // ---------------------------------------------------------------------------

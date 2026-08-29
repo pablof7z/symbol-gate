@@ -291,7 +291,7 @@ describe("reading the pull request", () => {
     expect(screen.queryByTestId("nothing-unsigned")).toBeNull();
     const blocked = screen.getByTestId("sign-blocked").textContent ?? "";
     expect(blocked).toContain("400");
-    expect(blocked).toContain("symbol-gate serve");
+    expect(blocked).toContain("whole-surface link");
   });
 
   it("mentions a comment that describes a different commit than the link", async () => {

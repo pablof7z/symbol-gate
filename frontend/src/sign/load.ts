@@ -14,11 +14,11 @@
  */
 
 import type { Fetcher } from "@/api/github";
-import { pullRequestComments, pullRequestsForCommit } from "@/api/github";
+import { pullRequestComments, pullRequestsForCommit, repositoryFile } from "@/api/github";
 
 import type { Locator } from "./locator";
 import type { UnsignedPayload } from "./payload";
-import { newestMarkedComment, readPayload } from "./payload";
+import { newestMarkedComment, readPayload, readPayloadJson } from "./payload";
 
 /** What one load attempt produced. */
 export type LoadResult =
@@ -45,7 +45,15 @@ export type LoadResult =
  * `fetcher` is injectable so tests never reach the network; nothing in the
  * application passes it.
  */
-export async function loadUnsigned(locator: Locator, fetcher?: Fetcher): Promise<LoadResult> {
+export async function loadUnsigned(
+  locator: Locator,
+  fetcher?: Fetcher,
+  token?: string | null,
+): Promise<LoadResult> {
+  if (locator.file !== null) {
+    return loadFromFile(locator, locator.file, fetcher, token);
+  }
+
   let pullRequest = locator.pullRequest;
 
   if (pullRequest === null) {
@@ -70,4 +78,34 @@ export async function loadUnsigned(locator: Locator, fetcher?: Fetcher): Promise
     return { kind: "unreadable", message: result.message, pullRequest };
   }
   return { kind: "ready", payload: result.payload, pullRequest, commentId: comment.id };
+}
+
+/**
+ * Read the payload out of a file committed at the reviewed commit.
+ *
+ * The whole-repository shape. There is no pull request to consult and no
+ * comment to find, so a failure here is about the file: it is absent at that
+ * commit, or it is not the payload. Neither is a rate limit and neither is
+ * reported as one.
+ */
+async function loadFromFile(
+  locator: Locator,
+  file: string,
+  fetcher?: Fetcher,
+  token?: string | null,
+): Promise<LoadResult> {
+  const contents = await repositoryFile(
+    locator.repository,
+    locator.commit,
+    file,
+    fetcher,
+    token,
+  );
+  if (contents.kind !== "ok") return contents;
+
+  const result = readPayloadJson(contents.value, file);
+  if (result.kind === "unreadable") {
+    return { kind: "unreadable", message: result.message, pullRequest: 0 };
+  }
+  return { kind: "ready", payload: result.payload, pullRequest: 0, commentId: 0 };
 }

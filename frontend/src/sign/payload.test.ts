@@ -379,7 +379,7 @@ describe("what it refuses", () => {
   it("refuses a truncated payload, and says how many did not fit", () => {
     const message = refusal(comment(payload({ unsigned: [], total: 400, complete: false })));
     expect(message).toContain("400");
-    expect(message).toContain("symbol-gate serve");
+    expect(message).toContain("whole-surface link");
   });
 
   it("refuses a payload that does not say how many are unsigned", () => {

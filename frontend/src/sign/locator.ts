@@ -5,6 +5,13 @@
  * `https://sign.f7z.io/?repo=<repo-url>&commit=<sha>`, and an optional
  * `&pr=<number>` names the pull request directly.
  *
+ * `&file=<path>` switches where the payload comes from. Without it the page
+ * reads the sticky pull request comment, which is the right shape for a change:
+ * a handful of declarations, quoted where they are being discussed. With it the
+ * page reads a file committed at that commit, which is the only shape that works
+ * for a repository signing its whole surface -- that payload is measured in
+ * hundreds of kilobytes and no comment holds it.
+ *
  * `pr` is worth having. Without it the page must ask GitHub which pull requests
  * a commit belongs to before it can read any comment, and that is one request
  * out of an hourly budget of about sixty for the whole IP address. With it,
@@ -22,6 +29,12 @@ export interface Locator {
   commit: string;
   /** The pull request, when the link named one; `null` means look it up. */
   pullRequest: number | null;
+  /**
+   * The committed payload file to read, when the link named one.
+   *
+   * `null` means read the pull request comment instead.
+   */
+  file: string | null;
 }
 
 /** What reading the query string produced. */
@@ -76,7 +89,24 @@ export function readLocator(search: string): LocatorResult {
     pullRequest = parsed;
   }
 
-  return { kind: "locator", locator: { repository, commit: sha, pullRequest } };
+  const rawFile = params.get("file");
+  let file: string | null = null;
+  if (rawFile !== null && rawFile.trim() !== "") {
+    const candidate = rawFile.trim();
+    // A repository-relative path and nothing else. This is not a security
+    // control -- the contents API resolves paths inside one repository and
+    // cannot be walked out of -- it is so that a mistyped link says which part
+    // is wrong instead of reporting that GitHub has no such file.
+    if (candidate.startsWith("/") || candidate.split("/").includes("..")) {
+      return {
+        kind: "invalid",
+        message: "This link's file is not a path inside the repository.",
+      };
+    }
+    file = candidate;
+  }
+
+  return { kind: "locator", locator: { repository, commit: sha, pullRequest, file } };
 }
 
 /**

@@ -21,6 +21,7 @@ describe("readLocator", () => {
         repository: { owner: "acme", repo: "widgets" },
         commit: SHA,
         pullRequest: null,
+        file: null,
       },
     });
   });

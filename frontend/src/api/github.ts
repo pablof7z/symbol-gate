@@ -219,18 +219,81 @@ interface RawResponse {
  * deliberate: this page reads public data and has no reason to tell GitHub who
  * is reading it or which page they came from.
  */
+/**
+ * Read one file out of a repository at an exact commit.
+ *
+ * The pull request comment carries a payload inline, which caps it at what one
+ * comment holds. A repository signing its whole surface for the first time is
+ * far past that -- fava's is 203 KB against a comment's practical 60 KB -- so
+ * the payload lives in a file and this reads it.
+ *
+ * Pinned to a commit, never a branch: the reviewer signs declaration text, and
+ * a branch name would let the bytes change between the page rendering them and
+ * the reviewer pressing sign.
+ *
+ * `token` is optional and only needed for a private repository. It is never
+ * persisted by this module and never reaches any origin but `api.github.com`.
+ */
+export async function repositoryFile(
+  repo: RepoRef,
+  commit: string,
+  path: string,
+  fetcher: Fetcher = fetch,
+  token?: string | null,
+): Promise<GithubOutcome<string>> {
+  const encoded = path.split("/").map(encodeURIComponent).join("/");
+  const url = `${API_ORIGIN}/repos/${repo.owner}/${repo.repo}/contents/${encoded}?ref=${encodeURIComponent(commit)}`;
+  const outcome = await request(url, fetcher, `${path} at ${commit.slice(0, 12)}`, token);
+  if (outcome.kind !== "ok") return outcome;
+
+  const body = outcome.value.body;
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { kind: "unusable", message: "GitHub's answer was not a file." };
+  }
+  const record = body as Record<string, unknown>;
+  const content = record["content"];
+  const encoding = record["encoding"];
+  if (typeof content !== "string" || encoding !== "base64") {
+    // A directory, a submodule, or a file past the size the contents API will
+    // inline. Each is a different mistake in the link, and none is a failure to
+    // reach GitHub.
+    return {
+      kind: "unusable",
+      message: `${path} is not a file this page can read at that commit.`,
+    };
+  }
+
+  try {
+    // `atob` yields one character per byte; the payload is UTF-8, so the bytes
+    // have to be decoded as such or every non-ASCII declaration is corrupted.
+    const binary = atob(content.replace(/\s/g, ""));
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    return { kind: "ok", value: new TextDecoder().decode(bytes) };
+  } catch {
+    return { kind: "unusable", message: `${path} could not be decoded.` };
+  }
+}
+
 async function request(
   url: string,
   fetcher: Fetcher,
   what: string,
+  token?: string | null,
 ): Promise<GithubOutcome<RawResponse>> {
+  // `Authorization` is not CORS-safelisted, so sending one costs a preflight.
+  // That is why a token is opt-in: without one the page keeps the single-request
+  // read it was built around, and a reviewer only pays the extra round trip when
+  // the repository cannot be read without it.
+  const headers: Record<string, string> = { Accept: "application/vnd.github+json" };
+  if (token !== undefined && token !== null && token !== "") {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
   let response: Response;
   try {
     response = await fetcher(url, {
       method: "GET",
-      // Only CORS-safelisted headers, so the browser sends no preflight and one
-      // read costs one request out of the sixty.
-      headers: { Accept: "application/vnd.github+json" },
+      headers,
       credentials: "omit",
       referrerPolicy: "no-referrer",
       mode: "cors",

@@ -116,15 +116,30 @@ export function readPayload(body: string): PayloadResult {
       message: "The comment carries the Symbol Gate marker but no symbol-gate JSON block.",
     };
   }
+  return readPayloadJson(block, "comment's symbol-gate block");
+}
 
+/**
+ * Read a payload from the JSON itself, wherever it came from.
+ *
+ * A pull request comment carries this JSON in a fenced block; a repository too
+ * large for one comment carries the same JSON in a file. The bytes are
+ * identical and so is every check applied to them, because a payload decides
+ * nothing either way: `symbol-gate verify` re-renders each declaration from
+ * source, so a payload that misstates one produces a signature matching no
+ * declaration and the gate stays red.
+ *
+ * `source` names where the JSON came from, for messages a reader has to act on.
+ */
+export function readPayloadJson(text: string, source: string): PayloadResult {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(block);
+    parsed = JSON.parse(text);
   } catch {
-    return { kind: "unreadable", message: "The comment's symbol-gate block is not valid JSON." };
+    return { kind: "unreadable", message: `The ${source} is not valid JSON.` };
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return { kind: "unreadable", message: "The comment's symbol-gate block is not a JSON object." };
+    return { kind: "unreadable", message: `The ${source} is not a JSON object.` };
   }
   const record = parsed as Record<string, unknown>;
 
@@ -156,26 +171,26 @@ export function readPayload(body: string): PayloadResult {
   if (typeof total !== "number" || !Number.isInteger(total) || total < 0) {
     return {
       kind: "unreadable",
-      message: "The comment's symbol-gate block does not say how many declarations are unsigned.",
+      message: `The ${source} does not say how many declarations are unsigned.`,
     };
   }
   if (!complete) {
     return {
       kind: "unreadable",
-      message: `This pull request has ${total} unsigned declarations, too many for one GitHub comment to carry. Review them with symbol-gate serve in a checkout.`,
+      message: `This payload says ${total} declarations are unsigned and carries none of them, because more than a comment holds. Sign them from the whole-surface link, which reads the committed payload file instead.`,
     };
   }
 
   const entries = record["unsigned"];
   if (!Array.isArray(entries)) {
-    return { kind: "unreadable", message: "The comment's symbol-gate block lists no declarations." };
+    return { kind: "unreadable", message: `The ${source} lists no declarations.` };
   }
   if (entries.length !== total) {
     // A complete payload counts what it carries. A disagreement means somebody
     // edited one of the two, and there is no way to tell which.
     return {
       kind: "unreadable",
-      message: `The comment says ${total} declarations are unsigned and lists ${entries.length}.`,
+      message: `The ${source} says ${total} declarations are unsigned and lists ${entries.length}.`,
     };
   }
 

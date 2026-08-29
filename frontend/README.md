@@ -20,8 +20,6 @@ npm run build      # production bundle into ./dist
 npm run preview    # serve ./dist locally
 npm run e2e        # tsc over e2e/, then Playwright against the built bundle
 
-npm run dev:sign   # the hosted signing page, on http://127.0.0.1:5175
-npm run build:sign # the hosted signing page into ./dist-sign
 ```
 
 `npm run e2e` serves `dist/` from its own loopback origin, so run
@@ -30,84 +28,6 @@ server.
 
 There is **no Node.js requirement at runtime**. Node exists only to produce
 `dist/`.
-
-## The hosted signing page — a second entry point
-
-`sign/index.html` + `src/sign/**` + `vite.sign.config.ts` build a **separate**
-static page into `dist-sign/`. It is the pull request case: a reviewer looking
-at somebody else's branch, on a machine with no checkout. It reads the
-workflow's sticky comment through GitHub's public API, shows each unsigned
-declaration, and signs with the same `src/api/nostr.ts` boundary the review app
-uses.
-
-    https://sign.f7z.io/?repo=<repo-url>&commit=<sha>[&pr=<number>]
-
-**It is not a route in the review app, and must not become one.** The review
-app's Content Security Policy is `connect-src 'self'`, sent as a real header by
-the local Rust process; this page must reach `https://api.github.com`. Sharing
-one bundle would mean widening the local app's policy for a page the local app
-never serves. Beyond that, every path in the review app assumes a local server —
-the versioned API, the session store, the event stream, the write endpoints —
-and none of it exists here. `dist/` is embedded into the `symbol-gate` binary
-and hashed by the Rust build; `dist-sign/` is deployed to a static host and
-stays out of it.
-
-What holds across both:
-
-- **The private key never leaves the extension.** `src/api/nostr.ts` is the only
-  NIP-07 boundary and there is no second one.
-- **The declaration renders in a `<pre>`** and reaches the extension byte for
-  byte. Re-serializing it would sign different bytes.
-- **Nothing says approved or verified.** A signature here is not even stored:
-  the page has no server, so it hands the reviewer the event file to commit.
-- **No remote assets.** The one origin is `api.github.com`, in `connect-src`.
-
-Two things are specific to it:
-
-- **Everything it reads is untrusted, on purpose.** A sticky comment is text
-  anyone with write access can edit. `symbol-gate verify` re-derives every
-  declaration from the source and compares byte for byte against a key named
-  outside the repository, so a signature over doctored text matches no
-  declaration and the gate stays red. The page says this in one line
-  (`UNTRUSTED_NOTE`); it is not a banner and not a dialog, because it is the
-  design rather than an alarm.
-- **Requests are scarce.** GitHub's unauthenticated API allows roughly sixty an
-  hour for the whole IP address. A load costs two requests, or one when the link
-  carries `&pr=`. **Nothing retries** — when the budget is spent the page says
-  so, says when GitHub said it returns, and waits for the reviewer to press
-  `Try again`.
-
-The comment format is shared with
-`.github/scripts/symbol-gate-pr-comment.sh`, which owns the emitting side.
-`src/sign/payload.ts` is the whole reader, and three of its rules exist because
-getting them wrong would report a clean pull request that is not clean:
-
-- **`complete: false` is refused, not read as an empty list.** The emitter drops
-  the declaration list to fit GitHub's 65536-character comment limit, so
-  `unsigned: []` means either "nothing to sign" or "four hundred things to sign,
-  none of which fit". `complete` is the only thing separating them, and a
-  payload without it is refused rather than guessed at.
-- **`policy_signed: false` is stated and does not block.** `verify` refuses
-  before running an extractor without a trusted signature over the current
-  policy, and that policy event's content is the canonical policy projection —
-  which the comment does not carry, so this page cannot offer to sign it. The
-  declarations stay signable because those signatures keep counting once
-  somebody signs the policy with `symbol-gate serve`.
-- **The `symbol` field goes on the event's tag verbatim.** It is
-  `symbol_path()` output (`symbol_gate_core::workspace::SymbolDeclaration`), not
-  the internal `SymbolKey`. Nothing here reconstructs it from a shape.
-- **The payload is the _last_ fenced `symbol-gate` block, never the first.** The
-  comment quotes declaration text verbatim, so a declaration whose doc comment
-  contains a line looking like the fence opener plants a decoy payload above the
-  real one — from the source of the pull request under review, with no comment
-  editing at all. Fence nesting handles a decoy inside a prose fence; a
-  declaration carrying the prose fence's own closing run escapes it, and reading
-  the last block is what catches that. The emitter guarantees the payload is
-  last, inside `<details>`, with only a `<sub>` disclaimer after it.
-
-An absent comment never means "nothing to sign": a pull request from a fork gets
-a read-only token and no comment at all, and a run whose `review list` failed
-posts none either.
 
 ## How the bundle reaches the Rust binary
 

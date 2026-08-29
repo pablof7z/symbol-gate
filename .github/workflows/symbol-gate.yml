@@ -22,10 +22,6 @@ on:
 
 permissions:
   contents: read
-  # For the pull request comment below, which names what has no signature yet.
-  # Nothing else here talks to the GitHub API, and the comment is not evidence,
-  # so this grants writing comments and nothing more.
-  pull-requests: write
 
 jobs:
   verify:
@@ -53,32 +49,3 @@ jobs:
 
       - name: Verify the signed surface
         run: '"$RUNNER_TEMP/tools/bin/symbol-gate" verify'
-
-      # Name the declarations that have no signature yet, in one comment on the
-      # pull request, so the reviewer sees the exact text they would be signing
-      # without leaving the page.
-      #
-      # The comment is a convenience, not a security boundary, and that is what
-      # makes it cheap: anyone can edit it, and editing it accomplishes nothing.
-      # `verify` re-derives every declaration from source and checks signatures
-      # against what it derived, so a signature produced from doctored comment
-      # text covers a declaration that does not exist and the check stays red.
-      # Nothing downstream ever reads this comment back.
-      #
-      # It runs whether or not `verify` passed, because failing is exactly when
-      # the list is wanted — `!cancelled()` rather than `always()`, so a
-      # cancelled run does not stop to write a comment nobody asked for.
-      - name: Name the unsigned declarations on the pull request
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        env:
-          SG: ${{ runner.temp }}/tools/bin/symbol-gate
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          # The head commit, not GITHUB_SHA: on a pull request that is the
-          # ephemeral merge commit, and the signing page has to resolve the
-          # commit whose declarations these are.
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
-        run: .github/scripts/symbol-gate-pr-comment.sh

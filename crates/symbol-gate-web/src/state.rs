@@ -26,8 +26,11 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Serialize;
+use symbol_gate_core::signing::TrustedKeys;
+use symbol_gate_core::store::RepoPaths;
 use symbol_gate_core::{Error, ErrorCode, Result};
 
+use crate::auth::{self, Login, Sessions};
 use crate::engine::{Engine, EngineSnapshot, RepositoryIdentity};
 use crate::http::{
     Event, EventSink, Handler, Method, Outcome, Request, Response, Server,
@@ -47,6 +50,15 @@ const API_VERSION_PARAM: &str = "api";
 
 /// The one route that may present the API version by query rather than header.
 const EVENTS_PATH: &str = "/api/v1/events";
+
+/// The login route, which never requires a token — it is how one is obtained.
+const AUTH_PATH: &str = "/api/v1/auth";
+
+/// The query parameter the event stream carries its session token in.
+///
+/// `EventSource` cannot set an `Authorization` header, so the one long-lived
+/// read states its token here instead, the same exception the version makes.
+const AUTH_TOKEN_PARAM: &str = "token";
 
 /// The path namespace the guards apply to.
 const API_PREFIX: &str = "/api";
@@ -346,17 +358,41 @@ pub struct ServerState {
     /// Always taken before `cache`, never after; `cache` is held only long
     /// enough to read or replace an `Arc`.
     refresh: Mutex<()>,
+    /// The keys a login is checked against — the repository's own trusted keys.
+    trusted: TrustedKeys,
+    /// The live bearer tokens issued since this process started.
+    sessions: Sessions,
+    /// Whether a request must carry a session token.
+    ///
+    /// True when the repository names any trusted key: a login is possible, so
+    /// it is required. False when it names none, where requiring a login nobody
+    /// could pass would lock the repository shut — that repository has no signing
+    /// configured yet and is served the way the loopback tool always was.
+    auth_required: bool,
 }
 
 impl ServerState {
     /// Assemble the state for one review process.
-    fn new(engine: Box<dyn Engine>, events: EventSink) -> ServerState {
+    fn new(engine: Box<dyn Engine>, events: EventSink, trusted: TrustedKeys) -> ServerState {
+        let auth_required = !trusted.is_empty();
         ServerState {
             engine,
             events,
             cache: Mutex::new(None),
             refresh: Mutex::new(()),
+            trusted,
+            sessions: Sessions::new(),
+            auth_required,
         }
+    }
+
+    /// Turn a signed NIP-98 login event into a session token.
+    ///
+    /// The one place a request becomes a session. The method is `POST` because
+    /// that is what the login request is; a token minted here does not authorise
+    /// any other method by itself — the guard only asks that a token be live.
+    pub fn login(&self, event: &symbol_gate_core::nostr::Event) -> Result<Login> {
+        auth::login(event, "POST", auth::now_secs(), &self.trusted, &self.sessions)
     }
 
     /// The engine every route reads and writes the repository through.
@@ -450,12 +486,36 @@ impl ServerState {
 
     /// Reject a request that may not reach a route, or `None` to let it through.
     ///
-    /// The only guard left is the protocol version: there is no request-level
-    /// auth and no `Origin` check, by product decision — loopback binding is
-    /// this server's entire access-control story. See `docs/REVIEW-API.md` §
-    /// Transport.
+    /// Two guards: the protocol version, then — for a repository that names any
+    /// trusted key — a live session token. The `Origin` check is deliberately
+    /// still absent; a bearer token a page cannot read cross-origin is the
+    /// access-control story now, in place of the loopback bind.
     fn guard(&self, request: &Request) -> Option<Response> {
-        self.check_version(request)
+        self.check_version(request).or_else(|| self.check_auth(request))
+    }
+
+    /// Require a live session token for a repository that has trusted keys.
+    ///
+    /// The login route is exempt: it is how a token is obtained, so it cannot
+    /// require one. The event stream reads its token from the query, not a
+    /// header, for the same reason `check_version` does — `EventSource` cannot
+    /// set request headers.
+    fn check_auth(&self, request: &Request) -> Option<Response> {
+        if !self.auth_required || request.path == AUTH_PATH {
+            return None;
+        }
+        let token = if is_event_stream(request) {
+            request.query_param(AUTH_TOKEN_PARAM)
+        } else {
+            auth::bearer(request.header("authorization"))
+        };
+        match token.and_then(|token| self.sessions.resolve(token, auth::now_secs())) {
+            Some(_) => None,
+            None => Some(web_error(
+                WebErrorCode::Unauthorized,
+                "sign in with a key in this repository's trusted_keys to open it",
+            )),
+        }
     }
 
     /// A version other than this build's is a hard failure, never a degradation.
@@ -666,8 +726,17 @@ impl ReviewServer {
         // ephemeral port the kernel chose, the URL must name the port that is
         // actually bound.
         let url = format!("{}/", server.origin());
-        let state =
-            Arc::new(ServerState::new(engine, EventSink::with_max_streams(max_streams)));
+        // The keys a login is checked against are the repository's own
+        // trusted_keys. A repository that names none has no login to require, so
+        // an empty set — including one from a repository whose file is absent —
+        // simply leaves the server open, as the loopback tool has always been.
+        let trusted = TrustedKeys::from_repository(&RepoPaths::new(&options.repo_root))
+            .unwrap_or_else(|_| TrustedKeys { keys: Vec::new() });
+        let state = Arc::new(ServerState::new(
+            engine,
+            EventSink::with_max_streams(max_streams),
+            trusted,
+        ));
 
         if announce {
             // stdout, alone on its line and with nothing beside it: this is how

@@ -30,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod auth;
 pub mod assets;
 pub mod browser;
 pub mod engine;

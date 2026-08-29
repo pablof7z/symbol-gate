@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ReviewApiClient } from "@/api/client";
 import { ApiError, IncompatibleVersionError } from "@/api/errors";
+import { storeToken, storedToken } from "@/api/token";
 import type { ConnectionState, EventStreamHandlers, EventStreamSubscription } from "@/api/events";
 import { APPROVAL_KIND, SYMBOL_TAG, type SignerOutcome, type UnsignedEvent } from "@/api/nostr";
 import type {
@@ -591,5 +592,32 @@ describe("rescan", () => {
     const outcome = await store.sign("rust::mod:relay/struct:RelayUrl");
     expect(outcome).toMatchObject({ kind: "failed", reason: "nothing_to_sign" });
     expect(handed).toHaveLength(0);
+  });
+});
+
+
+describe("a server that requires a login", () => {
+  it("shows the sign-in phase and drops the stale token on 401", async () => {
+    storeToken("stale-token");
+    api.getSession.mockRejectedValue(new ApiError("unauthorized", "sign in", 401));
+
+    await started();
+
+    expect(store.getState().phase).toEqual({ kind: "unauthorized" });
+    expect(storedToken()).toBeNull();
+  });
+
+  it("recovers to ready once a token is accepted and the session refetches", async () => {
+    const view = surface();
+    api.getSession.mockRejectedValueOnce(new ApiError("unauthorized", "sign in", 401));
+    api.getSession.mockResolvedValue(readyResponse(view));
+
+    await started();
+    expect(store.getState().phase.kind).toBe("unauthorized");
+
+    storeToken("good-token");
+    await store.refresh();
+
+    expect(store.getState().phase).toEqual({ kind: "ready", session: view });
   });
 });

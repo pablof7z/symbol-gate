@@ -144,6 +144,7 @@ export type CoreErrorCode = (typeof CORE_ERROR_CODES)[number];
 export const WEB_ERROR_CODES = [
   "incompatible_version",
   "bad_request",
+  "unauthorized",
   "not_found",
   "payload_too_large",
   "internal",

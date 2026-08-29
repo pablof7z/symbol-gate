@@ -42,6 +42,7 @@ import { filterFromHiddenKinds, hiddenKindsFor, KindFilter, kindsPresent, Symbol
 
 import { BlockingState } from "./shell/BlockingState";
 import { Header } from "./shell/Header";
+import { LoginScreen } from "./shell/LoginScreen";
 import { QuestionComposer } from "./shell/QuestionComposer";
 import type { QuestionComposerHandle } from "./shell/QuestionComposer";
 import { SignButton, reportSignOutcome } from "./shell/SignButton";
@@ -81,6 +82,16 @@ export function App({ store = sessionStore }: AppProps = {}) {
         <BlockingState
           blocking={{ code: phase.error.code, message: phase.error.message, remedy: null }}
           onRetry={() => {
+            void store.refresh();
+          }}
+        />
+      );
+    case "unauthorized":
+      // The server wants a session token this browser has none for. A login
+      // with a trusted key is the whole remedy, so that is the entire screen.
+      return (
+        <LoginScreen
+          onSignedIn={() => {
             void store.refresh();
           }}
         />

@@ -87,7 +87,7 @@ const _shapeFormCount: 9 = SHAPE_FORMS.length;
 const _typeRefRoleCount: 6 = TYPE_REF_ROLES.length;
 const _detailKindCount: 5 = DETAIL_KINDS.length;
 const _coreErrorCodeCount: 18 = CORE_ERROR_CODES.length;
-const _webErrorCodeCount: 5 = WEB_ERROR_CODES.length;
+const _webErrorCodeCount: 6 = WEB_ERROR_CODES.length;
 
 // ---------------------------------------------------------------------------
 // Shapes. Absent-versus-null is asserted by construction: an omitted `?` field

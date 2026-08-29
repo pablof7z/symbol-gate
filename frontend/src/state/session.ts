@@ -35,6 +35,7 @@ import { useCallback, useDebugValue, useEffect, useSyncExternalStore } from "rea
 import { reviewApi, type ReviewApiClient } from "@/api/client";
 import { isIncompatibleVersionError, toApiError } from "@/api/errors";
 import type { ApiError } from "@/api/errors";
+import { clearToken } from "@/api/token";
 import {
   subscribeToEvents,
   type ConnectionState,
@@ -82,6 +83,11 @@ export type SessionPhase =
   | { kind: "ready"; session: SessionView }
   | { kind: "blocked"; blocking: BlockingView }
   | { kind: "fatal"; reason: FatalReason }
+  /**
+   * The server requires a session token this browser does not have. The reviewer
+   * signs in with a trusted key; nothing here is wrong that a login does not fix.
+   */
+  | { kind: "unauthorized" }
   | { kind: "unavailable"; error: ApiError };
 
 /**
@@ -340,6 +346,14 @@ export function createSessionStore(options: SessionStoreOptions = {}): SessionSt
    * reading.
    */
   const recordFailure = (error: ApiError): void => {
+    // A token the server will not accept — absent, expired, or revoked — is not
+    // a failure to report but a login to ask for. Drop the stale token so the
+    // next request does not resend it.
+    if (error.code === "unauthorized" || error.status === 401) {
+      clearToken();
+      setState({ phase: { kind: "unauthorized" }, loading: false, lastError: null });
+      return;
+    }
     if (isIncompatibleVersionError(error)) {
       setState({
         phase: { kind: "fatal", reason: { kind: "incompatible_version", message: error.message } },

@@ -92,6 +92,7 @@ fn dispatch(state: &ServerState, request: &Request, route: Route) -> Outcome {
         Route::Ask => respond(post_ask(state, request)),
         Route::Rescan => respond(post_rescan(state, request)),
         Route::Events => state.open_events(),
+        Route::Auth => respond(post_auth(state, request)),
     }
 }
 
@@ -117,6 +118,8 @@ enum Route {
     Rescan,
     /// `GET /events`
     Events,
+    /// `POST /auth`
+    Auth,
 }
 
 impl Route {
@@ -132,6 +135,7 @@ impl Route {
             "/ask" => Some(Route::Ask),
             "/rescan" => Some(Route::Rescan),
             "/events" => Some(Route::Events),
+            "/auth" => Some(Route::Auth),
             _ => None,
         }
     }
@@ -140,7 +144,7 @@ impl Route {
     fn method(self) -> Method {
         match self {
             Route::Session | Route::Events => Method::Get,
-            Route::Sign | Route::Ask | Route::Rescan => Method::Post,
+            Route::Sign | Route::Ask | Route::Rescan | Route::Auth => Method::Post,
         }
     }
 
@@ -276,6 +280,30 @@ fn post_rescan(state: &ServerState, request: &Request) -> Response {
 // ---------------------------------------------------------------------------
 
 /// Parse a JSON body, refusing one that is too large or malformed.
+/// `POST /auth` — a NIP-98 login that returns a bearer token.
+///
+/// The body is one signed NIP-98 event (kind 27235). The server checks the
+/// signature and that the key is one of the repository's trusted keys, then
+/// mints a session token. It never sees a private key: possession is proven by
+/// the signature, exactly as an approval proves it over a declaration.
+///
+/// Every failure is one 401. Telling a caller which key is untrusted, or that a
+/// login was merely stale, hands an attacker nothing, so the reason is carried
+/// as text for a real reviewer and the status stays the same.
+fn post_auth(state: &ServerState, request: &Request) -> Response {
+    if request.body.len() > MAX_JSON_BODY {
+        return web_error(WebErrorCode::PayloadTooLarge, "the login event is too large");
+    }
+    let event = match symbol_gate_core::nostr::Event::parse(&request.body) {
+        Ok(event) => event,
+        Err(_) => return web_error(WebErrorCode::BadRequest, "the login body is not a Nostr event"),
+    };
+    match state.login(&event) {
+        Ok(login) => encode(Status::Ok, &crate::wire::AuthResult::from_login(&login)),
+        Err(err) => web_error(WebErrorCode::Unauthorized, &crate::wire::sanitize_message(&err.message)),
+    }
+}
+
 fn parse_body<T: DeserializeOwned>(
     request: &Request,
     limit: usize,

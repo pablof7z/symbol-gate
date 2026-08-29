@@ -21,6 +21,7 @@
  */
 
 import { eventStreamPath } from "./client";
+import { storedToken } from "./token";
 import type { SessionEvent } from "./types";
 
 /** The `hello` event, sent immediately on connect. It carries nothing. */
@@ -75,12 +76,14 @@ export interface SubscribeOptions {
 /**
  * The event stream URL.
  *
- * A plain relative, same-origin path — there is no request-level auth to carry,
- * so there is nothing `EventSource`'s inability to set headers would otherwise
- * force into the query string.
+ * A same-origin path, plus the session token when this browser has one:
+ * `EventSource` cannot set an `Authorization` header, so the one long-lived read
+ * carries its token in the query, which the server accepts for this route alone.
  */
 function eventStreamUrl(): string {
-  return eventStreamPath();
+  const path = eventStreamPath();
+  const token = storedToken();
+  return token === null ? path : `${path}?token=${encodeURIComponent(token)}`;
 }
 
 /**

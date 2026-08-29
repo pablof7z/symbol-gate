@@ -474,6 +474,39 @@ impl SignResult {
     }
 }
 
+/// The response to `POST /auth`: a bearer token and who it belongs to.
+///
+/// The token is opaque — a random handle the server maps to a session, not a
+/// signed claim the client can read. `npub` is the key that logged in, echoed
+/// so the application can show whose session this is; `expires` is when the
+/// token stops being honoured.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthResult {
+    /// Payload schema version.
+    pub schema_version: u32,
+    /// Protocol version.
+    pub api_version: u32,
+    /// The bearer token to send as `Authorization: Bearer <token>`.
+    pub token: String,
+    /// The trusted key that logged in, as an `npub`.
+    pub npub: String,
+    /// Unix time the token stops being honoured.
+    pub expires: u64,
+}
+
+impl AuthResult {
+    /// The response for a login the server accepted.
+    pub fn from_login(login: &crate::auth::Login) -> AuthResult {
+        AuthResult {
+            schema_version: SCHEMA_VERSION,
+            api_version: API_VERSION,
+            token: login.token.clone(),
+            npub: login.pubkey.to_npub(),
+            expires: login.expires,
+        }
+    }
+}
+
 /// The body of `POST /ask`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskRequest {
@@ -522,6 +555,8 @@ pub enum WebErrorCode {
     IncompatibleVersion,
     /// Malformed JSON, a missing field, or the wrong method.
     BadRequest,
+    /// No live session token, so the request may not proceed.
+    Unauthorized,
     /// No such route, or no such symbol.
     NotFound,
     /// The request body is over the limit.
@@ -536,6 +571,7 @@ impl WebErrorCode {
         match self {
             WebErrorCode::IncompatibleVersion => "incompatible_version",
             WebErrorCode::BadRequest => "bad_request",
+            WebErrorCode::Unauthorized => "unauthorized",
             WebErrorCode::NotFound => "not_found",
             WebErrorCode::PayloadTooLarge => "payload_too_large",
             WebErrorCode::Internal => "internal",
@@ -546,6 +582,7 @@ impl WebErrorCode {
     pub fn status(self) -> u16 {
         match self {
             WebErrorCode::IncompatibleVersion | WebErrorCode::BadRequest => 400,
+            WebErrorCode::Unauthorized => 401,
             WebErrorCode::NotFound => 404,
             WebErrorCode::PayloadTooLarge => 413,
             WebErrorCode::Internal => 500,

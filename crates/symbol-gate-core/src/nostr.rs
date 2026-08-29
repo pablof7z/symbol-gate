@@ -255,7 +255,18 @@ impl Event {
                 ),
             ));
         }
+        self.verify_integrity()
+    }
 
+    /// Verify the id and signature, whatever the kind.
+    ///
+    /// This is [`check_self_consistent`](Self::check_self_consistent) without the
+    /// approval-kind gate: it proves the event is internally sound and names the
+    /// key that signed it, and says nothing about what the event is for. An
+    /// approval checks the kind before calling this; a NIP-98 HTTP-auth event
+    /// (kind 27235) checks its own kind and tags around it. Neither the id nor
+    /// the signature means anything the other does not, so both paths share this.
+    pub fn verify_integrity(&self) -> Result<PublicKey> {
         // The stored id is attacker-controlled data. Recomputing it is what
         // binds the signature to this exact content rather than to whatever
         // 32 bytes the file happens to name.

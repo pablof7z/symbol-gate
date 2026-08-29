@@ -26,6 +26,7 @@ import {
   errorFromEnvelope,
   isAbortError,
 } from "./errors";
+import { storedToken } from "./token";
 import { API_VERSION, API_VERSION_HEADER } from "./types";
 import type {
   AskRequest,
@@ -169,6 +170,13 @@ function buildInit(method: "GET" | "POST", options: RequestOptions): RequestInit
   };
   if (options.body !== undefined) {
     headers["Content-Type"] = "application/json";
+  }
+  // The session token, when this browser has signed in. A server that requires
+  // no login ignores it; one that does answers 401 without it, which the store
+  // turns into the sign-in screen.
+  const token = storedToken();
+  if (token !== null) {
+    headers["Authorization"] = `Bearer ${token}`;
   }
 
   return {

@@ -224,8 +224,11 @@ fn post_sign(state: &ServerState, request: &Request) -> Response {
 
     match state.engine().store_approvals(&events) {
         Ok(stored) => {
-            // The tree's `signed` flags have moved, so the cached view is stale.
-            let _ = state.rescan();
+            // The `signed` flags have moved, so the cached view is stale — but
+            // the declarations have not, so this reuses the current surface and
+            // re-reads only the approvals. Re-scanning here is what made a sign
+            // take as long as an extraction.
+            let _ = state.restamp_after_sign();
             state.publish_session_change(EventCategory::Signing);
             encode(Status::Ok, &SignResult::stored(stored))
         }

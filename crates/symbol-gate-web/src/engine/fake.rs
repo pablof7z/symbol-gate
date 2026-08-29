@@ -278,6 +278,14 @@ impl Engine for FakeEngine {
         Ok(state.snapshot())
     }
 
+    fn restamp(&self, _surface: &symbol_gate_core::surface::Surface) -> Result<EngineSnapshot> {
+        // The fake's surface is its own; signing updates its `signed` map, so a
+        // restamp is just another snapshot. Never scans, like the real one.
+        let state = self.lock();
+        state.check_block()?;
+        Ok(state.snapshot())
+    }
+
     fn store_approvals(&self, events: &[SignedEvent]) -> Result<usize> {
         let mut state = self.lock();
         state.check_block()?;

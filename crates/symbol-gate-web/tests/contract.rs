@@ -173,6 +173,12 @@ impl symbol_gate_web::engine::Engine for SharedEngine {
     fn rescan(&self) -> symbol_gate_core::Result<symbol_gate_web::engine::EngineSnapshot> {
         self.0.rescan()
     }
+    fn restamp(
+        &self,
+        surface: &symbol_gate_core::surface::Surface,
+    ) -> symbol_gate_core::Result<symbol_gate_web::engine::EngineSnapshot> {
+        self.0.restamp(surface)
+    }
     fn store_approvals(
         &self,
         events: &[symbol_gate_web::engine::SignedEvent],

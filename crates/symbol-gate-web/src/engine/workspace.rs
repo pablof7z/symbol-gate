@@ -9,6 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use symbol_gate_core::approval;
 use symbol_gate_core::declaration::symbol_path;
+use symbol_gate_core::surface::Surface;
 use symbol_gate_core::symbol::SymbolKey;
 use symbol_gate_core::workspace::Workspace;
 use symbol_gate_core::{Error, ErrorCode, Result};
@@ -88,21 +89,27 @@ impl WorkspaceEngine {
         result.map_err(|err| self.redactor.sanitize(err))
     }
 
-    /// Build the snapshot the browser renders from.
+    /// Build the snapshot the browser renders from, scanning the source first.
     fn capture(&self, workspace: &Workspace) -> Result<EngineSnapshot> {
         let scan = workspace.scan()?;
+        self.overlay(workspace, &scan.surface)
+    }
+
+    /// Build the snapshot from an already-scanned `surface`.
+    ///
+    /// The whole cost of a capture that is not the scan: read the stored
+    /// approvals, the questions, and the policy, then stamp each reviewable
+    /// declaration `signed` or not. Signing calls this against the surface the
+    /// last scan produced, because a new signature changes none of it.
+    fn overlay(&self, workspace: &Workspace, surface: &Surface) -> Result<EngineSnapshot> {
         let store = workspace.approvals()?;
         let index = approval::Index::load(workspace.paths())?;
         let policy_document = workspace.policy_document()?;
 
         let mut symbols = std::collections::BTreeMap::new();
-        for node in symbol_gate_core::verify::reviewable(
-            &scan.surface,
-            &workspace.policy().reviewable,
-        ) {
+        for node in symbol_gate_core::verify::reviewable(surface, &workspace.policy().reviewable) {
             let symbol = symbol_path(&node.key);
-            let declaration =
-                symbol_gate_core::declaration::declaration_in(&scan.surface, node);
+            let declaration = symbol_gate_core::declaration::declaration_in(surface, node);
             let signed = store
                 .for_symbol(&symbol)
                 .iter()
@@ -127,7 +134,7 @@ impl WorkspaceEngine {
                 .any(|stored| stored.event.content == policy_document),
             policy_digest: workspace.policy().digest()?,
             reviewable: workspace.policy().reviewable.clone(),
-            surface: scan.surface,
+            surface: surface.clone(),
             symbols,
         })
     }
@@ -141,6 +148,11 @@ impl Engine for WorkspaceEngine {
     fn snapshot(&self) -> Result<EngineSnapshot> {
         let workspace = self.lock();
         self.sanitize(self.capture(&workspace))
+    }
+
+    fn restamp(&self, surface: &Surface) -> Result<EngineSnapshot> {
+        let workspace = self.lock();
+        self.sanitize(self.overlay(&workspace, surface))
     }
 
     fn rescan(&self) -> Result<EngineSnapshot> {

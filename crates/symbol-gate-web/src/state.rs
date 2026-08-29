@@ -272,6 +272,15 @@ impl CachedSnapshot {
         }
     }
 
+    /// The surface the last scan produced, when this snapshot is ready.
+    ///
+    /// Reused after a sign so the view is rebuilt without scanning again.
+    fn surface(&self) -> Option<&symbol_gate_core::surface::Surface> {
+        match &self.state {
+            SnapshotState::Ready(ready) => Some(&ready.snapshot.surface),
+            SnapshotState::Blocked(_) => None,
+        }
+    }
 }
 
 impl fmt::Debug for CachedSnapshot {
@@ -428,6 +437,25 @@ impl ServerState {
     pub fn rescan(&self) -> Result<Arc<CachedSnapshot>> {
         let _single_flight = lock(&self.refresh);
         let snapshot = self.engine().rescan()?;
+        Ok(self.replace(CachedSnapshot::from_snapshot(self.engine(), snapshot)))
+    }
+
+    /// Rebuild the view after a sign, reusing the current surface.
+    ///
+    /// Signing changed which declarations are signed, not the declarations, so
+    /// the last scan's surface is still current: reuse it and re-read only the
+    /// approvals, which is a handful of file reads rather than a fresh
+    /// extraction. Without a surface to reuse — a blocked or never-loaded
+    /// repository — this scans, since there is no shortcut to a first view.
+    pub fn restamp_after_sign(&self) -> Result<Arc<CachedSnapshot>> {
+        let _single_flight = lock(&self.refresh);
+        let current = lock(&self.cache).clone();
+        let snapshot = match current.as_ref().and_then(|cached| cached.surface()) {
+            Some(surface) => self.engine().restamp(surface)?,
+            // The refresh lock is already held, so call the engine directly
+            // rather than `rescan`, which would try to take it again.
+            None => self.engine().rescan()?,
+        };
         Ok(self.replace(CachedSnapshot::from_snapshot(self.engine(), snapshot)))
     }
 

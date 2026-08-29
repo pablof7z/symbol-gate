@@ -114,6 +114,16 @@ pub trait Engine: Send + Sync {
     /// Force a fresh scan.
     fn rescan(&self) -> Result<EngineSnapshot>;
 
+    /// Rebuild the snapshot from an already-scanned `surface`.
+    ///
+    /// Signing changes which declarations carry a signature, not the
+    /// declarations themselves, so after a sign there is nothing new to
+    /// extract — only the stored approvals to re-read and the `signed` overlay
+    /// to recompute. This does exactly that against `surface`, skipping the one
+    /// expensive step, the extractor. A caller with no surface to reuse (a
+    /// blocked or never-loaded repository) uses [`rescan`](Self::rescan) instead.
+    fn restamp(&self, surface: &Surface) -> Result<EngineSnapshot>;
+
     /// Write signed approvals into the repository.
     ///
     /// **Validates nothing.** Not a lapse — the shape of the system. An event

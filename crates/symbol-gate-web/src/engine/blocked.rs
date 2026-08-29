@@ -65,6 +65,10 @@ impl Engine for BlockedEngine {
         self.blocked()
     }
 
+    fn restamp(&self, _surface: &symbol_gate_core::surface::Surface) -> Result<EngineSnapshot> {
+        self.blocked()
+    }
+
     fn store_approvals(&self, _events: &[SignedEvent]) -> Result<usize> {
         self.blocked()
     }

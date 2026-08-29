@@ -29,7 +29,7 @@ import type { InspectorSubject } from "@/inspector";
 import { SearchPalette, useTypeNavigation } from "@/search";
 import { usePreference } from "@/state/preferences";
 import { useSelectedKey, useSelectedProjectedKey, useSelectionActions } from "@/state/selection";
-import type { FatalReason, SessionStore } from "@/state/session";
+import type { FatalReason, SessionStore, SignOutcome } from "@/state/session";
 import {
   sessionStore,
   useSessionActions,
@@ -226,8 +226,8 @@ function ReviewShell({ store }: { store: SessionStore }) {
    * wrapping in a large tree reads as losing one's place.
    */
   const moveToUnsigned = useCallback(
-    (direction: 1 | -1) => {
-      if (index === null) return;
+    (direction: 1 | -1): boolean => {
+      if (index === null) return false;
       const nodes = index.nodes;
       const from = cursorKey === null ? -1 : nodes.findIndex((n) => n.key === cursorKey);
       const origin = from >= 0 ? from : direction === 1 ? -1 : nodes.length;
@@ -235,14 +235,26 @@ function ReviewShell({ store }: { store: SessionStore }) {
         const node = nodes[at];
         if (node !== undefined && node.reviewable && !node.signed) {
           placeCursor(node.key);
-          return;
+          return true;
         }
       }
+      return false;
     },
     [index, cursorKey, placeCursor],
   );
 
   const cursorNode = cursorKey === null ? null : (index?.byKey.get(cursorKey) ?? null);
+
+  // After a signature stores, move to the next declaration still needing one, so
+  // signing walks the list without a trip back to the tree. When none remain,
+  // dismiss the panel: there is nothing left here to act on.
+  const advanceAfterSign = useCallback(
+    (outcome: SignOutcome) => {
+      if (outcome.kind !== "stored") return;
+      if (!moveToUnsigned(1)) onSheetOpenChange(false);
+    },
+    [moveToUnsigned, onSheetOpenChange],
+  );
 
   useShortcuts({
     // `S` signs the declaration under the cursor, immediately. The reviewer's
@@ -251,7 +263,10 @@ function ReviewShell({ store }: { store: SessionStore }) {
     // refuses a second round while one prompt is open.
     onSign: () => {
       if (cursorNode === null || !cursorNode.reviewable || cursorNode.signed) return;
-      void actions.sign(cursorNode.key).then(reportSignOutcome);
+      void actions.sign(cursorNode.key).then((outcome) => {
+        reportSignOutcome(outcome);
+        advanceAfterSign(outcome);
+      });
     },
     onNext: () => {
       moveToUnsigned(1);
@@ -270,9 +285,11 @@ function ReviewShell({ store }: { store: SessionStore }) {
         setSearchOpen(false);
         return;
       }
-      // Returns false when the reviewer did not arrive here by following a
-      // type reference, in which case `Escape` means nothing here.
-      navigation.escape();
+      // A type-reference back-step wins if there is one to take.
+      if (navigation.escape()) return;
+      // Otherwise Escape dismisses the inspector panel. On the wide split there
+      // is no Sheet and this is ignored; on a narrow viewport it closes it.
+      if (sheetIsOpen) onSheetOpenChange(false);
     },
   });
 
@@ -363,7 +380,12 @@ function ReviewShell({ store }: { store: SessionStore }) {
                 // text it would cover. It renders nothing for a declaration a
                 // stored event already covers.
                 renderSign: (context) => (
-                  <SignButton key={context.symbolKey} symbolKey={context.symbolKey} store={store} />
+                  <SignButton
+                  key={context.symbolKey}
+                  symbolKey={context.symbolKey}
+                  store={store}
+                  onOutcome={advanceAfterSign}
+                />
                 ),
                 renderAsk: (context) => (
                   <QuestionComposer

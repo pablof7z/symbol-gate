@@ -14,8 +14,19 @@
 
 const TOKEN_KEY = "symbol-gate:auth-token";
 
-/** The stored token, or `null` if there is none or storage is unreadable. */
+/**
+ * The token for this page load, kept in memory even when it is not persisted.
+ *
+ * A private-key login stores its token here only: the whole session — key and
+ * token alike — is then memory-only and ends at a reload, which is what keeping
+ * a key in memory implies. An extension login also persists to `localStorage`,
+ * because an extension is there again on the next load to sign with.
+ */
+let memoryToken: string | null = null;
+
+/** The token in force, from memory first, then persisted storage. */
 export function storedToken(): string | null {
+  if (memoryToken !== null) return memoryToken;
   try {
     return localStorage.getItem(TOKEN_KEY);
   } catch {
@@ -23,18 +34,24 @@ export function storedToken(): string | null {
   }
 }
 
-/** Remember a token across reloads; a storage failure is silently tolerated. */
-export function storeToken(token: string): void {
+/**
+ * Keep a token for this session, and — unless `persist` is false — across
+ * reloads. A storage failure is silently tolerated; the memory copy still signs
+ * the session in for this page load.
+ */
+export function storeToken(token: string, persist = true): void {
+  memoryToken = token;
+  if (!persist) return;
   try {
     localStorage.setItem(TOKEN_KEY, token);
   } catch {
-    // No persistence available; the token lives only for this page load, which
-    // still signs the session in.
+    // No persistence available; the token lives only for this page load.
   }
 }
 
 /** Forget the token — after a logout, or when the server rejects it. */
 export function clearToken(): void {
+  memoryToken = null;
   try {
     localStorage.removeItem(TOKEN_KEY);
   } catch {

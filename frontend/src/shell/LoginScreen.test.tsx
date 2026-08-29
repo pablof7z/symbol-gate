@@ -57,4 +57,34 @@ describe("LoginScreen", () => {
       expect(screen.getByTestId("sign-in-notice").textContent).toMatch(/extension/i),
     );
   });
+
+  it("signs in with a pasted private key without persisting the session", async () => {
+    mockSignIn.mockResolvedValue({ kind: "signed-in", npub: "npub1abc" });
+    const onSignedIn = vi.fn();
+    render(<LoginScreen onSignedIn={onSignedIn} />);
+
+    await userEvent.type(
+      screen.getByTestId("nsec-input"),
+      "nsec1zj63k9674hzdzln66qle9kh8ylrjpd348z7xyc9729tx88cjhfnq4pp0f9",
+    );
+    await userEvent.click(screen.getByTestId("nsec-sign-in"));
+
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalledOnce());
+    // The fifth argument to signIn is `persist`, false for a key session.
+    expect(mockSignIn.mock.calls[0]?.[4]).toBe(false);
+  });
+
+  it("rejects a value that is not an nsec without calling the server", async () => {
+    const onSignedIn = vi.fn();
+    render(<LoginScreen onSignedIn={onSignedIn} />);
+
+    await userEvent.type(screen.getByTestId("nsec-input"), "npub1notasecret");
+    await userEvent.click(screen.getByTestId("nsec-sign-in"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("sign-in-notice").textContent).toMatch(/not a valid nsec/i),
+    );
+    expect(mockSignIn).not.toHaveBeenCalled();
+    expect(onSignedIn).not.toHaveBeenCalled();
+  });
 });

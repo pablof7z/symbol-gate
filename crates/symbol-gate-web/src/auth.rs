@@ -281,6 +281,33 @@ mod tests {
     }
 
     #[test]
+    fn an_event_signed_in_the_browser_verifies_here() {
+        // Produced by frontend/scripts/gen-auth-vector.mjs with the in-browser
+        // @noble primitives the private-key login uses. Hardcoded so this test
+        // proves the server verifies exactly what that signer emits — if the id
+        // serialization or the Schnorr signing ever drift apart, this fails.
+        let event = Event {
+            id: "835d4654bc36064e8404a5088b2f70191da026bddcaf6ee404c1f7885cccb335".into(),
+            pubkey: "11ab19baef184f08d6bb5dc9d3cb8beba0c2862e3233a074d5784b0d2cefb632".into(),
+            created_at: 1_700_000_000,
+            kind: 27235,
+            tags: vec![
+                vec!["u".into(), "https://sign.example/api/v1/auth".into()],
+                vec!["method".into(), "POST".into()],
+            ],
+            content: String::new(),
+            sig: "42df301a8f372cb88c224e56447726290f17d0281448a57d08dce84d97a2098a\
+                  a6915c8567aff831e2b3b690b32015de901a9b81c273cf8cfa9699af5e26ba7b"
+                .into(),
+        };
+        let signer = verify_nip98(&event, "POST", 1_700_000_000).expect("browser event verifies");
+        assert_eq!(
+            signer.to_hex(),
+            "11ab19baef184f08d6bb5dc9d3cb8beba0c2862e3233a074d5784b0d2cefb632"
+        );
+    }
+
+    #[test]
     fn bearer_reads_only_a_bearer_header() {
         assert_eq!(bearer(Some("Bearer abc")), Some("abc"));
         assert_eq!(bearer(Some("bearer abc")), Some("abc"));

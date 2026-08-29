@@ -10,16 +10,12 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { NostrProvider } from "./nostr";
 import { buildAuthEvent, NIP98_KIND, signIn } from "./auth";
-import { storedToken } from "./token";
+import { clearToken, storedToken } from "./token";
 
 const ORIGIN = "https://sign.example";
 
 afterEach(() => {
-  try {
-    localStorage.clear();
-  } catch {
-    // Nothing to clear.
-  }
+  clearToken();
 });
 
 /** A provider that signs whatever it is handed, echoing a fixed key. */

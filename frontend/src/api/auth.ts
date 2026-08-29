@@ -9,6 +9,7 @@
  */
 
 import type { NostrProvider } from "./nostr";
+import { activeProvider } from "./provider";
 import { storeToken } from "./token";
 import { API_VERSION, API_VERSION_HEADER, type UnsignedEvent } from "./types";
 
@@ -59,10 +60,11 @@ export function buildAuthEvent(origin: string, now: number): UnsignedEvent {
  * or use a trusted key — and a thrown error would collapse them into one.
  */
 export async function signIn(
-  provider: NostrProvider | undefined = typeof window === "undefined" ? undefined : window.nostr,
+  provider: NostrProvider | undefined = activeProvider(),
   fetcher: typeof fetch = fetch,
   origin: string = typeof window === "undefined" ? "" : window.location.origin,
   now: number = Math.floor(Date.now() / 1000),
+  persist = true,
 ): Promise<SignInResult> {
   if (provider === undefined) {
     return { kind: "no-extension" };
@@ -108,6 +110,6 @@ export async function signIn(
     return { kind: "error", message: "The server did not return a session token." };
   }
 
-  storeToken(token);
+  storeToken(token, persist);
   return { kind: "signed-in", npub };
 }

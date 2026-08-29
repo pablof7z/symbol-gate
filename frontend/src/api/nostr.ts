@@ -26,6 +26,7 @@
  * quietly become part of someone's feed.
  */
 
+import { activeProvider } from "./provider";
 import type { SignedEvent, UnsignedEvent } from "./types";
 
 export type { SignedEvent, UnsignedEvent };
@@ -98,7 +99,7 @@ export function approvalEvent(symbol: string, declaration: string): UnsignedEven
  */
 export async function signApprovals(
   events: UnsignedEvent[],
-  provider: NostrProvider | undefined = typeof window === "undefined" ? undefined : window.nostr,
+  provider: NostrProvider | undefined = activeProvider(),
 ): Promise<SignerOutcome> {
   if (provider === undefined) return { kind: "unavailable" };
   if (events.length === 0) return { kind: "signed", events: [] };

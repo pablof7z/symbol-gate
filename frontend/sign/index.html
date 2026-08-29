@@ -6,14 +6,16 @@
     <!--
       This page is static and hosted; there is no server of ours to send a real
       response header, so this meta policy is the whole policy. It differs from
-      the review app's in exactly one directive: `connect-src` names
-      api.github.com, because reading a pull request's comment is what this page
-      does. Everything else stays shut, including `style-src` without
-      'unsafe-inline' — see frontend/README.md for what that forbids.
+      the review app's in one directive: `connect-src` adds `api.github.com`,
+      to read a pull request's comment, and keeps `'self'`, to read the surface
+      payload this deployment serves at `/surface.json` for a repository too
+      private or too large to read from GitHub. Everything else stays shut,
+      including `style-src` without 'unsafe-inline' — see frontend/README.md for
+      what that forbids.
     -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     />
     <meta name="referrer" content="no-referrer" />
     <meta name="color-scheme" content="light dark" />

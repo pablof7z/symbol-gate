@@ -14,9 +14,10 @@
  */
 
 import type { Fetcher } from "@/api/github";
-import { pullRequestComments, pullRequestsForCommit, repositoryFile } from "@/api/github";
+import { parseRepository, pullRequestComments, pullRequestsForCommit, repositoryFile } from "@/api/github";
 
 import type { Locator } from "./locator";
+import { DEFAULT_SURFACE_URL } from "./locator";
 import type { UnsignedPayload } from "./payload";
 import { newestMarkedComment, readPayload, readPayloadJson } from "./payload";
 
@@ -108,4 +109,84 @@ async function loadFromFile(
     return { kind: "unreadable", message: result.message, pullRequest: 0 };
   }
   return { kind: "ready", payload: result.payload, pullRequest: 0, commentId: 0 };
+}
+
+
+/** A served surface, plus the locator synthesized from what it names. */
+export interface ServedSurface {
+  /** The declarations to sign, or why they could not be read. */
+  result: LoadResult;
+  /**
+   * Where the payload says it came from, built from its own `repository` and
+   * `commit`. The page shows this the way it shows a link's provenance; a
+   * payload that names neither cannot be shown and returns `null` with an
+   * `unreadable` result.
+   */
+  locator: Locator | null;
+}
+
+/**
+ * Read the surface this deployment serves for the bare home page.
+ *
+ * Same origin, no GitHub, no token: this is the path a private repository takes,
+ * because an unauthenticated page cannot read one from GitHub. The payload is
+ * published here as a static file instead, and carries the repository and commit
+ * it describes so the page can say what is being signed.
+ *
+ * `url` is injectable for tests; production reads {@link DEFAULT_SURFACE_URL}.
+ */
+export async function loadServedSurface(
+  fetcher: Fetcher = fetch,
+  url: string = DEFAULT_SURFACE_URL,
+): Promise<ServedSurface> {
+  let response: Response;
+  try {
+    response = await fetcher(url, { cache: "no-store" });
+  } catch {
+    return {
+      result: { kind: "unreachable", message: "The surface could not be loaded from this page." },
+      locator: null,
+    };
+  }
+  if (response.status === 404) {
+    return {
+      result: { kind: "not_found", what: "the published surface" },
+      locator: null,
+    };
+  }
+  if (!response.ok) {
+    return {
+      result: { kind: "unusable", message: `The surface answered with status ${response.status}.` },
+      locator: null,
+    };
+  }
+
+  const text = await response.text();
+  const parsed = readPayloadJson(text, "published surface");
+  if (parsed.kind === "unreadable") {
+    return { result: { kind: "unreadable", message: parsed.message, pullRequest: 0 }, locator: null };
+  }
+
+  const payload = parsed.payload;
+  const repository = payload.repository === null ? null : parseRepository(payload.repository);
+  if (repository === null || payload.commit === null) {
+    return {
+      result: {
+        kind: "unreadable",
+        message: "The published surface does not say which repository and commit it describes.",
+        pullRequest: 0,
+      },
+      locator: null,
+    };
+  }
+
+  return {
+    result: { kind: "ready", payload, pullRequest: 0, commentId: 0 },
+    locator: {
+      repository,
+      commit: payload.commit,
+      pullRequest: payload.pullRequest,
+      file: null,
+    },
+  };
 }

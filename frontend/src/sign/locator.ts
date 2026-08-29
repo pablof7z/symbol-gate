@@ -40,12 +40,24 @@ export interface Locator {
 /** What reading the query string produced. */
 export type LocatorResult =
   | { kind: "locator"; locator: Locator }
+  /**
+   * The link named nothing, so the page shows the surface this deployment
+   * serves — the repository it was built to sign. This is the bare
+   * `sign.f7z.io` home state, not an error.
+   */
+  | { kind: "default" }
   /** The link cannot be acted on, and here is the one thing wrong with it. */
   | { kind: "invalid"; message: string };
 
-/** The message for a link with nothing in it — the page's opening state. */
-export const NO_LINK_MESSAGE =
-  "Open this page from the link in the pull request comment. It needs a repository and a commit.";
+/**
+ * The payload the deployment serves for a link that names no repository.
+ *
+ * Same origin, so `connect-src 'self'` reads it with no token and no GitHub
+ * request. It is how a private repository — which an unauthenticated page
+ * cannot fetch from GitHub — reaches this page at all: the surface is published
+ * here as a static file instead.
+ */
+export const DEFAULT_SURFACE_URL = "/surface.json";
 
 /**
  * Read a `Locator` from a query string.
@@ -59,7 +71,7 @@ export function readLocator(search: string): LocatorResult {
   const commit = params.get("commit");
 
   if (repo === null && commit === null) {
-    return { kind: "invalid", message: NO_LINK_MESSAGE };
+    return { kind: "default" };
   }
   if (repo === null || repo.trim() === "") {
     return { kind: "invalid", message: "This link names no repository." };

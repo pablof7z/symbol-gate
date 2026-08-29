@@ -39,7 +39,7 @@ function contentsResponse(body: string): Response {
 
 function locatorFor(search: string) {
   const result = readLocator(search);
-  if (result.kind !== "locator") throw new Error(`not a locator: ${result.message}`);
+  if (result.kind !== "locator") throw new Error(`not a locator: ${result.kind}`);
   return result.locator;
 }
 

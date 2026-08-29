@@ -38,9 +38,9 @@ import { Button } from "@/components/ui/button";
 
 import { DeclarationSigner } from "./DeclarationSigner";
 import type { LoadResult } from "./load";
-import { loadUnsigned } from "./load";
+import { loadServedSurface, loadUnsigned } from "./load";
 import type { Locator, LocatorResult } from "./locator";
-import { NO_LINK_MESSAGE, readLocator, sameCommit } from "./locator";
+import { readLocator, sameCommit } from "./locator";
 
 /**
  * The one line about where this text came from.
@@ -91,20 +91,42 @@ export function SignPage({ search, fetcher, provider, documentRef }: SignPagePro
   // development, so the attempt this effect has already spent is remembered and
   // never spent twice.
   const spent = useRef(-1);
-  const target = locator.kind === "locator" ? locator.locator : null;
+
+  // A link names its target up front. The bare home page has none until the
+  // served surface loads and says which repository and commit it describes, so
+  // that one is state, filled in when the payload arrives.
+  const linkTarget = locator.kind === "locator" ? locator.locator : null;
+  const [surfaceTarget, setSurfaceTarget] = useState<Locator | null>(null);
+  const target = linkTarget ?? surfaceTarget;
 
   useEffect(() => {
-    if (target === null || spent.current === attempt) return;
+    if (linkTarget === null || spent.current === attempt) return;
     spent.current = attempt;
     let live = true;
     setResult(null);
-    void loadUnsigned(target, fetcher).then((next) => {
+    void loadUnsigned(linkTarget, fetcher).then((next) => {
       if (live) setResult(next);
     });
     return () => {
       live = false;
     };
-  }, [target, attempt, fetcher]);
+  }, [linkTarget, attempt, fetcher]);
+
+  useEffect(() => {
+    if (locator.kind !== "default" || spent.current === attempt) return;
+    spent.current = attempt;
+    let live = true;
+    setResult(null);
+    setSurfaceTarget(null);
+    void loadServedSurface(fetcher).then((served) => {
+      if (!live) return;
+      setSurfaceTarget(served.locator);
+      setResult(served.result);
+    });
+    return () => {
+      live = false;
+    };
+  }, [locator, attempt, fetcher]);
 
   const retry = useCallback(() => {
     setAttempt((value) => value + 1);
@@ -115,13 +137,13 @@ export function SignPage({ search, fetcher, provider, documentRef }: SignPagePro
       <h1 className="text-sg-name">{PAGE_TITLE}</h1>
       {target === null ? null : <Provenance locator={target} result={result} />}
 
-      {target === null ? (
-        <Blocked message={locator.kind === "invalid" ? locator.message : NO_LINK_MESSAGE} />
+      {locator.kind === "invalid" ? (
+        <Blocked message={locator.message} />
       ) : result === null ? (
         <p className="mt-6 text-sg-secondary" role="status" data-testid="sign-loading">
           {LOADING_MESSAGE}
         </p>
-      ) : result.kind === "ready" ? (
+      ) : result.kind === "ready" && target !== null ? (
         <Declarations
           result={result}
           locator={target}

@@ -8,7 +8,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { NO_LINK_MESSAGE, readLocator, sameCommit } from "./locator";
+import { readLocator, sameCommit } from "./locator";
 
 const SHA = "8f14e45fceea167a5a36dedd4bea2543f7b3a8c1";
 const LINK = `?repo=https%3A%2F%2Fgithub.com%2Facme%2Fwidgets&commit=${SHA}`;
@@ -36,8 +36,8 @@ describe("readLocator", () => {
     expect(result.kind === "locator" && result.locator.commit).toBe(SHA);
   });
 
-  it("says what to do when the page was opened with nothing", () => {
-    expect(readLocator("")).toEqual({ kind: "invalid", message: NO_LINK_MESSAGE });
+  it("falls back to the served surface when the page was opened with nothing", () => {
+    expect(readLocator("")).toEqual({ kind: "default" });
   });
 
   it("names the one parameter that is wrong", () => {

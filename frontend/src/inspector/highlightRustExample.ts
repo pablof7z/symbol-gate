@@ -39,6 +39,40 @@ export function isRustExample(infoString: string | undefined): boolean {
 }
 
 /**
+ * Drop rustdoc's hidden lines from an example, the way rustdoc renders it.
+ *
+ * A doc example compiles as a whole program, so it carries lines that make it
+ * build but are not the point — the `use` imports, a trailing
+ * `# Ok::<(), E>(())` to satisfy `?`. rustdoc marks these with a leading `#` and
+ * never shows them; a reader is meant to see the lines that demonstrate the
+ * thing, not the scaffolding that compiles it. This applies the same rule:
+ *
+ * - a line that is `#` or begins `# ` is hidden and removed;
+ * - `##` is rustdoc's escape for a literal leading `#` (a real attribute, say),
+ *   so one `#` is dropped and the line kept;
+ * - indentation before the `#` is honored, matching rustdoc.
+ *
+ * Only ever run over a Rust example, since a `#` opens a comment in other
+ * languages rather than hiding a line.
+ */
+export function stripHiddenLines(code: string): string {
+  return code
+    .split("\n")
+    .filter((line) => {
+      const trimmed = line.trimStart();
+      if (trimmed.startsWith("##")) return true;
+      return !(trimmed === "#" || trimmed.startsWith("# "));
+    })
+    .map((line) => {
+      const trimmed = line.trimStart();
+      if (!trimmed.startsWith("##")) return line;
+      const indent = line.slice(0, line.length - trimmed.length);
+      return indent + trimmed.slice(1);
+    })
+    .join("\n");
+}
+
+/**
  * Rust-highlighted markup for a fenced example's code, safe to assign to
  * `innerHTML`: highlight.js escapes the source text itself and only ever adds
  * `<span class="hljs-...">` wrappers around it.

@@ -36,13 +36,16 @@ use serde::de::DeserializeOwned;
 use symbol_gate_core::{Error, ErrorCode, Result};
 
 use crate::http::{Method, Outcome, Request, Response, Status};
-use crate::state::{EventCategory, ServerState};
+use crate::state::{EventCategory, ServerState, Workspace};
 use crate::wire::{
     AskRequest, AskResult, ErrorResponse, RescanRequest, SignRequest, SignResult, WebErrorCode,
 };
 
 /// The path prefix every route in this module lives under.
 pub const API_PREFIX: &str = "/api/v1";
+
+/// The query parameter that names a review target; absent means `main`.
+pub const TARGET_PARAM: &str = "target";
 
 /// Largest JSON body an ordinary API route accepts, in bytes.
 pub const MAX_JSON_BODY: usize = 64 * 1024;
@@ -85,15 +88,32 @@ pub fn route(state: &ServerState, request: &Request) -> Result<Outcome> {
 }
 
 /// Dispatch to the one handler a resolved route names.
+///
+/// Login is global — it is checked against the repository's trusted keys, which
+/// no target changes. Every other route acts on one review target's workspace,
+/// resolved from `?target=` (`main` when absent), so a sign on a pull request
+/// lands on that pull request's checkout, not on `main`.
 fn dispatch(state: &ServerState, request: &Request, route: Route) -> Outcome {
-    match route {
-        Route::Session => respond(get_session(state)),
-        Route::Sign => respond(post_sign(state, request)),
-        Route::Ask => respond(post_ask(state, request)),
-        Route::Rescan => respond(post_rescan(state, request)),
-        Route::Events => state.open_events(),
-        Route::Auth => respond(post_auth(state, request)),
+    if route == Route::Auth {
+        return respond(post_auth(state, request));
     }
+    let workspace = state.workspace(target_of(request));
+    match route {
+        Route::Session => respond(get_session(&workspace)),
+        Route::Sign => respond(post_sign(&workspace, request)),
+        Route::Ask => respond(post_ask(&workspace, request)),
+        Route::Rescan => respond(post_rescan(&workspace, request)),
+        Route::Events => workspace.open_events(),
+        Route::Auth => unreachable!("handled above"),
+    }
+}
+
+/// The review target a request names, defaulting to `main`.
+fn target_of(request: &Request) -> &str {
+    request
+        .query_param(TARGET_PARAM)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(crate::state::MAIN_TARGET)
 }
 
 /// Wrap a finished response as an outcome.
@@ -200,8 +220,8 @@ fn allowed_header(method: Method) -> String {
 // ---------------------------------------------------------------------------
 
 /// `GET /session` — every symbol, with the exact text to sign for each.
-fn get_session(state: &ServerState) -> Response {
-    match state.snapshot() {
+fn get_session(workspace: &Workspace) -> Response {
+    match workspace.snapshot() {
         Ok(cached) => encode(Status::Ok, &cached.session_response()),
         Err(err) => core_error(&err),
     }
@@ -213,7 +233,7 @@ fn get_session(state: &ServerState) -> Response {
 /// module's documentation for why that is the design: an event that matches no
 /// declaration is inert, so there is nothing here worth refusing, and a check
 /// at this point would be one a reader has to trust.
-fn post_sign(state: &ServerState, request: &Request) -> Response {
+fn post_sign(workspace: &Workspace, request: &Request) -> Response {
     let body: SignRequest = match parse_body(request, Route::Sign.body_limit()) {
         Ok(body) => body,
         Err(response) => return response,
@@ -222,14 +242,14 @@ fn post_sign(state: &ServerState, request: &Request) -> Response {
     let events: Vec<crate::engine::SignedEvent> =
         body.events.into_iter().map(|event| event.into_engine()).collect();
 
-    match state.engine().store_approvals(&events) {
+    match workspace.engine().store_approvals(&events) {
         Ok(stored) => {
             // The `signed` flags have moved, so the cached view is stale — but
             // the declarations have not, so this reuses the current surface and
             // re-reads only the approvals. Re-scanning here is what made a sign
             // take as long as an extraction.
-            let _ = state.restamp_after_sign();
-            state.publish_session_change(EventCategory::Signing);
+            let _ = workspace.restamp_after_sign();
+            workspace.publish_session_change(EventCategory::Signing);
             encode(Status::Ok, &SignResult::stored(stored))
         }
         Err(err) => core_error(&err),
@@ -242,7 +262,7 @@ fn post_sign(state: &ServerState, request: &Request) -> Response {
 /// the index; it never writes a note. An agent answers by writing the Markdown
 /// file `symbol-gate feedback` names, with an ordinary file write that nothing
 /// in this codebase mediates.
-fn post_ask(state: &ServerState, request: &Request) -> Response {
+fn post_ask(workspace: &Workspace, request: &Request) -> Response {
     let body: AskRequest = match parse_body(request, Route::Ask.body_limit()) {
         Ok(body) => body,
         Err(response) => return response,
@@ -254,10 +274,10 @@ fn post_ask(state: &ServerState, request: &Request) -> Response {
         );
     }
 
-    match state.engine().ask(&body.symbol, &body.question) {
+    match workspace.engine().ask(&body.symbol, &body.question) {
         Ok(()) => {
-            let _ = state.rescan();
-            state.publish_session_change(EventCategory::Feedback);
+            let _ = workspace.rescan();
+            workspace.publish_session_change(EventCategory::Feedback);
             encode(Status::Ok, &AskResult::recorded())
         }
         Err(err) => core_error(&err),
@@ -265,13 +285,13 @@ fn post_ask(state: &ServerState, request: &Request) -> Response {
 }
 
 /// `POST /rescan` — look at the source again.
-fn post_rescan(state: &ServerState, request: &Request) -> Response {
+fn post_rescan(workspace: &Workspace, request: &Request) -> Response {
     if let Err(response) = parse_body::<RescanRequest>(request, Route::Rescan.body_limit()) {
         return response;
     }
-    match state.rescan() {
+    match workspace.rescan() {
         Ok(cached) => {
-            state.publish_session_change(EventCategory::Rescan);
+            workspace.publish_session_change(EventCategory::Rescan);
             encode(Status::Ok, &cached.session_response())
         }
         Err(err) => core_error(&err),

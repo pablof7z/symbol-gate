@@ -348,25 +348,82 @@ fn session_view(identity: &RepositoryIdentity, snapshot: &EngineSnapshot) -> wir
     }
 }
 
+/// The default review target: the repository's own `main`.
+pub const MAIN_TARGET: &str = "main";
+
+/// Turns a review-target name into an engine over that target's checkout.
+///
+/// `main` is the primary checkout. A `pr-<n>` is a git worktree of that pull
+/// request's head, prepared by an external script so the git handling — fetch,
+/// worktree, branch — stays out of the server, the way the extractor does. The
+/// script prints the worktree path; the engine opens it.
+struct TargetResolver {
+    /// The main repository checkout.
+    main_root: std::path::PathBuf,
+    /// A script that, given a PR number, prepares its worktree and prints the path.
+    prepare: std::path::PathBuf,
+}
+
+impl TargetResolver {
+    /// Open an engine for `target`, or a blocked engine explaining why not.
+    fn open(&self, target: &str) -> Box<dyn Engine> {
+        let opened = if target == MAIN_TARGET {
+            crate::engine::workspace::WorkspaceEngine::open(&self.main_root)
+                .map(|engine| Box::new(engine) as Box<dyn Engine>)
+        } else {
+            self.prepare_pr(target)
+        };
+        opened.unwrap_or_else(|err| {
+            Box::new(crate::engine::blocked::BlockedEngine::new(&self.main_root, err))
+        })
+    }
+
+    /// Prepare `pr-<n>`'s worktree and open it.
+    fn prepare_pr(&self, target: &str) -> Result<Box<dyn Engine>> {
+        let number = target
+            .strip_prefix("pr-")
+            .and_then(|rest| rest.parse::<u64>().ok())
+            .ok_or_else(|| {
+                Error::new(ErrorCode::InvalidArgument, format!("not a review target: {target}"))
+            })?;
+        let argv = [self.prepare.display().to_string(), number.to_string()];
+        let run = symbol_gate_core::process::run(&symbol_gate_core::process::Invocation {
+            argv: &argv,
+            cwd: Some(&self.main_root),
+            env: &[],
+            stdin: None,
+            timeout_secs: 300,
+            failure_code: ErrorCode::ExtractionFailed,
+            role: "pr-worktree",
+            spawn_hint: None,
+        })?;
+        if run.status != Some(0) {
+            return Err(Error::new(
+                ErrorCode::ExtractionFailed,
+                format!("could not prepare pull request #{number}"),
+            ));
+        }
+        let path = String::from_utf8_lossy(&run.stdout).trim().to_string();
+        let engine = crate::engine::workspace::WorkspaceEngine::open_at(std::path::Path::new(&path))?;
+        Ok(Box::new(engine))
+    }
+}
+
 /// Everything a route handler may reach.
 ///
-/// Holds the engine, the cached snapshot, and the event sink. Route handlers
-/// never touch the engine's mutators directly: they go through
-/// [`ServerState::mutate`], which is what keeps the cache and the event stream
+/// Holds the workspaces (one per review target), the trusted keys, and the live
+/// login sessions. Route handlers resolve their target to a [`Workspace`] and go
+/// through its mutators, which keep that target's cache and event stream
 /// consistent with each other.
 pub struct ServerState {
-    /// The only path to `symbol-gate-core`.
-    engine: Box<dyn Engine>,
-    /// The fan-out point for advisory change events.
-    events: EventSink,
-    /// The current derived view, or `None` when it must be recomputed.
-    cache: Mutex<Option<Arc<CachedSnapshot>>>,
-    /// Serializes recomputation so a browser opening three requests at once
-    /// does not run three scans of the same repository.
-    ///
-    /// Always taken before `cache`, never after; `cache` is held only long
-    /// enough to read or replace an `Arc`.
-    refresh: Mutex<()>,
+    /// One [`Workspace`] per review target — `main`, and a `pr-<n>` for each
+    /// pull request opened for review. Created on demand and kept, so a target
+    /// is scanned once and reused across every request that names it.
+    workspaces: Mutex<std::collections::HashMap<String, Arc<Workspace>>>,
+    /// How a target name becomes a workspace: the main checkout, and where PR
+    /// worktrees live. `None` in tests, which inject a `main` workspace directly
+    /// and never resolve another target.
+    resolver: Option<TargetResolver>,
     /// The keys a login is checked against — the repository's own trusted keys.
     trusted: TrustedKeys,
     /// The live bearer tokens issued since this process started.
@@ -380,19 +437,73 @@ pub struct ServerState {
     auth_required: bool,
 }
 
+/// One review target: its engine, its cache, and its own event stream.
+///
+/// Everything that is per-repository lives here, so `main` and each `pr-<n>`
+/// are independent — a scan of one, a signature on one, a viewer of one, never
+/// touches another. What is global — the trusted keys and the login sessions —
+/// stays on [`ServerState`].
+pub struct Workspace {
+    /// The only path to `symbol-gate-core` for this target.
+    engine: Box<dyn Engine>,
+    /// The fan-out point for this target's advisory change events.
+    events: EventSink,
+    /// This target's derived view, or `None` when it must be recomputed.
+    cache: Mutex<Option<Arc<CachedSnapshot>>>,
+    /// Serializes recomputation for this target.
+    ///
+    /// Always taken before `cache`, never after; `cache` is held only long
+    /// enough to read or replace an `Arc`.
+    refresh: Mutex<()>,
+}
+
 impl ServerState {
     /// Assemble the state for one review process.
     fn new(engine: Box<dyn Engine>, events: EventSink, trusted: TrustedKeys) -> ServerState {
         let auth_required = !trusted.is_empty();
+        let mut workspaces = std::collections::HashMap::new();
+        workspaces.insert(MAIN_TARGET.to_string(), Arc::new(Workspace::new(engine, events)));
         ServerState {
-            engine,
-            events,
-            cache: Mutex::new(None),
-            refresh: Mutex::new(()),
+            workspaces: Mutex::new(workspaces),
+            resolver: None,
             trusted,
             sessions: Sessions::new(),
             auth_required,
         }
+    }
+
+    /// Set how PR targets are resolved into workspaces. Production only.
+    fn with_resolver(mut self, resolver: TargetResolver) -> ServerState {
+        self.resolver = Some(resolver);
+        self
+    }
+
+    /// The workspace for a target name, creating it if this is its first use.
+    ///
+    /// `main` always exists. A `pr-<n>` is prepared on demand — its worktree
+    /// checked out and its engine opened — the first time it is named, then
+    /// cached. A target that cannot be prepared becomes a blocked workspace, so
+    /// the reviewer sees why on the same screen the surface would have used.
+    pub fn workspace(&self, target: &str) -> Arc<Workspace> {
+        if let Some(existing) = lock(&self.workspaces).get(target).map(Arc::clone) {
+            return existing;
+        }
+        let engine = match &self.resolver {
+            Some(resolver) => resolver.open(target),
+            // No resolver (tests, or a build with no repository root): only the
+            // injected `main` exists, and it was returned above. Anything else
+            // is blocked rather than a panic.
+            None => Box::new(crate::engine::blocked::BlockedEngine::new(
+                std::path::Path::new(target),
+                Error::new(ErrorCode::NotInitialized, format!("no such review target: {target}")),
+            )),
+        };
+        let workspace = Arc::new(Workspace::new(engine, EventSink::new()));
+        lock(&self.workspaces)
+            .entry(target.to_string())
+            .or_insert_with(|| Arc::clone(&workspace));
+        // Re-read under the lock so a racing creation wins consistently.
+        lock(&self.workspaces).get(target).map(Arc::clone).unwrap_or(workspace)
     }
 
     /// Turn a signed NIP-98 login event into a session token.
@@ -402,6 +513,13 @@ impl ServerState {
     /// any other method by itself — the guard only asks that a token be live.
     pub fn login(&self, event: &symbol_gate_core::nostr::Event) -> Result<Login> {
         auth::login(event, "POST", auth::now_secs(), &self.trusted, &self.sessions)
+    }
+}
+
+impl Workspace {
+    /// A workspace over one engine, with a fresh cache and event stream.
+    fn new(engine: Box<dyn Engine>, events: EventSink) -> Workspace {
+        Workspace { engine, events, cache: Mutex::new(None), refresh: Mutex::new(()) }
     }
 
     /// The engine every route reads and writes the repository through.
@@ -507,7 +625,9 @@ impl ServerState {
         *lock(&self.cache) = Some(Arc::clone(&cached));
         cached
     }
+}
 
+impl ServerState {
     // -----------------------------------------------------------------------
     // Guards
     // -----------------------------------------------------------------------
@@ -583,7 +703,7 @@ impl fmt::Debug for ServerState {
     /// act rather than an accident.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerState")
-            .field("streams", &self.events.subscriber_count())
+            .field("targets", &lock(&self.workspaces).len())
             .finish_non_exhaustive()
     }
 }
@@ -760,11 +880,18 @@ impl ReviewServer {
         // simply leaves the server open, as the loopback tool has always been.
         let trusted = TrustedKeys::from_repository(&RepoPaths::new(&options.repo_root))
             .unwrap_or_else(|_| TrustedKeys { keys: Vec::new() });
-        let state = Arc::new(ServerState::new(
-            engine,
-            EventSink::with_max_streams(max_streams),
-            trusted,
-        ));
+        let mut state =
+            ServerState::new(engine, EventSink::with_max_streams(max_streams), trusted);
+        // Pull requests become review targets only when a preparation script is
+        // configured — the one piece of git handling the server shells out to,
+        // like the extractor. Without it, `main` is the only target.
+        if let Some(prepare) = std::env::var_os("SYMBOL_GATE_PR_PREPARE") {
+            state = state.with_resolver(TargetResolver {
+                main_root: options.repo_root.clone(),
+                prepare: std::path::PathBuf::from(prepare),
+            });
+        }
+        let state = Arc::new(state);
 
         if announce {
             // stdout, alone on its line and with nothing beside it: this is how

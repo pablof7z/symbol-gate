@@ -60,6 +60,12 @@ pub enum Command {
 
     /// Serve the review application for this repository.
     Serve(ServeArgs),
+
+    /// Sign reviewed declarations with an agent's key from `AGENT_NSEC`.
+    ///
+    /// For a headless reviewing agent. It signs the exact current text of each
+    /// named symbol into `.symbol-gate/approved/` and commits nothing.
+    Sign(SignArgs),
 }
 
 impl Command {
@@ -72,6 +78,7 @@ impl Command {
             Command::Feedback => "feedback".into(),
             Command::Verify => "verify".into(),
             Command::Serve(_) => "serve".into(),
+            Command::Sign(_) => "sign".into(),
         }
     }
 }
@@ -109,4 +116,16 @@ pub struct ServeArgs {
     /// Do not open a browser window.
     #[arg(long = "no-open")]
     pub no_open: bool,
+}
+
+/// Arguments to `symbol-gate sign`.
+#[derive(Debug, Args)]
+pub struct SignArgs {
+    /// Readable symbol paths to sign, e.g. `fava::Fava::builder`. Repeatable.
+    #[arg(value_name = "SYMBOL")]
+    pub symbols: Vec<String>,
+
+    /// Sign every reviewable declaration that has no signature yet.
+    #[arg(long, conflicts_with = "symbols")]
+    pub all: bool,
 }

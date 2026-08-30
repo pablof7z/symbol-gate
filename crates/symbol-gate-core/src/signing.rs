@@ -1,15 +1,61 @@
 //! Signing and signature verification.
 //!
-//! Verification is in-process. Signing is NIP-07 in the review web application:
-//! the key stays in the reviewer's extension and never reaches Symbol Gate,
-//! which is why [`Signer`] is an interface here rather than an implementation.
-//! Trusted public keys come from `.symbol-gate/trusted_keys` and nowhere else.
+//! Verification is in-process. Signing is usually NIP-07 in the review web
+//! application, where the key stays in the reviewer's extension and never
+//! reaches Symbol Gate. The one exception is a headless agent, which hands its
+//! `nsec` to [`sign_event`] to sign the declarations it reviewed on the command
+//! line — the key lives only for that process. Trusted public keys come from
+//! `.symbol-gate/trusted_keys` and nowhere else.
 
-
+use k256::schnorr::SigningKey;
 use serde::{Deserialize, Serialize};
 
-use crate::nostr::{Event, PublicKey};
+use crate::nostr::{Event, PublicKey, UnsignedEvent};
 use crate::error::{Error, ErrorCode, ErrorDetail, Result};
+
+/// Decode an `nsec` secret key into a signer.
+///
+/// The inverse of [`crate::nostr::reject_secret_key`], and used only where a
+/// secret key is deliberately supplied — an agent's `AGENT_NSEC`. The key is
+/// returned, never logged and never stored; the caller holds it for exactly as
+/// long as it signs and no longer.
+pub fn signing_key_from_nsec(nsec: &str) -> Result<SigningKey> {
+    let (hrp, data) = bech32::decode(nsec.trim())
+        .map_err(|_| Error::new(ErrorCode::InvalidArgument, "not a bech32-encoded key"))?;
+    if hrp.as_str() != "nsec" {
+        return Err(Error::new(
+            ErrorCode::InvalidArgument,
+            format!("expected an `nsec` secret key, got `{}`", hrp.as_str()),
+        ));
+    }
+    let bytes: [u8; 32] = data
+        .try_into()
+        .map_err(|_| Error::new(ErrorCode::InvalidArgument, "an nsec must decode to 32 bytes"))?;
+    SigningKey::from_bytes(&bytes.into())
+        .map_err(|_| Error::new(ErrorCode::InvalidArgument, "the nsec is not a valid secret key"))
+}
+
+/// Sign an unsigned approval event with `key`, producing the stored event.
+///
+/// The signature covers the event id, which is recomputed here from the exact
+/// content — so, like a browser extension, this can only ever sign the
+/// declaration it was handed. Nothing about `key` is kept beyond this call.
+pub fn sign_event(key: &SigningKey, unsigned: &UnsignedEvent) -> Event {
+    let pubkey = hex::encode(key.verifying_key().to_bytes());
+    let id = unsigned.id_for(&pubkey);
+    let signature = key
+        .sign_raw(&hex::decode(&id).expect("id_for emits hex"), &[0u8; 32])
+        .expect("signing a 32-byte id never fails");
+    Event {
+        id,
+        pubkey,
+        created_at: unsigned.created_at,
+        kind: unsigned.kind,
+        tags: unsigned.tags.clone(),
+        content: unsigned.content.clone(),
+        sig: hex::encode(signature.to_bytes()),
+    }
+}
 
 /// A public key Symbol Gate will accept approvals from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,6 +243,35 @@ mod tests {
     use super::*;
     use crate::nostr::{Event, UnsignedEvent};
     use k256::schnorr::SigningKey;
+
+    /// A throwaway `nsec` and the key it decodes to, from gen-auth-vector.mjs.
+    const TEST_NSEC: &str = "nsec1zj63k9674hzdzln66qle9kh8ylrjpd348z7xyc9729tx88cjhfnq4pp0f9";
+    const TEST_PUBKEY: &str = "11ab19baef184f08d6bb5dc9d3cb8beba0c2862e3233a074d5784b0d2cefb632";
+
+    #[test]
+    fn an_nsec_signs_an_event_a_trusted_key_verifies() {
+        let key = signing_key_from_nsec(TEST_NSEC).expect("a valid nsec");
+        let event = sign_event(&key, &UnsignedEvent::approval("fava::Fava", "pub struct Fava", 1));
+
+        // The public key it names is the one the nsec belongs to.
+        assert_eq!(event.pubkey, TEST_PUBKEY);
+        // It is internally sound, and it covers exactly the declaration it was given.
+        assert_eq!(event.verify_integrity().expect("verifies").to_hex(), TEST_PUBKEY);
+        assert_eq!(event.content, "pub struct Fava");
+        // And it verifies against a trusted set naming that key.
+        let trusted =
+            TrustedKeys::parse(format!("{TEST_PUBKEY}\n").as_bytes()).expect("one trusted key");
+        assert!(verify_event(&event, &trusted).is_ok());
+    }
+
+    #[test]
+    fn only_an_nsec_is_accepted_as_a_secret_key() {
+        assert!(signing_key_from_nsec(TEST_NSEC).is_ok());
+        // An npub is a public key, not a secret one.
+        assert!(signing_key_from_nsec("npub18a5dah5p2jwvppz04ljj3u2hfdg7p908fy05dz7edz0cwaumhqwsqjpzjs").is_err());
+        assert!(signing_key_from_nsec("not a key").is_err());
+        assert!(signing_key_from_nsec("").is_err());
+    }
 
     /// A deterministic key: reproducible, and entirely public by construction.
     fn key(seed: u8) -> SigningKey {

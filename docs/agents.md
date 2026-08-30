@@ -167,16 +167,19 @@ exit code.
 | --- | --- |
 | `symbol-gate feedback --json` | What was asked, and where to write each answer. |
 | `symbol-gate scan --json` | Rebuild the current surface after editing source. |
-| `symbol-gate status --json` | Count what is covered, and print the declaration text of everything that is not. |
-| `symbol-gate status --json` | Every unsigned declaration, with the exact text. |
+| `symbol-gate status --json` | Every unsigned declaration, with the exact text a signature would cover. |
 
 `-C <path>` runs any of them as if from another directory.
 
 ## Commands that are not yours
 
-`serve` and `verify` belong to the reviewer. Signing needs a key you do not have:
-it happens in the review application, through the reviewer's own extension.
-Running them on the reviewer's behalf is not something to attempt.
+`serve` and `verify` belong to the reviewer. Signing needs a *trusted* key, which
+you — the agent editing this code — do not have. A human signs in the review
+application through their own extension; a **separate reviewing agent**, handed a
+branch and its own trusted key in `AGENT_NSEC`, signs the declarations it approves
+with `symbol-gate sign`. Either way the signer is not you: your own key is an
+untrusted signer, so running these on the reviewer's behalf approves nothing and is
+not something to attempt.
 
 **Never edit `.symbol-gate/trusted_keys`.** It is the list of keys whose signatures
 count, and adding one to it is deciding who may approve — the reviewer's call, in

@@ -6,6 +6,7 @@
 pub mod feedback;
 pub mod init;
 pub mod scan;
+pub mod sign;
 pub mod serve;
 pub mod status;
 pub mod verify;

@@ -46,6 +46,7 @@ fn run(ctx: &Ctx, cli: &Cli) -> Result<Outcome> {
         Command::Feedback => commands::feedback::run(ctx),
         Command::Verify => commands::verify::run(ctx),
         Command::Serve(args) => commands::serve::run(ctx, args),
+        Command::Sign(args) => commands::sign::run(ctx, args),
     }
 }
 

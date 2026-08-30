@@ -7,9 +7,10 @@ symbol-gate status
 symbol-gate feedback
 symbol-gate verify
 symbol-gate serve [--port PORT] [--no-open]
+symbol-gate sign [SYMBOL]... [--all]
 ```
 
-Eight commands, and the shape of the list is the product. There is nothing to
+Seven commands, and the shape of the list is the product. There is nothing to
 start, nothing to approve separately, no item id to pass, no session to be stale
 against and nothing to resolve: **signing a declaration is approving it**, and
 whether a symbol is approved is derived by asking whether a trusted key signed
@@ -25,7 +26,7 @@ exactly the declaration the source now has.
 
 Both global flags work anywhere on the command line.
 
-Commands other than `init` and `signer` operate on the nearest initialized
+Commands other than `init` operate on the nearest initialized
 repository at or above the working directory — the nearest ancestor
 containing `.symbol-gate/policy.toml`. Without one, they fail with
 `not_initialized`.
@@ -457,8 +458,8 @@ nobody trusts.
 symbol-gate serve [--port PORT] [--no-open]
 ```
 
-Both serve the review web application for this repository — `review` with no
-subcommand is `serve` with a browser window. `--no-open` suppresses the browser.
+Serves the review web application for this repository. `--no-open` suppresses
+the browser.
 
 `--port` defaults to `29999`, which is Symbol Gate's own Nostr approval kind: the
 review URL is self-documenting and survives a restart, so it can be bookmarked
@@ -471,6 +472,38 @@ itself, and the browser posts the signed events back. The CLI carries no server 
 its own — the web crate is optional, and a binary built without it fails with
 `invalid_argument` and says to rebuild with the feature or drive the review from
 the command line.
+
+### `sign`
+
+```
+symbol-gate sign [SYMBOL]... [--all]
+```
+
+The headless counterpart to the browser's NIP-07 signing: a reviewing agent with
+no extension signs the declarations it approves with its own key. The key is read
+from the `AGENT_NSEC` environment variable — an `nsec1…` secret — and never leaves
+the process; only the signed events are written.
+
+It signs the **exact current text** of each named symbol into
+`.symbol-gate/approved/`, the same bytes `verify` re-derives, so a signature can
+only ever cover the declaration the surface holds now. Name symbols by their
+readable path (`fava::Fava::builder`), repeat the argument to sign several, or pass
+`--all` to sign every reviewable declaration that has no signature yet.
+
+**It commits nothing.** The events land in the working tree — a worktree, usually —
+and staging, committing, and pushing belong to whatever drove the review. A symbol
+that already carries a signature over its current text is skipped, not signed
+twice; a named symbol the current surface has no reviewable declaration for is
+reported under `unknown` and the run still succeeds for the rest.
+
+```json
+{"signed": 2, "already_signed": 1, "unknown": ["fava::Gone"]}
+```
+
+`AGENT_NSEC` unset, or holding anything but a single `nsec1…` secret key, fails
+with `invalid_argument` before any extractor runs. The key names the signer; it is
+verified against `.symbol-gate/trusted_keys` only later, by `verify` — `sign`
+writes the evidence, it does not decide whether that evidence counts.
 
 ## Environment
 

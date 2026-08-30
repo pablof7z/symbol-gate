@@ -474,6 +474,28 @@ export interface AskResult {
 /** The body of `POST /rescan`, which carries no arguments. */
 export type RescanRequest = Record<string, never>;
 
+/** One open pull request offered for review on the index page. */
+export interface PullView {
+  /** The pull request number, shown as `#<number>` and used as the `pr` link. */
+  number: number;
+  /** The pull request title. */
+  title: string;
+  /** Who opened it, as a plain account handle. */
+  author: string;
+  /** When it last changed, an ISO-8601 instant from the listing tool. */
+  updated_at: string;
+}
+
+/** The result of `GET /pulls`. */
+export interface PullsResponse {
+  /** Payload schema version. */
+  schema_version: 1;
+  /** Protocol version. */
+  api_version: 1;
+  /** The open pull requests, in the order the listing tool returned them. */
+  pulls: PullView[];
+}
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------

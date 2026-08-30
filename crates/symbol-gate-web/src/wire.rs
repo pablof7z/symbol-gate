@@ -544,6 +544,58 @@ impl AskResult {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RescanRequest {}
 
+/// One open pull request offered for review on the index page.
+///
+/// The title and author come from outside the process — whatever the PR-list
+/// script printed — so both are put through [`sanitize_message`] on the way in:
+/// collapsed to one bounded line with no absolute path, the same hygiene every
+/// other externally sourced string on the wire gets. The number and the date
+/// are the script's own, not the PR author's, and pass through unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullView {
+    /// The pull request number, as `#<number>` and as the `pr` query value.
+    pub number: u64,
+    /// The pull request title.
+    pub title: String,
+    /// Who opened it, as a plain account handle.
+    pub author: String,
+    /// When it last changed, an ISO-8601 instant from the listing tool.
+    pub updated_at: String,
+}
+
+impl PullView {
+    /// Build one entry, sanitizing the two externally sourced strings.
+    pub fn new(number: u64, title: &str, author: &str, updated_at: &str) -> PullView {
+        PullView {
+            number,
+            title: sanitize_message(title),
+            author: sanitize_message(author),
+            updated_at: sanitize_message(updated_at),
+        }
+    }
+}
+
+/// The response to `GET /pulls`: the open pull requests, newest listing first.
+///
+/// Empty — never an error — when this deployment has no PR-list script: a
+/// review server for one checkout simply offers no pull requests to review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullsResponse {
+    /// Payload schema version.
+    pub schema_version: u32,
+    /// Protocol version.
+    pub api_version: u32,
+    /// The open pull requests, in the order the listing tool returned them.
+    pub pulls: Vec<PullView>,
+}
+
+impl PullsResponse {
+    /// Wrap a list of pull requests.
+    pub fn new(pulls: Vec<PullView>) -> PullsResponse {
+        PullsResponse { schema_version: SCHEMA_VERSION, api_version: API_VERSION, pulls }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------

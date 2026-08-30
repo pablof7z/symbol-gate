@@ -69,11 +69,56 @@ function headerOf(init: RequestInit, name: string): string | undefined {
 }
 
 describe("the endpoint set", () => {
-  it("is exactly the four the protocol defines", () => {
+  it("is exactly the reads and writes the protocol defines", () => {
     // Every route the decision layer needed is gone, and none of them may come
     // back by accident: a client that could still reach one would be a client
-    // that still had somewhere to record a decision.
-    expect(Object.keys(client.reviewApi).sort()).toEqual(["ask", "getSession", "rescan", "sign"]);
+    // that still had somewhere to record a decision. `getPulls` is a read, not a
+    // decision — it lists what to review, and records nothing.
+    expect(Object.keys(client.reviewApi).sort()).toEqual([
+      "ask",
+      "getPulls",
+      "getSession",
+      "rescan",
+      "sign",
+    ]);
+  });
+});
+
+describe("review target", () => {
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("carries no ?target= for the default main", async () => {
+    window.history.replaceState(null, "", "/?target=main");
+    await client.getSession();
+    expect(lastCall()[0]).toBe("/api/v1/session?target=main");
+  });
+
+  it("threads a pull request through as target=pr-<n> on every per-target route", async () => {
+    window.history.replaceState(null, "", "/?pr=7");
+    await client.getSession();
+    expect(lastCall()[0]).toBe("/api/v1/session?target=pr-7");
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(OK_SIGN));
+    await client.sign({ events: [signedEvent()] });
+    expect(lastCall()[0]).toBe("/api/v1/sign?target=pr-7");
+
+    expect(client.eventStreamPath()).toBe("/api/v1/events?target=pr-7");
+  });
+
+  it("sends no target on a bare url", async () => {
+    await client.getSession();
+    expect(lastCall()[0]).toBe("/api/v1/session");
+  });
+
+  it("never carries a target on the global /pulls route", async () => {
+    window.history.replaceState(null, "", "/?pr=7");
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ schema_version: 1, api_version: 1, pulls: [] }),
+    );
+    await client.getPulls();
+    expect(lastCall()[0]).toBe("/api/v1/pulls");
   });
 });
 

@@ -79,11 +79,17 @@ export interface SubscribeOptions {
  * A same-origin path, plus the session token when this browser has one:
  * `EventSource` cannot set an `Authorization` header, so the one long-lived read
  * carries its token in the query, which the server accepts for this route alone.
+ *
+ * The path may already carry `?target=` for the pull request being reviewed, so
+ * the token is appended with the right separator rather than an unconditional
+ * `?` — two `?` in a URL would drop the token into the fragment nowhere.
  */
 function eventStreamUrl(): string {
   const path = eventStreamPath();
   const token = storedToken();
-  return token === null ? path : `${path}?token=${encodeURIComponent(token)}`;
+  if (token === null) return path;
+  const separator = path.includes("?") ? "&" : "?";
+  return `${path}${separator}token=${encodeURIComponent(token)}`;
 }
 
 /**

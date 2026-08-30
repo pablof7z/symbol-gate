@@ -6,8 +6,9 @@
  *
  * Rules this module enforces so no caller has to remember them:
  *
- * - Every request carries `X-Symbol-Gate-Api: 1`. There is no request-level
- *   auth: the server's entire access-control story is binding to `127.0.0.1`.
+ * - Every request carries `X-Symbol-Gate-Api: 1`, and the session bearer token
+ *   once this browser has signed in. A per-target endpoint also carries
+ *   `?target=` for the pull request or `main` this page is reviewing.
  * - Every URL is relative and same-origin. The CSP is `connect-src 'self'`, and
  *   an absolute URL is exactly how that gets violated by accident.
  * - `credentials: "omit"`, `cache: "no-store"`, `redirect: "error"`. A redirect
@@ -26,11 +27,13 @@ import {
   errorFromEnvelope,
   isAbortError,
 } from "./errors";
+import { activeReviewTarget } from "./target";
 import { storedToken } from "./token";
 import { API_VERSION, API_VERSION_HEADER } from "./types";
 import type {
   AskRequest,
   AskResult,
+  PullsResponse,
   SessionResponse,
   SignRequest,
   SignResult,
@@ -58,7 +61,17 @@ export interface ReadOptions {
  * application state rather than a transport error.
  */
 export function getSession(options: ReadOptions = {}): Promise<SessionResponse> {
-  return request<SessionResponse>("GET", path("/session"), options);
+  return request<SessionResponse>("GET", targeted("/session"), options);
+}
+
+/**
+ * `GET /pulls` — the open pull requests to offer on the index page.
+ *
+ * Global, not per-target: no `?target=`. A deployment that lists none answers an
+ * empty list rather than an error, so the index falls back to offering `main`.
+ */
+export function getPulls(options: ReadOptions = {}): Promise<PullsResponse> {
+  return request<PullsResponse>("GET", path("/pulls"), options);
 }
 
 // ---------------------------------------------------------------------------
@@ -77,7 +90,7 @@ export function getSession(options: ReadOptions = {}): Promise<SessionResponse> 
  * against a key from outside the repository is the only thing that decides.
  */
 export function sign(input: SignRequest): Promise<SignResult> {
-  return request<SignResult>("POST", path("/sign"), { body: input });
+  return request<SignResult>("POST", targeted("/sign"), { body: input });
 }
 
 /**
@@ -92,12 +105,12 @@ export function sign(input: SignRequest): Promise<SignResult> {
  * terminate.
  */
 export function ask(input: AskRequest): Promise<AskResult> {
-  return request<AskResult>("POST", path("/ask"), { body: input });
+  return request<AskResult>("POST", targeted("/ask"), { body: input });
 }
 
 /** `POST /rescan` — tell the server to read the source again. */
 export function rescan(): Promise<SessionResponse> {
-  return request<SessionResponse>("POST", path("/rescan"), { body: {} });
+  return request<SessionResponse>("POST", targeted("/rescan"), { body: {} });
 }
 
 /**
@@ -107,7 +120,7 @@ export function rescan(): Promise<SessionResponse> {
  * rather than hard-coding a second copy of `/api/v1`.
  */
 export function eventStreamPath(): string {
-  return path("/events");
+  return targeted("/events");
 }
 
 // ---------------------------------------------------------------------------
@@ -135,6 +148,21 @@ function path(endpoint: string, query?: Record<string, string>): string {
     parts.push(`${encodeURIComponent(name)}=${encodeURIComponent(value)}`);
   }
   return parts.length === 0 ? base : `${base}?${parts.join("&")}`;
+}
+
+/**
+ * The `?target=` for the review target this page is showing, or nothing for the
+ * default `main`. Every per-target endpoint carries it; `/pulls` and `/auth`,
+ * which are global, do not.
+ */
+function targetQuery(): Record<string, string> {
+  const target = activeReviewTarget();
+  return target === null ? {} : { target };
+}
+
+/** A per-target endpoint path, carrying `?target=` when one is active. */
+function targeted(endpoint: string): string {
+  return path(endpoint, targetQuery());
 }
 
 async function request<T>(
@@ -252,10 +280,11 @@ function assertCompatibleVersion(body: unknown): void {
  */
 export interface ReviewApiClient {
   getSession(options?: ReadOptions): Promise<SessionResponse>;
+  getPulls(options?: ReadOptions): Promise<PullsResponse>;
   sign(input: SignRequest): Promise<SignResult>;
   ask(input: AskRequest): Promise<AskResult>;
   rescan(): Promise<SessionResponse>;
 }
 
 /** The real client, bound to `fetch`. */
-export const reviewApi: ReviewApiClient = { getSession, sign, ask, rescan };
+export const reviewApi: ReviewApiClient = { getSession, getPulls, sign, ask, rescan };

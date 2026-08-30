@@ -93,6 +93,11 @@ export function createFakeReviewApi(session: SessionResponse): FakeReviewApi {
       calls.getSession += 1;
       return Promise.resolve(current);
     },
+    getPulls() {
+      // The review shell never lists pull requests — that is the index's job,
+      // which these tests do not mount. An empty list keeps the client complete.
+      return Promise.resolve({ schema_version: 1, api_version: 1, pulls: [] });
+    },
     sign(input: SignRequest) {
       calls.sign.push({ ...input });
       if (signFailure !== null) return Promise.reject(signFailure);

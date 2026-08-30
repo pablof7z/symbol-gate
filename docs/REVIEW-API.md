@@ -62,13 +62,42 @@ runs from a clone with the trusted key — no server, no session, no network.
   rather than silently falling back. Loopback binding is the product's entire
   access-control story.
 - Same origin serves both the static bundle and `/api/v1/*`.
-- **There is no request-level authentication of any kind, and no `Origin`
-  check.** Any process that can reach the bound loopback port is served,
-  including every mutating `POST`. This is a deliberate product decision. A
-  reviewer who wants to expose a session beyond their own machine is expected to
-  front it with their own reverse proxy.
+- **Access control depends on the repository's `trusted_keys`.** A repository
+  that names no trusted key has no login to require: every route is served to
+  anything that can reach the bound port, and loopback binding is the entire
+  access-control story — the single-machine tool `symbol-gate serve` has always
+  been. A repository that names any trusted key *does* require a login: every
+  route but `/auth` needs a live bearer token minted from a signed NIP-98 event
+  by one of those keys. That is what lets the same server be fronted by a TLS
+  proxy and reached from beyond loopback (§ Authentication, § Multi-target
+  deployment). There is still no `Origin` check; a bearer token a page cannot
+  read cross-origin is the cross-origin story.
 - The launch URL is a plain `http://127.0.0.1:PORT/` — no fragment, no query
   parameter, nothing to strip.
+
+## Authentication
+
+Off for a repository with no trusted keys; required for one with any. When
+required, the gate is a bearer token and the only way to mint one is `POST
+/auth`.
+
+- **The login is a signed NIP-98 event** (kind 27235) — the browser hands the
+  declaration of intent to a NIP-07 extension, or signs it in memory from an
+  `nsec` the reviewer typed and that never leaves the tab. The server checks the
+  signature and that the key is in the repository's `trusted_keys`, then mints an
+  opaque token. It never receives a private key: possession is proven by the
+  signature, exactly as an approval proves it over a declaration.
+- **The token is opaque and in-memory.** It is a random handle the server maps to
+  a session, not a signed claim the client can read, and it lives only for this
+  server process. Send it as `Authorization: Bearer <token>`; the one exception
+  is `GET /events`, where `EventSource` cannot set a header and the token rides
+  as `?token=` for that route alone.
+- **Every failure is one `401`.** Which key is untrusted, or that a login was
+  merely stale, tells an attacker something and a real reviewer nothing they
+  cannot re-derive, so the reason is carried as text and the status never varies.
+- **No key ever crosses the wire or lands on disk.** Not the private signing key,
+  not a `trusted_keys` entry — the server reads the trusted set from the
+  repository under review and answers only with tokens and public `npub`s.
 
 ## Content Security Policy
 
@@ -103,10 +132,34 @@ and `Cache-Control: no-store`.
 | POST | `/ask` | `{symbol, question}` | `AskResult` |
 | POST | `/rescan` | `{}` | `SessionResponse` |
 | GET | `/events` | — | `text/event-stream` |
+| GET | `/pulls` | — | `PullsResponse` |
+| POST | `/auth` | one NIP-98 event | `AuthResult` |
 
-Five routes. A path that is not in this table is `404 not_found`, never a
+Seven routes. A path that is not in this table is `404 not_found`, never a
 fallthrough into one that is; a path in it reached with the wrong method is
 `405` with an `Allow` header.
+
+### Review targets
+
+Every route above except `/auth` and `/pulls` acts on one **review target**,
+named by a `?target=` query parameter and defaulting to `main` when it is
+absent. `main` is the primary checkout; `pr-<n>` is a git worktree of pull
+request `<n>`'s head, prepared on demand. A signature posted with
+`?target=pr-7` lands in *that* worktree's approval store, so it can be committed
+onto the pull request's own branch and merge with the symbols it covers — a
+signature over a declaration that exists only on the branch has nowhere else to
+live. An unknown or unpreparable target is not a transport error: its workspace
+is served as the one blocking screen explaining why, exactly as an unopenable
+`main` is.
+
+`/auth` and `/pulls` carry no target: a login is checked against the
+repository's trusted keys, and the pull requests are a property of the
+repository, neither of which a target changes.
+
+Targets exist only where a deployment configures the git handling for them (the
+`SYMBOL_GATE_PR_PREPARE` and `SYMBOL_GATE_PR_LIST` scripts, § Multi-target
+deployment). Without them, `main` is the only target and `/pulls` is empty — the
+single-checkout tool the local `symbol-gate serve` has always been.
 
 `POST /sign` accepts a body up to **64 MiB**, because the events carry
 declarations verbatim and the body scales with how much was approved in one
@@ -276,6 +329,39 @@ writes that file directly. Nothing in this codebase mediates the answer.
 One question per symbol, replaced rather than accumulated. It is a request for an
 explanation, not a thread — no history, no author, no resolution state.
 
+### `PullsResponse`
+
+```ts
+// GET /pulls
+{ schema_version: 1, api_version: 1, pulls: PullView[] }
+
+// PullView
+{ number: number, title: string, author: string, updated_at: string }
+```
+
+The open pull requests to offer on the index page, in the order the listing tool
+returned them. `number` is both the display `#<number>` and the `pr` value the
+index links to (`/?pr=<number>`, which the client sends as `?target=pr-<number>`).
+`title` and `author` come from outside the process, so both are collapsed to one
+bounded line with absolute paths redacted — the same treatment every externally
+sourced string on the wire gets. Empty whenever the deployment lists no pull
+requests; never an error.
+
+### `AuthResult`
+
+```ts
+// POST /auth  — body is one signed NIP-98 event (kind 27235)
+{ schema_version: 1, api_version: 1, token: string, npub: string, expires: number }
+```
+
+`token` is an opaque bearer handle to send as `Authorization: Bearer <token>` on
+every later request (and as `?token=` on the one `EventSource` read, which cannot
+set a header). `npub` is the trusted key that logged in, echoed so the
+application can show whose session it is; `expires` is the Unix time the token
+stops being honoured. Every login failure is a single `401` carrying no detail —
+which key is untrusted, or that a login was merely stale, is said as text for a
+real reviewer and never as a distinguishable status. See § Authentication.
+
 ## NIP-07 signing
 
 Approval evidence is a **Nostr signature produced through NIP-07**. It is the
@@ -405,6 +491,34 @@ Events are advisory and carry no revision, because there is no session to be a
 revision of. The client never applies an incremental patch from an event; it
 refetches the complete session, and after any reconnect it refetches rather than
 assuming it missed nothing.
+
+## Multi-target deployment
+
+One `symbol-gate serve` can review `main` and any open pull request, each on its
+own checkout. The git handling stays out of the server the way the extractor
+does — the server shells out to two scripts, named by environment variables, and
+never runs `git` or `gh` itself:
+
+- **`SYMBOL_GATE_PR_PREPARE`** — a script run as `<script> <number>` from the
+  main checkout. It prepares pull request `<number>`'s head as a git worktree
+  and prints that worktree's path on stdout. The server opens an engine there and
+  caches it as the `pr-<number>` target. Because the worktree is on the pull
+  request's own head branch, a signature stored there can be committed straight
+  onto that branch. Setting this variable is what turns PR targets on; without
+  it, `main` is the only target.
+- **`SYMBOL_GATE_PR_LIST`** — a script run with no arguments from the main
+  checkout, printing the open pull requests as a JSON array of
+  `{number, title, author, updated_at}`. It backs `GET /pulls` and the index
+  page. Optional even when prepare is set: a deployment can resolve a PR by
+  number without listing them. A failure here yields an empty list, never a
+  broken index.
+
+Signatures are written into whichever checkout the target names and committed
+from there — `main`'s onto `main`, a `pr-<n>`'s onto the pull request's branch —
+by a committer outside this server (a timer that stages only `.symbol-gate/`
+and pushes). Splitting them this way is the point: a signature covers a
+declaration's exact text, and a declaration that exists only on a branch is
+approved only where that branch can carry the evidence.
 
 ## Rollback
 

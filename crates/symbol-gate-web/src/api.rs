@@ -6,10 +6,17 @@
 //! path with the wrong method is `405`, so a route that was never designed
 //! cannot be reached by guessing at one that was.
 //!
-//! # There are five routes, and only one of them decides anything
+//! # The routes, and how little any of them decides
 //!
 //! Read the symbols. Store what was signed. Record a question. Look again.
-//! Watch for changes. That is the whole server.
+//! Watch for changes. List the pull requests to review, and mint a session
+//! token from a signed login. That is the whole server.
+//!
+//! Only `POST /auth` weighs anything — a login's signature against the
+//! repository's trusted keys — and even that decides who may *reach* the review
+//! surface, never what is approved. Approval is decided nowhere in this process:
+//! `POST /sign` stores evidence and `symbol-gate verify` judges it, from a key
+//! outside the repository, later.
 //!
 //! `POST /sign` **validates nothing** — not the signature, not the key, not
 //! whether the content matches any declaration. That is the design rather than
@@ -97,6 +104,11 @@ fn dispatch(state: &ServerState, request: &Request, route: Route) -> Outcome {
     if route == Route::Auth {
         return respond(post_auth(state, request));
     }
+    // Pull requests are a property of the repository, not of any one target, so
+    // this route reads global state and never resolves a workspace.
+    if route == Route::Pulls {
+        return respond(get_pulls(state));
+    }
     let workspace = state.workspace(target_of(request));
     match route {
         Route::Session => respond(get_session(&workspace)),
@@ -104,7 +116,7 @@ fn dispatch(state: &ServerState, request: &Request, route: Route) -> Outcome {
         Route::Ask => respond(post_ask(&workspace, request)),
         Route::Rescan => respond(post_rescan(&workspace, request)),
         Route::Events => workspace.open_events(),
-        Route::Auth => unreachable!("handled above"),
+        Route::Auth | Route::Pulls => unreachable!("handled above"),
     }
 }
 
@@ -140,6 +152,8 @@ enum Route {
     Events,
     /// `POST /auth`
     Auth,
+    /// `GET /pulls`
+    Pulls,
 }
 
 impl Route {
@@ -156,6 +170,7 @@ impl Route {
             "/rescan" => Some(Route::Rescan),
             "/events" => Some(Route::Events),
             "/auth" => Some(Route::Auth),
+            "/pulls" => Some(Route::Pulls),
             _ => None,
         }
     }
@@ -163,7 +178,7 @@ impl Route {
     /// The single method this route accepts.
     fn method(self) -> Method {
         match self {
-            Route::Session | Route::Events => Method::Get,
+            Route::Session | Route::Events | Route::Pulls => Method::Get,
             Route::Sign | Route::Ask | Route::Rescan | Route::Auth => Method::Post,
         }
     }
@@ -225,6 +240,16 @@ fn get_session(workspace: &Workspace) -> Response {
         Ok(cached) => encode(Status::Ok, &cached.session_response()),
         Err(err) => core_error(&err),
     }
+}
+
+/// `GET /pulls` — the open pull requests to offer on the index page.
+///
+/// Global, not per-target: a pull request belongs to the repository. Always a
+/// 200 with a (possibly empty) list — a deployment that lists no pull requests,
+/// or one whose listing tool failed, offers only `main` rather than an error the
+/// index cannot act on.
+fn get_pulls(state: &ServerState) -> Response {
+    encode(Status::Ok, &crate::wire::PullsResponse::new(state.pull_requests()))
 }
 
 /// `POST /sign` — write the signed events into the repository.
@@ -405,6 +430,7 @@ mod tests {
             ("/ask", Method::Post, Route::Ask),
             ("/rescan", Method::Post, Route::Rescan),
             ("/events", Method::Get, Route::Events),
+            ("/pulls", Method::Get, Route::Pulls),
         ] {
             let path = format!("{API_PREFIX}{tail}");
             assert_eq!(resolve(&path, method), Resolution::Handle(expected), "{method:?} {path}");

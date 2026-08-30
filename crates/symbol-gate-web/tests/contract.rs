@@ -420,6 +420,28 @@ fn the_routes_the_decision_layer_used_no_longer_exist() {
     }
 }
 
+/// A deployment with no PR-list script offers `main` and nothing else: `GET
+/// /pulls` is a 200 with an empty list, never a 404 or a 500. The test harness
+/// injects a `main` engine and configures no resolver, which is exactly that
+/// deployment.
+#[test]
+fn pulls_is_an_empty_list_when_no_pull_requests_are_configured() {
+    let harness = Harness::start(FakeEngine::repository());
+    let response = harness.get("/api/v1/pulls");
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body: serde_json::Value = serde_json::from_str(&response.body).expect("pulls json");
+    assert_eq!(body["pulls"], serde_json::json!([]), "{}", response.body);
+    assert_eq!(body["api_version"], serde_json::json!(API_VERSION));
+}
+
+/// `/pulls` reads, so it answers a `POST` with 405, like every other read.
+#[test]
+fn pulls_rejects_a_post() {
+    let harness = Harness::start(FakeEngine::repository());
+    let response = harness.post("/api/v1/pulls", "{}");
+    assert_eq!(response.status, 405, "{}", response.body);
+}
+
 #[test]
 fn a_malformed_body_is_answered_rather_than_crashed_on() {
     let harness = Harness::start(FakeEngine::repository());

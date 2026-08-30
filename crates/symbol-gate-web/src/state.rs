@@ -362,6 +362,11 @@ struct TargetResolver {
     main_root: std::path::PathBuf,
     /// A script that, given a PR number, prepares its worktree and prints the path.
     prepare: std::path::PathBuf,
+    /// A script that prints the open pull requests as JSON, for the index page.
+    ///
+    /// `None` leaves the index with only `main` to offer — a deployment can
+    /// resolve PR targets by number without also listing them.
+    list: Option<std::path::PathBuf>,
 }
 
 impl TargetResolver {
@@ -407,6 +412,51 @@ impl TargetResolver {
         let engine = crate::engine::workspace::WorkspaceEngine::open_at(std::path::Path::new(&path))?;
         Ok(Box::new(engine))
     }
+
+    /// Run the PR-list script and parse its JSON into review-target entries.
+    ///
+    /// No script configured is not a failure: it means this deployment lists no
+    /// pull requests, and the index shows only `main`. A script that fails, or
+    /// prints something that is not the agreed array, *is* a failure the caller
+    /// turns into an empty list rather than a broken index — the pull requests
+    /// are a convenience, and `verify` never depends on them.
+    fn list_pulls(&self) -> Result<Vec<wire::PullView>> {
+        let Some(list) = &self.list else {
+            return Ok(Vec::new());
+        };
+        let argv = [list.display().to_string()];
+        let run = symbol_gate_core::process::run(&symbol_gate_core::process::Invocation {
+            argv: &argv,
+            cwd: Some(&self.main_root),
+            env: &[],
+            stdin: None,
+            timeout_secs: 30,
+            failure_code: ErrorCode::ExtractionFailed,
+            role: "pr-list",
+            spawn_hint: None,
+        })?;
+        if run.status != Some(0) {
+            return Err(Error::new(ErrorCode::ExtractionFailed, "could not list pull requests"));
+        }
+        let raw: Vec<RawPull> = serde_json::from_slice(&run.stdout)
+            .map_err(|err| Error::new(ErrorCode::Malformed, format!("pull request list: {err}")))?;
+        Ok(raw
+            .into_iter()
+            .map(|pull| wire::PullView::new(pull.number, &pull.title, &pull.author, &pull.updated_at))
+            .collect())
+    }
+}
+
+/// One pull request as the PR-list script prints it, before sanitizing.
+///
+/// The agreed contract with the script: a JSON array of exactly these fields.
+/// Kept private because nothing outside this module sees an unsanitized title.
+#[derive(serde::Deserialize)]
+struct RawPull {
+    number: u64,
+    title: String,
+    author: String,
+    updated_at: String,
 }
 
 /// Everything a route handler may reach.
@@ -513,6 +563,19 @@ impl ServerState {
     /// any other method by itself — the guard only asks that a token be live.
     pub fn login(&self, event: &symbol_gate_core::nostr::Event) -> Result<Login> {
         auth::login(event, "POST", auth::now_secs(), &self.trusted, &self.sessions)
+    }
+
+    /// The open pull requests to offer on the index page, newest listing first.
+    ///
+    /// Global, like login: a pull request is a property of the repository, not
+    /// of any one review target. Empty whenever no PR-list script is configured
+    /// or the listing failed — the index falls back to offering only `main`,
+    /// and no failure here blocks a review that is already open.
+    pub fn pull_requests(&self) -> Vec<wire::PullView> {
+        self.resolver
+            .as_ref()
+            .map(|resolver| resolver.list_pulls().unwrap_or_default())
+            .unwrap_or_default()
     }
 }
 
@@ -889,6 +952,7 @@ impl ReviewServer {
             state = state.with_resolver(TargetResolver {
                 main_root: options.repo_root.clone(),
                 prepare: std::path::PathBuf::from(prepare),
+                list: std::env::var_os("SYMBOL_GATE_PR_LIST").map(std::path::PathBuf::from),
             });
         }
         let state = Arc::new(state);

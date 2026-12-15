@@ -10,7 +10,8 @@ guarantees are specific, and the ones people assume are not the ones it makes.
 ## 1. Install
 
 ```sh
-cargo install --locked --path crates/symbol-gate
+tools/bazelw build --compilation_mode=opt //crates/symbol-gate:symbol-gate
+install -m 755 bazel-bin/crates/symbol-gate/symbol-gate "$HOME/.local/bin/symbol-gate"
 symbol-gate --version
 ```
 
@@ -462,14 +463,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check out the pinned Symbol Gate source
+        uses: actions/checkout@v4
+        with:
+          repository: pablof7z/symbol-gate
+          ref: v0.1.1
+          path: .symbol-gate-tool
+
+      - uses: bazel-contrib/setup-bazel@0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: symbol-gate
+          repository-cache: true
+
       - name: Install the pinned indexer
         run: rustup component add rust-analyzer
 
-      - name: Install symbol-gate
-        run: cargo install --locked --git https://github.com/<owner>/symbol-gate --tag v0.1.0 symbol-gate
+      - name: Build the pinned verifier
+        working-directory: .symbol-gate-tool
+        run: tools/bazelw build --compilation_mode=opt //crates/symbol-gate:symbol-gate
 
       - name: Verify the declared surface
-        run: symbol-gate verify --json
+        run: .symbol-gate-tool/bazel-bin/crates/symbol-gate/symbol-gate verify --json
 ```
 
 There is no key to provision: `checkout` brought `.symbol-gate/trusted_keys` with

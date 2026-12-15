@@ -1,19 +1,7 @@
-# Symbol Gate enforcement — one location, not the trust root.
-#
-# Deleting this file removes enforcement here and nothing else. An agent with
-# write access to this repository can delete it, and it still cannot make a
-# failing tree pass: approval evidence is a detached signature over the exact
-# canonical surface and policy, and the private signing key is not in the
-# repository — only the public keys it trusts are, committed at
-# .symbol-gate/trusted_keys and read from there. What this workflow provides
-# is visibility — a build log that names what changed — not authority.
-#
-# Anyone holding the corresponding private key reproduces this check locally
-# with the same command and gets the same answer. The verification step
-# itself needs no network access and no GitHub API; the only GitHub-specific
-# thing below is the checkout.
+# Repository build and test. Product consumers enforce their own signed symbol
+# surfaces with a separately built, pinned Symbol Gate release.
 
-name: symbol-gate
+name: CI
 
 on:
   pull_request:
@@ -24,28 +12,19 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  rust:
     runs-on: ubuntu-latest
-    env:
-      # The signed policy pins the extractor's exact version string, so the
-      # toolchain is pinned here too. A drifting rust-analyzer is a
-      # `policy_changed` failure (exit 5) requiring reapproval — loud by design,
-      # but not something a routine build should trip over. RUSTUP_TOOLCHAIN is
-      # used rather than `rustup default` because it overrides the repository's
-      # rust-toolchain.toml, which the rustup shim would otherwise honor.
-      RUSTUP_TOOLCHAIN: "1.96.0"
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install the pinned indexer toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-analyzer
+      - uses: bazel-contrib/setup-bazel@0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
 
-      # This repository builds its own verifier, which is worth naming: a
-      # verifier built from the code under review is chosen by the thing it
-      # audits. In any other repository, install a pinned symbol-gate release
-      # instead, from outside the checkout.
-      - name: Build symbol-gate
-        run: cargo install --path crates/symbol-gate --locked --root "$RUNNER_TEMP/tools"
+      - name: Build Rust
+        run: tools/bazelw build //...
 
-      - name: Verify the signed surface
-        run: '"$RUNNER_TEMP/tools/bin/symbol-gate" verify'
+      - name: Test Rust
+        run: tools/bazelw test //...

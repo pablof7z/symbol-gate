@@ -37,10 +37,11 @@ A second Claude session is concurrently implementing the core engine and CLI und
 8. **Test your own module in-file** (`#[cfg(test)] mod tests`) with hand-built
    inputs. Do not write cross-module integration tests — other modules may still be
    `todo!()`. Frontend workers colocate `*.test.tsx` next to the component.
-9. **Verify before you finish.** Rust: `cargo test -p symbol-gate-web` must pass and
-   `cargo clippy -p symbol-gate-web` must add no warnings in your files. Frontend:
-   `npm run typecheck`, `npm run lint`, and `npm test` must pass. Use the
-   `CARGO_TARGET_DIR` your brief gives you to avoid lock contention.
+9. **Verify before you finish.** Rust:
+   `tools/bazelw test //crates/symbol-gate-web:unit_test //crates/symbol-gate-web:contract`
+   must pass and `tools/bazelw build --config=clippy //crates/symbol-gate-web:all`
+   must add no warnings in your files. Frontend: `npm run typecheck`,
+   `npm run lint`, and `npm test` must pass.
 10. **Never claim something is absent without running the search that proves it.**
 
 ## The product in one paragraph

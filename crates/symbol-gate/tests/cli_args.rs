@@ -6,6 +6,9 @@
 
 #![allow(dead_code)]
 
+#[path = "common/binary.rs"]
+mod test_binary;
+
 #[path = "../src/cli.rs"]
 mod cli;
 
@@ -233,7 +236,7 @@ fn success_and_failure_envelopes_never_share_a_shape() {
 
 /// Run the real binary with a private user-local state root.
 fn symbol_gate(cwd: &std::path::Path, home: &std::path::Path, args: &[&str]) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_symbol-gate"))
+    std::process::Command::new(test_binary::path())
         .args(args)
         .current_dir(cwd)
         .env("SYMBOL_GATE_HOME", home)

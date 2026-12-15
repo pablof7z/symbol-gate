@@ -1,0 +1,57 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
+
+cargo_build_script(
+    name = "build_script",
+    srcs = ["build.rs"],
+    crate_name = "symbol_gate_web_build",
+    data = ["//:frontend_dist"],
+    edition = crate_edition(),
+)
+
+rust_library(
+    name = "lib",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    compile_data = ["Cargo.toml"],
+    crate_name = "symbol_gate_web",
+    deps = [
+        ":build_script",
+        "//crates/symbol-gate-core:lib",
+    ] + all_crate_deps(normal = True),
+    edition = crate_edition(),
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    version = "0.1.1",
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "unit_test",
+    crate = ":lib",
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    deps = all_crate_deps(normal_dev = True),
+)
+
+rust_doc_test(
+    name = "doc_test",
+    crate = ":lib",
+    deps = all_crate_deps(normal_dev = True),
+)
+
+rust_test(
+    name = "contract",
+    srcs = ["tests/contract.rs"],
+    aliases = aliases(normal = True, normal_dev = True, proc_macro = True, proc_macro_dev = True),
+    crate_name = "symbol_gate_web_contract",
+    crate_root = "tests/contract.rs",
+    data = glob(["fixtures/**"]),
+    deps = [
+        ":lib",
+        "//crates/symbol-gate-core:lib",
+    ] + all_crate_deps(normal = True, normal_dev = True),
+    edition = crate_edition(),
+    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+    rustc_env = {"CARGO_MANIFEST_DIR": "crates/symbol-gate-web"},
+)

@@ -118,15 +118,15 @@ disagree, the document wins.
 ## Building
 
 The Rust crate builds without a frontend bundle: `build.rs` emits an empty asset
-table, `assets::is_embedded()` reports false, and a `cargo:warning` says how to
-produce one. That keeps `cargo build` working without Node.
+table, `assets::is_embedded()` reports false, and a build warning says how to
+produce one. That keeps the Rust build working without Node.
 
 For a binary that can actually serve:
 
 ```sh
 npm --prefix frontend ci
 npm --prefix frontend run build     # produces frontend/dist
-cargo build -p symbol-gate --release
+tools/bazelw build --compilation_mode=opt //crates/symbol-gate:symbol-gate
 ```
 
 The bundle is content-hashed and reproducible, and is embedded with
@@ -139,7 +139,7 @@ drops this crate and leaves the complete command-line review workflow; the
 ## Testing
 
 ```sh
-cargo test -p symbol-gate-web          # unit and contract tests
+tools/bazelw test //crates/symbol-gate-web:unit_test //crates/symbol-gate-web:contract
 npm --prefix frontend test             # component, hook, and axe tests
 npm --prefix frontend run e2e          # Playwright end-to-end
 ```

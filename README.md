@@ -26,7 +26,10 @@ use.
 ## Sixty seconds
 
 ```sh
-cargo install --locked --path crates/symbol-gate
+git clone https://github.com/pablof7z/symbol-gate.git
+cd symbol-gate
+tools/bazelw build --compilation_mode=opt //crates/symbol-gate:symbol-gate
+install -m 755 bazel-bin/crates/symbol-gate/symbol-gate "$HOME/.local/bin/symbol-gate"
 rustup component add rust-analyzer
 
 cd your-repo

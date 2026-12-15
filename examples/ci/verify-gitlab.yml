@@ -12,20 +12,18 @@
 
 symbol-gate:
   stage: test
-  image: rust:1.96.0
   variables:
-    # The pinned extractor version is part of the signed policy digest, so the
-    # toolchain is pinned twice: once by the image tag, once here so the rustup
-    # shim ignores the repository's own rust-toolchain.toml.
+    # The runner provides Bazel 9.3.3 and rustup. The extractor version is part
+    # of the signed policy digest, so the rustup shim ignores the repository's
+    # own rust-toolchain.toml here.
     RUSTUP_TOOLCHAIN: "1.96.0"
     GIT_DEPTH: "1"
   before_script:
     - rustup component add rust-analyzer
-    # In a repository other than this one, install a pinned symbol-gate release
-    # rather than building the verifier out of the code it is auditing.
-    - cargo install --path crates/symbol-gate --locked --root /usr/local/symbol-gate
+    - git clone --depth 1 --branch v0.1.1 https://github.com/pablof7z/symbol-gate.git .symbol-gate-tool
+    - cd .symbol-gate-tool && tools/bazelw build --compilation_mode=opt //crates/symbol-gate:symbol-gate && cd ..
   script:
-    - /usr/local/symbol-gate/bin/symbol-gate verify
+    - .symbol-gate-tool/bazel-bin/crates/symbol-gate/symbol-gate verify
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

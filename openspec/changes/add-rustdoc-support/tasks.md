@@ -95,7 +95,7 @@
 - [x] 4.3 Add a test asserting an extracted example's code is byte-for-byte
       (minus one trailing newline) what the fixture's fenced block
       contains, confirming examples are consumed, not rewritten.
-- [ ] 4.4 Run `cargo test --workspace` and confirm the full suite passes,
+- [ ] 4.4 Run `tools/bazelw test //...` and confirm the full suite passes,
       including the adversarial/e2e/preset-conformance suites already
       present under `crates/symbol-gate-core/tests/`. Done for every target
       in this session's scope (`--lib`, `adversarial`, `e2e_languages`,

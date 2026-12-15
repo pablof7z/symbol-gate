@@ -41,9 +41,9 @@ has concrete public types and `todo!()` bodies. Your job is to replace the
    modules are still `todo!()`. Deterministic fixture tests for every
    canonicalization rule you implement, and adversarial tests for every tamper
    path you implement.
-8. **Verify before you finish**: `cargo +stable test -p <crate> <your module>`
-   must pass and `cargo +stable clippy` must not add warnings in your files.
-   Use your own `CARGO_TARGET_DIR` (given in your brief) to avoid lock contention.
+8. **Verify before you finish**: `tools/bazelw test //<crate package>:<test>`
+   must pass and `tools/bazelw build --config=clippy //<crate package>:all`
+   must not add warnings in your files.
 9. **Never claim something is absent without running the search that proves it.**
 
 ## The product in one paragraph

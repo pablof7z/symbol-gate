@@ -13,8 +13,8 @@ use std::process::Command;
 
 use serde_json::Value;
 
-/// The compiled binary under test.
-const BIN: &str = env!("CARGO_BIN_EXE_symbol-gate");
+#[path = "common/binary.rs"]
+mod test_binary;
 
 /// Repository-relative source files the scripted extractor claims and reports.
 const SOURCE_FILES: [&str; 2] = ["src/core.rs", "src/lib.rs"];
@@ -214,7 +214,7 @@ impl Repo {
     }
 
     fn run_in(&self, cwd: &Path, args: &[&str]) -> Run {
-        let output = Command::new(BIN)
+        let output = Command::new(test_binary::path())
             .args(args)
             .current_dir(cwd)
             // Never `std::env::set_var`: these tests run in parallel in one
@@ -379,7 +379,10 @@ const STRANGER_NPUB: &str =
 
 /// The built `test-signer` example, beside the binary under test.
 fn test_signer_binary() -> PathBuf {
-    let mut path = PathBuf::from(env!("CARGO_BIN_EXE_symbol-gate"));
+    if let Some(configured) = option_env!("BAZEL_TEST_SIGNER_BIN") {
+        return test_binary::resolve(configured);
+    }
+    let mut path = test_binary::path();
     path.pop();
     path.join("examples").join("test-signer")
 }
@@ -673,7 +676,7 @@ fn a_signature_by_an_untrusted_key_approves_nothing() {
 #[test]
 fn an_uninitialized_repository_exits_five() {
     let dir = tempfile::tempdir().expect("dir");
-    let output = Command::new(BIN)
+    let output = Command::new(test_binary::path())
         .args(["--json", "status"])
         .current_dir(dir.path())
         .env("SYMBOL_GATE_HOME", dir.path().join("home"))
@@ -726,7 +729,7 @@ fn verification_works_from_a_copy_with_nothing_but_the_files() {
 
     // A fresh user-local home, so nothing carried over from the original.
     let empty_home = tempfile::tempdir().expect("home");
-    let output = Command::new(BIN)
+    let output = Command::new(test_binary::path())
         .args(["--json", "verify"])
         .current_dir(clone.path())
         .env("SYMBOL_GATE_HOME", empty_home.path())

@@ -1,0 +1,16 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.lock",
+    "Cargo.toml",
+])
+
+filegroup(
+    name = "fixtures",
+    srcs = glob(["fixtures/**"]),
+)
+
+filegroup(
+    name = "frontend_dist",
+    srcs = glob(["frontend/dist/**"], allow_empty = True),
+)

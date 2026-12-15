@@ -7,7 +7,7 @@
 //! from disk at runtime.
 //!
 //! A missing `frontend/dist` is deliberately not a build failure. A Rust
-//! developer must be able to `cargo build` without a Node toolchain; the table
+//! developer must be able to build Rust without a Node toolchain; the table
 //! is then empty and `assets::is_embedded()` reports false.
 //!
 //! No build-dependencies: SHA-256 is implemented below against `std` alone and

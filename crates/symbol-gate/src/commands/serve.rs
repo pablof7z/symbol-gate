@@ -91,7 +91,8 @@ fn launch_review_server(repo_root: PathBuf, open_browser: bool, port: u16) -> an
     let _ = (repo_root, open_browser, port);
     anyhow::bail!(
         "this symbol-gate was built without the `web` feature, so it cannot serve the review \
-         application; rebuild with `cargo build -p symbol-gate --features web`, or drive the \
+         application; rebuild the Bazel target `//crates/symbol-gate:symbol-gate`, which enables \
+         `web`, or drive the \
          review from the command line with `symbol-gate review list`"
     )
 }

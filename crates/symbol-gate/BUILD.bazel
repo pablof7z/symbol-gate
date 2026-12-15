@@ -1,0 +1,58 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+rust_binary(
+    name = "symbol-gate",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    crate_features = ["web"],
+    crate_name = "symbol_gate",
+    crate_root = "src/main.rs",
+    deps = [
+        "//crates/symbol-gate-core:lib",
+        "//crates/symbol-gate-web:lib",
+    ] + all_crate_deps(normal = True),
+    edition = crate_edition(),
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    version = "0.1.1",
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "unit_test",
+    crate = ":symbol-gate",
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    deps = all_crate_deps(normal_dev = True),
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+)
+
+[
+    rust_test(
+        name = name,
+        srcs = ["tests/" + name + ".rs"] + glob([
+            "src/**/*.rs",
+            "tests/common/**/*.rs",
+        ]),
+        aliases = aliases(normal = True, normal_dev = True, proc_macro = True, proc_macro_dev = True),
+        crate_name = "symbol_gate_" + name,
+        crate_root = "tests/" + name + ".rs",
+        data = [
+            ":symbol-gate",
+            "//crates/symbol-gate-core:test-signer",
+        ],
+        deps = [
+            "//crates/symbol-gate-core:lib",
+            "//crates/symbol-gate-web:lib",
+        ] + all_crate_deps(normal = True, normal_dev = True),
+        edition = crate_edition(),
+        proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+        rustc_env = {
+            "BAZEL_TEST_SIGNER_BIN": "$(rootpath //crates/symbol-gate-core:test-signer)",
+            "CARGO_BIN_EXE_symbol-gate": "$(rootpath :symbol-gate)",
+        },
+    )
+    for name in [
+        "cli_args",
+        "cli_e2e",
+    ]
+]

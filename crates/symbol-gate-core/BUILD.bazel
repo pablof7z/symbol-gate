@@ -1,0 +1,78 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_doc_test", "rust_library", "rust_test")
+
+COMMON_TEST_SRCS = {
+    "approval_lifecycle": glob(["tests/common/**/*.rs"]),
+    "e2e_languages": glob(["tests/common/**/*.rs"]),
+    "unsigned_allowance": glob(["tests/common/**/*.rs"]),
+}
+
+rust_library(
+    name = "lib",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    compile_data = [
+        "Cargo.toml",
+        "tests/data/scip_rust_sample.scip",
+    ],
+    crate_name = "symbol_gate_core",
+    edition = crate_edition(),
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = all_crate_deps(normal = True),
+    version = "0.1.1",
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "unit_test",
+    crate = ":lib",
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    compile_data = ["tests/data/scip_rust_sample.scip"],
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    deps = all_crate_deps(normal_dev = True),
+)
+
+rust_doc_test(
+    name = "doc_test",
+    crate = ":lib",
+    deps = all_crate_deps(normal_dev = True),
+)
+
+[
+    rust_test(
+        name = name,
+        srcs = ["tests/" + name + ".rs"] + COMMON_TEST_SRCS.get(name, []),
+        aliases = aliases(normal = True, normal_dev = True, proc_macro = True, proc_macro_dev = True),
+        crate_name = "symbol_gate_core_" + name,
+        crate_root = "tests/" + name + ".rs",
+        data = ["//:fixtures"],
+        edition = crate_edition(),
+        env_inherit = ["PATH"],
+        proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+        rustc_env = {"CARGO_MANIFEST_DIR": "crates/symbol-gate-core"},
+        tags = ["exclusive"] if name in ["e2e_languages", "preset_conformance"] else [],
+        timeout = "long" if name == "e2e_languages" else "moderate",
+        deps = [":lib"] + all_crate_deps(normal = True, normal_dev = True),
+    )
+    for name in [
+        "approval_lifecycle",
+        "canonical_golden",
+        "e2e_languages",
+        "paths_cross_platform",
+        "preset_conformance",
+        "symbol_path_collision",
+        "unsigned_allowance",
+    ]
+]
+
+rust_binary(
+    name = "test-signer",
+    srcs = ["examples/test-signer.rs"],
+    aliases = aliases(normal = True, normal_dev = True, proc_macro = True, proc_macro_dev = True),
+    crate_name = "test_signer",
+    crate_root = "examples/test-signer.rs",
+    edition = crate_edition(),
+    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+    deps = [":lib"] + all_crate_deps(normal = True, normal_dev = True),
+    visibility = ["//crates/symbol-gate:__pkg__"],
+)

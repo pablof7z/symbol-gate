@@ -45,11 +45,11 @@ User=pablo
 Group=pablo
 WorkingDirectory=/home/pablo/fava
 Environment=HOME=/home/pablo
-Environment=PATH=/home/pablo/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=SYMBOL_GATE_PR_PREPARE=/home/pablo/symbol-gate/deploy/kind2/pr-prepare.sh
 Environment=SYMBOL_GATE_PR_LIST=/home/pablo/symbol-gate/deploy/kind2/pr-list.sh
 Environment=SYMBOL_GATE_PR_WORKTREES=/home/pablo/symbol-gate-pr
-ExecStart=/home/pablo/symbol-gate/target/release/symbol-gate serve --no-open --port 29999
+ExecStart=/home/pablo/symbol-gate/bazel-bin/crates/symbol-gate/symbol-gate serve --no-open --port 29999
 Restart=on-failure
 RestartSec=5
 
@@ -71,7 +71,7 @@ Type=oneshot
 User=pablo
 Group=pablo
 Environment=HOME=/home/pablo
-Environment=PATH=/home/pablo/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=SYMBOL_GATE_MAIN=/home/pablo/fava
 Environment=SYMBOL_GATE_PR_WORKTREES=/home/pablo/symbol-gate-pr
 ExecStart=/home/pablo/symbol-gate/deploy/kind2/apply-approvals.sh
@@ -103,7 +103,7 @@ sign.f7z.io {
 ```sh
 cd /home/pablo/symbol-gate && git pull            # this repo + the scripts
 cd frontend && npm ci && npm run build            # rebuild the embedded bundle
-cd .. && cargo build --release -p symbol-gate     # rebuild the binary (embeds dist)
+cd .. && tools/bazelw build --compilation_mode=opt //crates/symbol-gate:symbol-gate
 sudo systemctl restart symbol-gate
 ```
 
